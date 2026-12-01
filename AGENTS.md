@@ -75,3 +75,11 @@ can hang as a result, including database-runtime tests and asynchronous file I/O
 This is an environment restriction, not a test failure. Focused tests that do not
 need these wakeups can run in the sandbox; escalate them if the same issue occurs.
 Do not change application code or weaken tests to work around this restriction.
+
+## Subagent usage
+
+When delegating work to subagents, use the following reasoning levels:
+
+- `medium` for bounded factual lookups; 
+- `high` for tracing behavior across components; 
+- `xhigh` for an independent challenge to an architectural decision.
