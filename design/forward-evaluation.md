@@ -2,11 +2,11 @@
 
 Build a forward evaluator that is useful independently of [optimization](optimization.md). It must support general graphs of ordinary Python metrics. Lyra owns generic execution and reuse. Closed-alpha status with no clients or deployments permits breaking changes without compatibility layers or migrations. School accessibility is an example of a shared dependency, not a constraint on graph shape.
 
-**Accepted** describes a design commitment. **Assessed** identifies implementation scope from code inspection. **Proposed** identifies a direction still under discussion. These statuses apply to the design, independently of implementation progress. Terms are defined in the [Lyra glossary](../../GLOSSARY.md).
+**Accepted** describes a design commitment. **Assessed** identifies implementation scope from code inspection. **Proposed** identifies a direction still under discussion. These statuses apply to the design, independently of implementation progress. Terms are defined in the [Lyra glossary](../GLOSSARY.md).
 
 ## 1.1 — Dependency and reuse foundations
 
-**Assessed.** The following inventory describes [the main-branch revision inspected on 2026-11-30][revision]. It establishes which boundaries must change to deliver 1.2 and 1.3. Each source link identifies the inspected code.
+**Assessed.** The inventory identifies the changes needed for session ownership (1.2) and explicit publication (1.3).
 
 | Component | Scope of work and guarantees |
 | --- | --- |
@@ -23,11 +23,11 @@ Build a forward evaluator that is useful independently of [optimization](optimiz
 | [Reuse policy][reuse] | `publication_required()` currently returns `required or reuse_allowed(policy)`. Remove that coupling for metric values, operation pairs, provider inputs and validation records as well as final results. |
 | [Execution state][execution] | Add a bounded cross-evaluation working set outside `RunState`. Preserve dependency sharing and cleanup within each evaluation. Require complete identities and isolation at both boundaries. |
 
-Preserve the distinction between unknown membership and a successfully computed empty selection or partition. Retain geometry and CRS checks, complete selector membership, output inventories, completion counts and dependence on shared inputs. Existing [managed-selector restrictions][selector] suffice for this work. Follow the [behavioral testing policy](../../AGENTS.md) when relocating assertions to the new lifecycle boundaries.
+Preserve the distinction between unknown membership and a successfully computed empty selection or partition. Retain geometry and CRS checks, complete selector membership, output inventories, completion counts and dependence on shared inputs. Existing [managed-selector restrictions][selector] suffice for this work. Follow the [behavioral testing policy](../AGENTS.md) when relocating assertions to the new lifecycle boundaries.
 
 ## 1.2 — Session ownership and isolation
 
-**Accepted.** A session sets up each built-in or custom `BaseIO` resource on first use and owns it until close. There is no public lifetime setting. One evaluation may be active per session. A second `evaluate()` during execution or cleanup immediately raises `RuntimeError`, and the first evaluation continues. [Resource ownership decision](../adr/0001-session-resource-ownership.md)
+**Accepted.** A session sets up each built-in or custom `BaseIO` resource on first use and owns it until close. There is no public lifetime setting. One evaluation may be active per session. A second `evaluate()` during execution or cleanup immediately raises `RuntimeError`, and the first evaluation continues. [Resource ownership decision](adr/0001-session-resource-ownership.md)
 
 For the same effective inputs and source data, B after A must give the same logical result as B in a fresh session. Authors can retain infrastructure such as a pool, a DuckDB backend or an index over fixed data. Each evaluation owns its effective relations, location resolver, overlays, temporary objects, transactions, reports, errors and bookkeeping. A reused connection alone establishes neither query-result validity nor a source snapshot.
 
@@ -43,7 +43,7 @@ For the same effective inputs and source data, B after A must give the same logi
 
 ### A. Authoring contract
 
-Metrics and location operations declare `granularity` in place of `cache`. The values preserve the semantic distinction of the existing full and per-location modes. [Granularity decision](../adr/0002-computation-granularity.md)
+Metrics and location operations declare `granularity` in place of `cache`. The values preserve the semantic distinction of the existing full and per-location modes. [Granularity decision](adr/0002-computation-granularity.md)
 
 | Value | Guarantee |
 | --- | --- |
@@ -66,7 +66,7 @@ Successful intervention membership checks can use the same budget. Check that ad
 
 ### C. Transient evaluation and explicit publication
 
-Open a session with `runner.session()`, which takes no arguments and inherits the runner configuration. Evaluation may read retained values and remember computed values in memory. Durable writes of provider records, operation pairs, metric outputs, captured inputs, validation records and reports belong to publication. [Publication decision](../adr/0003-explicit-publication.md)
+Open a session with `runner.session()`, which takes no arguments and inherits the runner configuration. Evaluation may read retained values and remember computed values in memory. Durable writes of provider records, operation pairs, metric outputs, captured inputs, validation records and reports belong to publication. [Publication decision](adr/0003-explicit-publication.md)
 
 | Operation | Result and lifetime |
 | --- | --- |
@@ -151,38 +151,37 @@ Start with the choices that already have a settled boundary. Who may delete a pu
 
 Source validity constrains equivalence and safe invalidation in 1.4. Use concrete provider and target contracts when deciding which selector or acceleration changes are safe in 1.7. Choose benchmark thresholds and the completion gate in 1.8 once the behaviors and representative workloads are defined.
 
-[revision]: https://github.com/RodolfoFigueroa/Lyra/commit/16ed7c6586f3a0c4113ff6a805c2575c31075278
-[catalog]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/planning/catalog.py
-[graph]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/planning/graph.py
-[bindings]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/planning/bindings.py
-[identity]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/contracts/value_identity.py
-[invocation]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/invocation.py
-[native-inputs]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/native_inputs.py
-[sdk-results]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/sdk/results.py
-[scope]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/contracts/metric_scope.py
-[plugin]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/sdk/plugin.py
-[manifests]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/contracts/plugins.py
-[declarations]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/planning/node_declarations.py
-[native]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/planning/native_bindings.py
-[resources]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/resources.py
-[managed]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/sdk/managed_provider.py
-[locations]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/locations.py
-[parquet]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/sdk/parquet.py
-[postgis]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/sdk/postgis.py
-[acquisition]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/provider_acquisition.py
-[validation]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/intervention_validation.py
-[capture]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/input_capture.py
-[location-inputs]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/location_inputs.py
-[tables]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/metric_tables.py
-[records]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/provider_records.py
-[pairs]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/operation_pairs.py
-[sqlite]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/sqlite_store.py
-[execution]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/execution.py
-[local]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/local.py
-[worker]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/server/worker.py
-[results]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/results.py
-[reports]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/report_collection.py
-[descriptions]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/result_descriptions.py
-[store]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/result_store.py
-[reuse]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/reuse.py
-[selector]: https://github.com/RodolfoFigueroa/Lyra/blob/16ed7c6586f3a0c4113ff6a805c2575c31075278/src/lyra/runtime/selector_validation.py
+[catalog]: ../src/lyra/runtime/planning/catalog.py
+[graph]: ../src/lyra/runtime/planning/graph.py
+[bindings]: ../src/lyra/runtime/planning/bindings.py
+[identity]: ../src/lyra/contracts/value_identity.py
+[invocation]: ../src/lyra/runtime/invocation.py
+[native-inputs]: ../src/lyra/runtime/native_inputs.py
+[sdk-results]: ../src/lyra/sdk/results.py
+[scope]: ../src/lyra/contracts/metric_scope.py
+[plugin]: ../src/lyra/sdk/plugin.py
+[manifests]: ../src/lyra/contracts/plugins.py
+[declarations]: ../src/lyra/runtime/planning/node_declarations.py
+[native]: ../src/lyra/runtime/planning/native_bindings.py
+[resources]: ../src/lyra/runtime/resources.py
+[managed]: ../src/lyra/sdk/managed_provider.py
+[locations]: ../src/lyra/runtime/locations.py
+[parquet]: ../src/lyra/sdk/parquet.py
+[postgis]: ../src/lyra/sdk/postgis.py
+[acquisition]: ../src/lyra/runtime/provider_acquisition.py
+[validation]: ../src/lyra/runtime/intervention_validation.py
+[capture]: ../src/lyra/runtime/input_capture.py
+[location-inputs]: ../src/lyra/runtime/location_inputs.py
+[tables]: ../src/lyra/runtime/metric_tables.py
+[records]: ../src/lyra/runtime/provider_records.py
+[pairs]: ../src/lyra/runtime/operation_pairs.py
+[sqlite]: ../src/lyra/runtime/sqlite_store.py
+[execution]: ../src/lyra/runtime/execution.py
+[local]: ../src/lyra/runtime/local.py
+[worker]: ../src/lyra/server/worker.py
+[results]: ../src/lyra/runtime/results.py
+[reports]: ../src/lyra/runtime/report_collection.py
+[descriptions]: ../src/lyra/runtime/result_descriptions.py
+[store]: ../src/lyra/runtime/result_store.py
+[reuse]: ../src/lyra/runtime/reuse.py
+[selector]: ../src/lyra/runtime/selector_validation.py

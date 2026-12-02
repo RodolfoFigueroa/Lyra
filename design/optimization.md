@@ -1,8 +1,8 @@
 # Phase 2 — Intervention optimization
 
-Build optimization on the independently useful [forward evaluator](forward-evaluation.md). The user supplies a finite intervention universe, including required attributes for possible additions and the allowed removals. Search chooses a subset using a user-defined scalar objective and optional hard constraints. A trial may need repair or rejection. Every plan returned as a solution must satisfy all applicable constraints. See the [Lyra glossary](../../GLOSSARY.md).
+Build optimization on the independently useful [forward evaluator](forward-evaluation.md). The user supplies a finite intervention universe, including required attributes for possible additions and the allowed removals. Search chooses a subset using a user-defined scalar objective and optional hard constraints. A trial may need repair or rejection. Every plan returned as a solution must satisfy all applicable constraints. See the [Lyra glossary](../GLOSSARY.md).
 
-**Accepted direction.** Lyra owns intervention semantics and integrates heuristic subset search for general graphs of ordinary Python metrics. Large universes are in scope. Choosing 1,000 of 50,000 planting sites illustrates a workload to consider. Its performance has yet to be established. Detailed interfaces below are proposals unless explicitly identified as accepted. Library references provide design evidence. Dependency versions remain open. [Optimizer ownership decision](../adr/0004-optimizer-ownership.md)
+**Accepted direction.** Lyra owns intervention semantics and integrates heuristic subset search for general graphs of ordinary Python metrics. Large universes are in scope. Choosing 1,000 of 50,000 planting sites illustrates a workload to consider. Its performance has yet to be established. Detailed interfaces below are proposals unless explicitly identified as accepted. Library references provide design evidence. Dependency versions remain open. [Optimizer ownership decision](adr/0004-optimizer-ownership.md)
 
 ## 2.1 — Component-by-component ownership
 
