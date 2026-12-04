@@ -19,6 +19,12 @@ The scope in which successive **forward evaluations** can share resources and ma
 **Computation identity**:
 The description of a computation and the effective inputs that determine its logical value, including relevant dependencies and source context.
 
+**Origin**:
+A declaration of an external data source read by a metric or provider. A supplied revision identifies fixed contents for that source, while an omitted revision leaves the observed version unknown.
+
+**Mutable source**:
+A source whose records or membership can change between reads at the same path, table name, or other reference. A read of a particular immutable version or snapshot of that source can still supply a stable input to a **forward evaluation**.
+
 **Granularity**:
 The unit at which a producer's value is complete and eligible for reuse. It can be the full bound invocation or a single primary location when the producer guarantees independence across primary locations.
 

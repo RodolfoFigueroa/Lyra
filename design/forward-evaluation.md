@@ -21,7 +21,7 @@ Build a forward evaluator that is useful independently of [optimization](optimiz
 | [Graph execution][execution], [local runner][local], [worker][worker] | Preserve per-evaluation bookkeeping. Move durable materialization into publication, including writes midway through execution. Adapt the worker's publication callback so a successful terminal job still has a committed result. |
 | [Results][results], [reports][reports], [result descriptions][descriptions], [retrieval][store] | Existing run metadata requires a store path, and the metadata publisher assumes previously retained backing values. Give transient results owned outputs and finalized observations. Check output, report and input consistency when publishing and preserve plugin-independent retrieval. |
 | [Reuse policy][reuse] | `publication_required()` currently returns `required or reuse_allowed(policy)`. Remove that coupling for metric values, operation pairs, provider inputs and validation records as well as final results. |
-| [Execution state][execution] | Add a bounded cross-evaluation working set outside `RunState`. Preserve dependency sharing and cleanup within each evaluation. Require complete identities and isolation at both boundaries. |
+| [Execution state][execution] | Keep the session's RAM budget and temporary spill storage outside `RunState`. Preserve dependency sharing and cleanup within each evaluation. Require complete identities and isolation at both boundaries. |
 
 Preserve the distinction between unknown membership and a successfully computed empty selection or partition. Retain geometry and CRS checks, complete selector membership, output inventories, completion counts and dependence on shared inputs. Existing [managed-selector restrictions][selector] suffice for this work. Follow the [behavioral testing policy](../AGENTS.md) when relocating assertions to the new lifecycle boundaries.
 
@@ -52,21 +52,21 @@ Metrics and location operations declare `granularity` in place of `cache`. The v
 
 A shared school table changing can invalidate every block's accessibility result. A primary input or output schema alone cannot establish independence. Granularity has no off mode or storage-policy meaning. Stable logical results for identical declared identities and effective inputs are required even when bypassing reuse. The provider SDK contract remains open.
 
-### B. Session memory
+### B. Session memory and spill files
 
-1. Look for a complete matching computation unit in the session memo.
+1. Look for a complete matching computation unit in session memory or in the session's reusable spill files.
 2. On a miss, look in durable storage. The runtime may admit a durable hit to memory.
 3. If neither has a verified match for the effective inputs and source context, compute and validate the unit. Items 1.4 and 1.5 cover finer equivalence and source validity.
 
-The default budget is **256 MiB (268,435,456 bytes) per session**. Set `session_cache_bytes` on `LocalRunner(...)` or `LocalRunner.from_definitions(...)`, or under `[worker]` in `lyra.toml` for central deployment. Sessions inherit the setting. Caller-held results and temporary spill files are outside the budget.
+The default RAM budget is **256 MiB (268,435,456 bytes) per session**. Set `session_cache_bytes` on `LocalRunner(...)` or `LocalRunner.from_definitions(...)`, or under `[worker]` in `lyra.toml` for central deployment. Sessions inherit the setting. Caller-held results and temporary spill files are outside the RAM budget. Phase 1 imposes no per-session disk quota.
 
-Estimate size once per admission, including key and entry overhead, column data, indexes, string contents and geometry coordinates. Store the estimate. Use `collections.OrderedDict` and a byte counter. Move hits to the most-recently-used end and evict oldest entries first. Skip admission of a unit larger than the entire budget without displacing existing entries. The unit remains usable and publishable. Before eviction, secure the value for live owners as specified below. Subtract its stored size only when released. On spill failure keep the entry and its charge. Release remaining memo entries at session close.
+Estimate size once per RAM admission decision, including key and entry overhead, column data, indexes, string contents and geometry coordinates. Store the estimate. Use `collections.OrderedDict` and a byte counter. Move memory hits to the most-recently-used end and evict oldest entries first. A newly computed reusable unit larger than the entire RAM budget goes directly to a session spill file without displacing existing entries. Later evaluations in the same session can reuse that file before publication. Before eviction, secure the value for live owners as specified below. Subtract its stored size only when released. On spill failure keep the memory entry and its charge. Release remaining memo entries at session close.
 
 Successful intervention membership checks can use the same budget. Check that additions are absent and removals present in the base dataset. With reuse enabled, skip the lookup only for the same provider, source revision and intervention. An uncertain baseline requires a fresh lookup. Report whether the check ran.
 
 ### C. Transient evaluation and explicit publication
 
-Open a session with `runner.session()`, which takes no arguments and inherits the runner configuration. Evaluation may read retained values and remember computed values in memory. Durable writes of provider records, operation pairs, metric outputs, captured inputs, validation records and reports belong to publication. [Publication decision](adr/0003-explicit-publication.md)
+Open a session with `runner.session()`, which takes no arguments and inherits the runner configuration. Evaluation may read retained values and keep computed values in session memory or temporary files. Durable writes of provider records, operation pairs, metric outputs, captured inputs, validation records and reports belong to publication. [Publication decision](adr/0003-explicit-publication.md)
 
 | Operation | Result and lifetime |
 | --- | --- |
@@ -88,11 +88,11 @@ Commit missing intermediates, outputs and backing data together with the report 
 | A token is live and a complete matching value is committed | Keep its key as a verified durable reference. Future store cleanup must honor live references. |
 | A token is live and the only copy would be lost | Preserve the unit in a session-owned temporary file before releasing it. Multiple live owners may share a copy. |
 
-Check completeness at declared granularity. A full invocation needs its complete value. For per-location values with A and B durable and C only in memory, spill only C. Eviction must preserve both transient publishability and durable retrieval. Create the session's temporary directory on first spill and remove it on normal or exceptional close. Spill files support publication only. Evaluation lookups follow 1.3.B. Individual results need no explicit close.
+Check completeness at declared granularity. A full invocation needs its complete value. For per-location values with A and B durable and C only in memory, spill only C. Eviction must preserve both transient publishability and durable retrieval. Create the session's temporary directory on first spill and remove it on normal or exceptional close. A spilled value can back a publication. To serve a later evaluation it must also meet the reuse and source-validity rules in 1.3.B and 1.5. Individual results need no explicit close.
 
 ### D. Bypassing reuse
 
-`reuse=False` on evaluate or run forces fresh computation throughout the requested dependency graph. Bypass earlier provider records, operation pairs and metric outputs in both memory and durable storage. Repeat intervention membership checks and exclude new values and validation outcomes from the reusable session memo. Within the evaluation, consumers still share computed dependencies, and session resources remain available. Explicit publication retains complete values under the usual rules.
+`reuse=False` on evaluate or run forces fresh computation throughout the requested dependency graph. Bypass earlier provider records, operation pairs and metric outputs in memory, session spill files and durable storage. Repeat intervention membership checks. Exclude the new values and validation outcomes from session reuse, including any temporary copies needed for publication. Within the evaluation, consumers still share computed dependencies, and session resources remain available. Explicit publication retains complete values under the usual rules.
 
 ### E. Single-run interface
 
@@ -109,9 +109,11 @@ with runner.session() as session:
 
 ### F. Retention trade-off and remaining questions
 
-Unpublished work can accelerate later evaluations until memo eviction or session close. Cross-session reuse requires complete retained values. Broader retention and checkpointing can be considered if workloads justify them.
+Unpublished work can accelerate later evaluations while a matching value is available in session memory or spill storage. Closing the session releases both. Cross-session reuse requires complete retained values. Broader retention and checkpointing can be considered if workloads justify them.
 
-**Open.** How should typed storage and completeness checks share the publication transaction? Who owns retained artifacts, which references protect them, and when can unreferenced data be collected? What replaces the provider's Boolean cache control while keeping storage policy out of authoring? How should dependency execution propagate the accepted reuse flag?
+Phase 1 retains published results and their backing values for the lifetime of the store. Individual run deletion and garbage collection are deferred. This lets another publication or an open session rely on a shared durable value through memo eviction.
+
+**Open.** How should typed storage and completeness checks share the publication transaction? What replaces the provider's Boolean cache control while keeping storage policy out of authoring? How should dependency execution propagate the accepted reuse flag?
 
 ## 1.4 — Scenario and computation identity
 
@@ -119,11 +121,17 @@ Unpublished work can accelerate later evaluations until memo eviction or session
 
 ## 1.5 — Source revisions and snapshots
 
-**Proposed.** Define the source data an evaluation observes and the evidence needed to reuse a value. Decide whether providers expose fixed versions, explicit snapshots or transactions, who supplies revision information, and how a session handles changes. Connect declared origins and source identity to reproducibility and publication provenance. The snapshot mechanism, refresh policy, automatic detection guarantees and responsibilities of external services remain open.
+**Accepted for cross-evaluation reuse.** An origin names a direct external source of a metric or provider. With an explicit revision, Lyra trusts the author's promise that the ID and revision identify fixed contents. Omitting the revision (`revision=None`) supplies no guarantee across reads. A provider may separately establish the version actually read, for example by binding its reads to an identified immutable snapshot. [Source revision decision](adr/0005-origin-revision-for-reuse.md)
+
+Evaluation can proceed without version evidence and share a computed dependency among its consumers in that evaluation. On the next evaluation, repeat affected membership checks and recompute records and downstream values that depend on the unversioned read. The rule applies to session memory, spill files and durable storage.
+
+**Open.** Specify how providers bind evidence to reads, when a session refreshes it, and how publication represents reads whose source version is unknown. Snapshot mechanisms, change detection and consistency across multiple reads or providers remain open. Sections 1.1 and 1.4 also need a reuse policy for omitted implementation revisions on metrics, location operations and providers.
 
 ## 1.6 — Multi-target evaluation
 
-**Proposed.** Several targets could share a dependency closure in one evaluation. Ordinary analyses and optimizers with distinct objective and constraint metrics both benefit. Decide the request and result shapes, binding and deduplication for differently parameterized or selected instances of a metric, failure and partial-result semantics, and how several outputs publish together.
+**Accepted failure behavior.** A multi-target request returns one publishable result only when every requested target succeeds. If accessibility finishes and cost fails, the caller receives an error identifying the failed target and, for a dependency failure, the failing dependency. There is no partial result to publish. Callers who want independent outcomes can issue separate evaluations in the same session.
+
+**Open.** Define the request and result shapes, binding and deduplication for targets with different parameters or input selections, and the representation of multiple targets in one publication. A shared dependency closure could serve both ordinary analyses and optimizer requests for objective and constraint metrics.
 
 ## 1.7 — Semantic safeguards and optional acceleration
 
@@ -143,11 +151,13 @@ Unpublished work can accelerate later evaluations until memo eviction or session
 | Reuse and publication | Exercise transient evaluation, explicit publication and bypass. Two metrics can share a successful membership check on a versioned in-process provider. A changed baseline or bypass forces the lookup. Publish one of two scenarios, then use a fresh session and different target to verify reuse of the selected intermediate and computation of one unique to the unpublished trial. |
 | Result ownership | Publish after eviction and retrieve after close. Drop A while B shares a value, evict it and publish B. Check spill-directory cleanup on normal and exceptional close. Read a transient result after close and check that another session from the same runner rejects publication. |
 | Atomicity and retry | Exercise cleanup on evaluation failure. Fail a report write after writing a new intermediate. Check that neither the result nor the intermediate became visible, prior values remain readable, and retry succeeds in the same session. |
-| Session memory | Measure bounded growth over many evaluations. Compare time and peak memory for repeated small per-location hits and eviction of a large full-invocation table, once with a verified durable copy and once with a required spill. |
+| Source validity | Use an in-process provider with an explicit fixed revision, then omit the revision and supply no snapshot evidence. Across evaluations, verify matching values can be reused for the fixed release and that membership and dependent values are recomputed when the version is unknown. Exercise a metric that reads an unversioned origin directly as well as one that consumes the provider. |
+| Multi-target failure | Let accessibility succeed and a dependency of cost raise. Verify the error identifies cost and its dependency and the caller receives no publishable result. |
+| Session memory and spill | Measure RAM growth over many evaluations. Compare time and peak memory for repeated small per-location hits and eviction of a large full-invocation table, once with a verified durable copy and once with a required spill. With a fixed source and an oversized table, check that a second evaluation in the session can reuse the spill before publication, and that a fresh session must compute the unpublished value again. |
 
 ## Where to resume the design interview
 
-Start with the choices that already have a settled boundary. Who may delete a published result that shares values with another result or a live session (1.3)? What evidence can providers supply about membership and source revision (1.3, 1.5)? What should a caller receive when one of several requested targets fails (1.6)?
+How should a publication identify a read from a mutable source whose version is unknown (1.3, 1.5)? When may two differently named interventions share computed values (1.4)? How should a caller distinguish two requests for the same metric with different parameters in one evaluation (1.6)?
 
 Source validity constrains equivalence and safe invalidation in 1.4. Use concrete provider and target contracts when deciding which selector or acceleration changes are safe in 1.7. Choose benchmark thresholds and the completion gate in 1.8 once the behaviors and representative workloads are defined.
 

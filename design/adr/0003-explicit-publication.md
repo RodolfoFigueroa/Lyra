@@ -8,4 +8,6 @@ Independent memory and durable cache modes, including read-write, read-only, and
 
 ## Consequences
 
-Unpublished work can accelerate another evaluation while it remains in session memory. The originating session must also keep a caller-held result publishable through eviction and failed publication.
+Session memory and temporary spill files can supply unpublished values to later evaluations in the same session. This lets sequential requests share a large intermediate table before the caller decides what to publish. Closing the session releases its temporary storage. The originating session must keep a caller-held result publishable through eviction and failed publication.
+
+Phase 1 retains each publication for the lifetime of its store. Two published runs can share an intermediate, and an open session can depend on that same stored copy to publish a third run. Deferring individual deletion and garbage collection keeps those references valid.
