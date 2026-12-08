@@ -48,7 +48,9 @@ class LocationResolver:
     retained_providers: frozenset[str] = frozenset()
     report: "ReportCollection | None" = None
     interventions: InitVar[Sequence["AcceptedIntervention"]] = ()
-    records: dict[str, NativeLocationInput] = field(default_factory=dict, init=False)
+    records: dict[LocationContractReference, NativeLocationInput] = field(
+        default_factory=dict, init=False
+    )
     _changes: dict[str, CatalogChanges] = field(init=False)
 
     def __post_init__(self, interventions: Sequence["AcceptedIntervention"]) -> None:
@@ -67,7 +69,12 @@ class LocationResolver:
         }
 
     def select(
-        self, provider_id: str, expression: ir.Table, *, use_id: str | None = None
+        self,
+        provider_id: str,
+        expression: ir.Table,
+        *,
+        use_id: str | None = None,
+        contract: LocationContractReference | None = None,
     ) -> NativeLocationInput:
         """Acquire complete query membership even when individual records are held.
 
@@ -81,13 +88,14 @@ class LocationResolver:
             self.scope,
             changes=self._changes.get(provider_id),
         )
+        contract = contract or self.contract_for(registered).captured()
         self._publish_records(
             registered,
             acquired.frame,
-            RecordReferences(acquired.scope, acquired.added_ids),
+            RecordReferences(contract.provider_scope, acquired.added_ids),
         )
         candidates = NativeLocationInput(
-            acquired.frame, self._contract(registered), added_ids=acquired.added_ids
+            acquired.frame, contract, added_ids=acquired.added_ids
         )
         self.retain(candidates)
         if self.report is not None:
@@ -103,9 +111,12 @@ class LocationResolver:
         """Reuse execution-owned provider records without another acquisition."""
         provider_id = value.contract.provider_id
         registered = self.providers.get(provider_id)
-        if registered is None or self._contract(registered) != value.contract:
+        if (
+            registered is None
+            or registered.contract.reference != value.contract.declaration
+        ):
             return
-        retained = self.records.get(provider_id)
+        retained = self.records.get(value.contract)
         frame = value.frame.drop(
             columns="source_location_id", errors="ignore"
         ).drop_duplicates(subset=["location_id"])
@@ -119,11 +130,12 @@ class LocationResolver:
                 crs=frame.crs,
             )
         added = value.added_ids | retained.added_ids if retained else value.added_ids
-        self.records[provider_id] = NativeLocationInput(
+        self.records[value.contract] = NativeLocationInput(
             frame, value.contract, added_ids=added
         )
 
-    def _contract(self, provider: RegisteredProvider) -> LocationContractReference:
+    def contract_for(self, provider: RegisteredProvider) -> LocationContractReference:
+        """Return the effective contract for a registered provider."""
         change = self._changes.get(provider.scope.provider_id)
         reference = provider.contract.reference
         return (
@@ -187,6 +199,7 @@ class LocationResolver:
         needed_ids: Mapping[str, Sequence[str]] | None = None,
         use_ids: Mapping[str, str | None] | None = None,
         lineages: Mapping[str, object] | None = None,
+        contracts: Mapping[str, LocationContractReference] | None = None,
     ) -> dict[str, NativeLocationInput]:
         """Validate bound selections and optional reduced demand before acquisition.
 
@@ -224,6 +237,9 @@ class LocationResolver:
                 ordered,
                 use_ids.get(selection.name) if use_ids is not None else None,
                 lineages[selection.name] if lineages is not None else object(),
+                contracts[selection.name]
+                if contracts
+                else self.contract_for(selection.provider).captured(),
             )
             for selection, ordered in prepared
         }
@@ -234,11 +250,11 @@ class LocationResolver:
         order: list[str],
         use_id: str | None,
         lineage: object,
+        contract: LocationContractReference,
     ) -> NativeLocationInput:
         provider = selection.provider
         provider_id = provider.scope.provider_id
-        retained = self.records.get(provider_id)
-        contract = retained.contract if retained else self._contract(provider)
+        retained = self.records.get(contract)
         if not order and retained is None:
             return NativeLocationInput(
                 provider.schema.empty_frame(), contract, lineage=lineage
@@ -259,14 +275,18 @@ class LocationResolver:
                 else frozenset()
             )
             frames = [retained.frame] if retained else []
-            frames.extend(self._resolve_base(selection, missing - added, use_id))
+            frames.extend(
+                self._resolve_base(selection, missing - added, use_id, contract)
+            )
             if change and added:
                 additions = decode_additions(
                     [change.additions[key] for key in sorted(added)],
                     provider.schema.metadata,
                 )
                 self._publish_records(
-                    provider, additions, RecordReferences(change.scope, added)
+                    provider,
+                    additions,
+                    RecordReferences(contract.provider_scope, added),
                 )
                 frames.append(additions)
             frame = (
@@ -275,7 +295,7 @@ class LocationResolver:
             retained = NativeLocationInput(
                 frame, contract, added_ids=held_additions | added
             )
-            self.records[provider_id] = retained
+            self.records[contract] = retained
 
         ordered = (
             retained.frame.set_index("location_id", drop=False)
@@ -291,9 +311,15 @@ class LocationResolver:
         selection: PreparedProviderInput,
         missing: frozenset[str],
         use_id: str | None,
+        contract: LocationContractReference,
     ) -> list[gpd.GeoDataFrame]:
         frames = []
-        if missing and self.provider_records is not None and selection.provider.cache:
+        if (
+            missing
+            and self.provider_records is not None
+            and selection.provider.cache
+            and selection.provider.scope.versioned
+        ):
             cached = self.provider_records.lookup(selection.provider, sorted(missing))
             if not cached.empty:
                 frames.append(cached)
@@ -306,7 +332,11 @@ class LocationResolver:
             acquired = acquire_provider_input(
                 selection, self.scope, needed_ids=sorted(missing)
             )
-            self._publish_records(selection.provider, acquired.frame)
+            self._publish_records(
+                selection.provider,
+                acquired.frame,
+                RecordReferences(contract.provider_scope),
+            )
             frames.append(acquired.frame)
             if self.report is not None:
                 self.report.observe_provider(use_id, missing, executed=True)

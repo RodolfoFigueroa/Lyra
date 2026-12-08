@@ -53,9 +53,20 @@ class LocationContractReference(StrictBaseModel):
     @property
     def declaration(self) -> Self:
         """The underlying location contract used to validate handler bindings."""
-        if isinstance(self.provider_scope, EffectiveScope):
-            return self.model_copy(update={"provider_scope": self.provider_scope.base})
-        return self
+        scope = self.provider_scope
+        base = scope.base if isinstance(scope, EffectiveScope) else scope
+        return self.model_copy(update={"provider_scope": base.declaration})
+
+    def captured(self, capture_id: str | None = None) -> Self:
+        """Qualify an unversioned dataset with the identity of this read.
+
+        Returns:
+            A reference suitable for sharing and retaining the captured records.
+        """
+        captured = self.provider_scope.captured(capture_id)
+        if captured is self.provider_scope:
+            return self
+        return self.model_copy(update={"provider_scope": captured})
 
     @property
     def identity_payload(self) -> dict[str, object]:

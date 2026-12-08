@@ -23,7 +23,7 @@ Use ordinary parameters for choices a handler supports, such as the city’s con
 
 ## Maintain revision coverage
 
-A [provider scope](../../plugins/location-providers/#define-revision-coverage) identifies a fixed set of records and their contents. It includes the provider ID and code revision, along with each origin’s ID and revision. The city providers share an origin and code revision. Their different provider IDs give streets and blocks distinct scopes.
+A versioned [provider scope](../../plugins/location-providers/#define-revision-coverage) identifies a fixed set of records and their contents. It includes the provider ID and code revision, along with each origin’s ID and revision. For an unversioned source, Lyra identifies each captured read separately. The city providers share an origin and code revision. Their different provider IDs give streets and blocks distinct scopes.
 
 Update the city origin revision when you change the bundled street or block data, including block membership. During execution, each provider must resolve records from the scope Lyra selected during preparation or report an error.
 

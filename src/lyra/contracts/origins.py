@@ -11,8 +11,8 @@ from lyra.contracts.strict import StrictBaseModel
 class Origin(StrictBaseModel):
     """Identify fixed external contents by an opaque ID and revision.
 
-    None is a stable unversioned revision. Authors must change the identity when
-    external contents change. Description is metadata and does not affect equality.
+    None leaves the external version unknown. A declared revision identifies
+    an immutable release. Description is metadata and does not affect equality.
     """
 
     model_config = ConfigDict(strict=True, frozen=True)

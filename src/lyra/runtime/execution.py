@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, cast
+from uuid import uuid4
 
 import pandas as pd
 
@@ -325,7 +326,7 @@ class GraphExecutor:
         return bound
 
     def _bind_plan(
-        self, prepared: PreparedExecution
+        self, prepared: PreparedExecution, *, evaluation_id: str | None = None
     ) -> tuple[BoundInvocation, ResourceScope]:
         """Validate the plan and its effective resources before acquisition.
 
@@ -339,7 +340,7 @@ class GraphExecutor:
             {item.name: item.binding.operations for item in prepared.inputs},
             self.catalog.dependency_routes,
         )
-        bound = bind_execution(self.catalog, prepared)
+        bound = bind_execution(self.catalog, prepared, evaluation_id=evaluation_id)
         self._validate_root(prepared.node)
         self._validate_scopes(prepared)
         scope = ResourceScope(
@@ -796,6 +797,7 @@ class GraphExecutor:
                 },
                 use_ids={name: completed.report.location_use_id(location)},
                 lineages={name: location.lineage},
+                contracts={name: location.provider},
             )[name]
         selected_sources = frozenset(source for source, _ in location.pairs)
         self._bound_correspondences(location.upstream, selected_sources, completed)
@@ -806,6 +808,7 @@ class GraphExecutor:
                 )
             },
             use_ids={name: completed.report.target_use_id(location.upstream)},
+            contracts={name: location.provider},
         )[name]
         source = next(iter(location.upstream.locations.values()))
         return forward_pairs(
@@ -1108,7 +1111,9 @@ class GraphExecutor:
         self, root: PreparedResolvedInvocation | PreparedExecution, completed: RunState
     ) -> ResourceScope:
         if isinstance(root, PreparedExecution):
-            completed.bound_root, scope = self._bind_plan(root)
+            completed.bound_root, scope = self._bind_plan(
+                root, evaluation_id=uuid4().hex
+            )
             return scope
 
         self._validate_root(root.node)
@@ -1127,7 +1132,13 @@ class GraphExecutor:
             root.parameter_values(),
         )
         supplied = {}
-        for name, value in (root.original_locations or root.locations).items():
+        for name, native in (root.original_locations or root.locations).items():
+            captured = native.contract.captured()
+            value = (
+                native
+                if captured is native.contract
+                else replace(native, contract=captured)
+            )
             original = (
                 root.bound_use.locations[name]
                 if root.bound_use is not None

@@ -57,8 +57,13 @@ def execute_operation(
         message = "Operation invocation requires a fixed target provider"
         raise ValueError(message)
     source = next(iter(invocation.locations.values()))
+    target = resolver.providers[node.target_provider]
+    contract = (
+        invocation.bound_use.target_contract
+        if invocation.bound_use
+        else resolver.contract_for(target).captured()
+    )
     if node.has_target_selector and source.ids:
-        target = resolver.providers[node.target_provider]
         expression = plugin.invoke_target_selector(invocation, target)
         if expression is None:
             message = "Nonempty operation sources require a selector expression"
@@ -66,15 +71,15 @@ def execute_operation(
         if resolver.report is not None:
             resolver.report.observe_selector(invocation.bound_use)
         candidates = resolver.select(
-            node.target_provider, expression, use_id=target_use_id
+            node.target_provider, expression, use_id=target_use_id, contract=contract
         )
         groups = plugin.invoke_operation(invocation, candidates)
     else:
         groups = plugin.invoke_operation(invocation)
     return acquire_operation_targets(
         {**(retained or {}), **groups},
-        next(iter(invocation.locations.values())),
-        node.target_provider,
+        source,
+        contract,
         resolver,
         use_id=target_use_id,
     )
@@ -83,7 +88,7 @@ def execute_operation(
 def acquire_operation_targets(
     groups: Mapping[str, tuple[str, ...]],
     source: NativeLocationInput,
-    target_provider: str,
+    contract: LocationContractReference,
     resolver: LocationResolver,
     *,
     use_id: str | None = None,
@@ -96,8 +101,9 @@ def acquire_operation_targets(
     resolver.retain(source)
     ids = sorted({target for targets in groups.values() for target in targets})
     targets = resolver.resolve(
-        {"targets": LocationSelection(provider=target_provider, ids=ids)},
+        {"targets": LocationSelection(provider=contract.provider_id, ids=ids)},
         use_ids={"targets": use_id},
+        contracts={"targets": contract},
     )["targets"]
     return OperationResult(groups, source.contract, targets, source)
 

@@ -140,7 +140,7 @@ Read `node.code_revision` to see which implementation revision the author declar
 An origin identifies an external data source that a metric or provider declares it reads directly. Each entry in `node.origins` has these fields:
 
 - `id`: source identifier
-- `revision`: optional data revision; `None` identifies fixed, unversioned contents
+- `revision`: optional data revision; `None` indicates an unknown external version
 - `description`: optional informational description
 
 Lyra deduplicates origins by `(id, revision)`. Several providers can share an origin while retaining distinct provider scopes.

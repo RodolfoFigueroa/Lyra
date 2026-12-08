@@ -240,13 +240,13 @@ def test_scope_metadata_and_resource_alias_preserve_metric_granularity(
     original = ProviderScope(
         provider_id="records",
         code_revision="1",
-        origins=[ORIGIN, Origin(id="elevation")],
+        origins=[ORIGIN, Origin(id="elevation", revision="1")],
     )
     revised = ProviderScope(
         provider_id="records",
         code_revision="1",
         origins=[
-            Origin(id="elevation"),
+            Origin(id="elevation", revision="1"),
             Origin(id="external", revision="1", description="Edited description"),
             ORIGIN,
         ],

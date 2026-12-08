@@ -16,7 +16,7 @@ Declare one provider per collection of records. Register the class in `PluginDef
 
 Each `Origin` has an `id`, an optional `revision`, and an optional description. Its identity is `(id, revision)`. Descriptions, declaration order, and repeated equivalent origins do not change identity.
 
-The provider scope combines the public ID, code revision, and origin identities to identify a dataset and its revision. Together with `location_id`, it identifies a record’s geometry, attributes, and relationships. The scope also fixes complete dataset membership.
+The provider scope combines the public ID, code revision, and origin identities to identify a dataset and its revision. Together with `location_id`, it identifies a record’s geometry, attributes, and relationships. A versioned scope also fixes complete dataset membership. When any origin is unversioned, Lyra qualifies the records with the identity of the captured read.
 
 Equal IDs from different providers establish no correspondence. Use distinct provider IDs to expose different releases simultaneously.
 
@@ -96,7 +96,7 @@ Declare `origins=(...)` on metrics that acquire external data directly, includin
 
 Resources manage access and cleanup; their registrations don’t identify external data. Follow the [resource lifecycle rules](authoring.md#define-custom-resources) for shared instances and injected dependencies.
 
-An omitted origin revision or provider code revision is a stable `None`; equal identities promise equal contents. Resource aliases and descriptions do not independently change identity. Represent output-affecting configuration in the consuming provider or origin identity. Lyra does not inspect handler code or queries to find undeclared dependencies.
+A declared origin revision identifies immutable contents. An omitted origin revision makes each evaluation read the source again. An omitted provider code revision gives the implementation a stable identity. Resource aliases and descriptions do not independently change identity. Represent output-affecting configuration in the consuming provider or origin identity. Lyra does not inspect handler code or queries to find undeclared dependencies.
 
 Lyra captures provider scopes before acquisition or remote acceptance and rejects declarations that conflict with those scopes. It retains written values indefinitely. Your acquisition code must honor the captured scope even without a retained value, including with caching off.
 
@@ -137,7 +137,7 @@ Interpret `node.outcome` as current observed work:
 
 A shared use aggregates its actual work. A handler returning an empty table can be `executed`; a zero-partition use needing no invocation is `skipped`. There is no per-row history or historical producer reconstruction.
 
-Use `node.code_revision` and `node.origins` to read declarations even for reused or skipped work. Lyra deduplicates origins by `(id, revision)` and preserves their informational descriptions. `None` revisions identify fixed, unversioned contents. A provider’s origins don’t become a consuming metric’s direct origins.
+Use `node.code_revision` and `node.origins` to read declarations even for reused or skipped work. Lyra deduplicates origins by `(id, revision)` and preserves their informational descriptions. An origin revision of `None` reports an unknown external version. A provider’s origins don’t become a consuming metric’s direct origins.
 
 For operations, inspect these fields on `node.operation`:
 

@@ -599,7 +599,7 @@ Import `Origin` from `lyra.sdk`. Declare each direct external dependency as `Ori
 
 A provider scope combines its public ID, code revision, and origin identities. That scope fixes each record’s contents and the dataset’s complete membership. Equal IDs across providers establish no correspondence.
 
-Update origin identity when external contents change. Update the provider code revision or ID when changes affect returned records or dataset membership. Omitted revisions have stable `None` values, so keep contents unchanged while those identities remain unchanged.
+Update origin identity when external contents change. Update the provider code revision or ID when changes affect returned records or dataset membership. Omitting the origin revision makes the read and its dependent computations specific to the evaluation.
 
 Resource aliases and descriptive text do not establish identity. If configuration affects output, represent that difference in the provider or origin identity.
 
@@ -619,7 +619,7 @@ Create clients in `setup()`, release them in `close()`, and wrap acquisition in 
 
 To accept interventions on a custom provider, implement the synchronous method `existing_ids(self, ids: list[str]) -> set[str]`. Check the entire base dataset under the same provider scope as `resolve()`. Return only the requested IDs present there and propagate acquisition errors. Parquet and PostGIS providers already implement this method.
 
-Before acquisition, Lyra checks each target for membership support and validates additions against its schema. It then checks all added and removed IDs in one lookup per target, even for empty selections or cached computations. Lyra can reuse a successful lookup for the same base scope and set identity. These rules also apply to catalogs the metric never reads.
+Before acquisition, Lyra checks each target for membership support and validates additions against its schema. It then checks all added and removed IDs in one lookup per target, even for empty selections or cached computations. Lyra can reuse a successful lookup for the same versioned base scope and set identity. These rules also apply to catalogs the metric never reads.
 
 Use the location frames Lyra passes to your metric to calculate results for an intervention. Direct resource reads return the original source data. In a selector, filter the supplied target relation. The backend applies your predicate to the remaining base rows and the additions together.
 
@@ -1093,7 +1093,7 @@ Return empty tuples or omit source keys to accept no matches. Raise a domain err
 
 Provider ID, code revision, and deduplicated origin identities fix membership and record contents. Configuration locates that collection. Change origin identities when external contents change, and provider revisions when acquisition changes affect output.
 
-Unversioned identities also promise fixed contents. Revision labels identify content but do not archive it. Credentials and aliases do not change provider scope; neither do candidate IDs or expressions.
+Independent unversioned reads may observe different contents. Revision labels identify content but do not archive it. Credentials and aliases do not change provider scope; neither do candidate IDs or expressions.
 
 ### Inspect retained location inputs
 

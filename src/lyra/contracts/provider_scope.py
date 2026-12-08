@@ -1,14 +1,10 @@
-"""Captured declaration identities for provider records.
-
-These values contain no acquisition state. A fixed scope promises fixed record
-contents and complete dataset membership; Lyra does not audit that promise by
-comparing data. Scope is captured from declarations, never from frame metadata.
-"""
+"""Provider declarations and captured read identities for retained records."""
 
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Annotated, Self
+from uuid import uuid4
 
 from pydantic import ConfigDict, Field, field_serializer, model_validator
 from typing_extensions import override
@@ -46,6 +42,23 @@ class ProviderScope(StrictBaseModel):
     code_revision: ImplementationRevision | None = None
     origins: Annotated[frozenset[Origin], Field(strict=False)] = frozenset()
     description: str | None = None
+    capture_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def versioned(self) -> bool:
+        """Whether every contributing origin identifies an immutable release."""
+        return all(origin.revision is not None for origin in self.origins)
+
+    def captured(self, capture_id: str | None = None) -> Self:
+        """Return the concrete record scope for one external read."""
+        if self.versioned or self.capture_id is not None:
+            return self
+        return self.model_copy(update={"capture_id": capture_id or uuid4().hex})
+
+    @property
+    def declaration(self) -> Self:
+        """The author's scope independently of a particular read."""
+        return self.model_copy(update={"capture_id": None}) if self.capture_id else self
 
     @override
     def __eq__(self, other: object) -> bool:
@@ -56,12 +69,15 @@ class ProviderScope(StrictBaseModel):
             self.provider_id,
             self.code_revision,
             self.origins,
-        ) == (other.provider_id, other.code_revision, other.origins)
+            self.capture_id,
+        ) == (other.provider_id, other.code_revision, other.origins, other.capture_id)
 
     @override
     def __hash__(self) -> int:
         """Return a hash of the same identity fields used for equality."""
-        return hash((self.provider_id, self.code_revision, self.origins))
+        return hash(
+            (self.provider_id, self.code_revision, self.origins, self.capture_id)
+        )
 
     @field_serializer("origins")
     @staticmethod
@@ -78,6 +94,7 @@ class ProviderScope(StrictBaseModel):
         return {
             "provider_id": self.provider_id,
             "code_revision": self.code_revision,
+            **({"capture_id": self.capture_id} if self.capture_id else {}),
             "origins": sorted(
                 (
                     {"id": origin.id, "revision": origin.revision}
@@ -107,6 +124,11 @@ class EffectiveScope(StrictBaseModel):
             msg = "Intervention catalog differs from the base provider"
             raise ValueError(msg)
         return self
+
+    def captured(self, capture_id: str | None = None) -> Self:
+        """Return the intervention applied to the captured base records."""
+        base = self.base.captured(capture_id)
+        return self if base is self.base else self.model_copy(update={"base": base})
 
     @property
     def validation_key(self) -> str:

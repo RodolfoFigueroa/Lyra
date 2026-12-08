@@ -58,6 +58,8 @@ class ComputationIdentity:
     target: DatasetScope | None = None
     computation_scope: Literal["complete", "per_location"] = "complete"
 
+    capture_id: str | None = None
+
     @property
     def payload(self) -> dict:
         """A descriptor with unordered origins normalized."""
@@ -69,6 +71,8 @@ class ComputationIdentity:
             "parameters": self.parameters,
             "inputs": self.inputs,
         }
+        if self.capture_id is not None:
+            result["capture_id"] = self.capture_id
         if self.primary_input is not None:
             result["primary_input"] = self.primary_input
         if self.kind == "operation":

@@ -131,7 +131,7 @@ Update the relevant declaration when outputs change:
 - Change an origin identity when external data changes
 - Change a provider identity when retrieval, transformation, schemas, or collection membership change
 
-An unversioned origin still promises fixed contents. Lyra trusts your declarations and doesn’t detect changes by inspecting code, comparing outputs, or reading package versions. Operational metadata, such as credentials or job IDs, doesn’t contribute to computation keys.
+An omitted origin revision makes the read and its dependent values ineligible for reuse across evaluations. Consumers of one captured read can still share it within an evaluation. Lyra trusts your declarations and doesn’t detect changes by inspecting code, comparing outputs, or reading package versions. Operational metadata, such as credentials or job IDs, doesn’t contribute to computation keys.
 
 Recreate runners and restart deployed processes after changing definitions. Processes sharing a store must honor the same immutable identities. [Provider revision coverage](../../plugins/location-providers/#define-revision-coverage) explains these responsibilities.
 

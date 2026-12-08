@@ -31,9 +31,13 @@ def definitions(
     work: Work, change: str = "original", offset: int = 5
 ) -> dict[str, PluginDefinition]:
     census = Origin(id="census", revision="2" if change == "census" else "1")
-    origins = (census, Origin(id="catalog"))
+    origins = (census, Origin(id="catalog", revision="1"))
     if change == "editorial":
-        origins = (Origin(id="catalog", description="Edited"), census, census)
+        origins = (
+            Origin(id="catalog", revision="1", description="Edited"),
+            census,
+            census,
+        )
 
     class Blocks(LocationProvider):
         id = "blocks"
@@ -171,7 +175,7 @@ def test_concrete_provider_invalidation(tmp_path: Path, change: str) -> None:
                 else "1",
                 origins=[
                     Origin(id="census", revision="2" if revision == "census" else "1"),
-                    Origin(id="catalog"),
+                    Origin(id="catalog", revision="1"),
                 ],
             )
 

@@ -36,7 +36,9 @@ def validate_interventions(
         scope = change.effective_scope(provider.scope)
         key = scope.validation_key
         with persistence_boundary(report.job_id):
-            validated = store.has_intervention_validation(key)
+            validated = provider.scope.versioned and store.has_intervention_validation(
+                key
+            )
         if validated:
             report.intervention_validations.append(
                 InterventionValidation(scope=scope, membership_lookup="skipped")
@@ -60,8 +62,9 @@ def validate_interventions(
                 "Removed IDs are missing from the base dataset",
                 sorted(missing),
             )
-        with persistence_boundary(report.job_id):
-            store.publish_intervention_validation(key)
+        if provider.scope.versioned:
+            with persistence_boundary(report.job_id):
+                store.publish_intervention_validation(key)
         report.intervention_validations.append(
             InterventionValidation(scope=scope, membership_lookup="executed")
         )

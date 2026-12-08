@@ -321,7 +321,7 @@ def test_origin_metadata_and_duplicate_order_preserve_cached_execution(
 ) -> None:
     calls: list[str] = []
     census = Origin(id="census", revision="2025", description="Original")
-    elevation = Origin(id="elevation")
+    elevation = Origin(id="elevation", revision="1")
     original = LocalRunner.from_definitions(
         definitions(calls, source_origins=(census, elevation)),
         result_store_path=tmp_path / "values.sqlite",

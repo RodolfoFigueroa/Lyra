@@ -33,7 +33,7 @@ Declare metadata without creating clients or reading secrets. Registration and c
 
 Set `cache = True` to reuse saved records by exact ID. Only booleans are valid; Lyra rejects strings and integers before acquiring resources. With either setting, Lyra acquires only the IDs that the computation needs.
 
-With caching enabled, Lyra also skips acquisition for records it has already saved. Predicate queries still retrieve every matching record because saved individual records don’t establish query membership. See [computation granularity](../../concepts/caching/#choose-computation-granularity) for the relationship between provider and operation reuse.
+With caching enabled, Lyra can skip acquisition for saved records when every contributing origin has a matching immutable revision. Predicate queries still retrieve every matching record because saved individual records don’t establish query membership. See [computation granularity](../../concepts/caching/#choose-computation-granularity) for the relationship between provider and operation reuse.
 
 ## Declare the native schema
 
@@ -71,7 +71,7 @@ To support [interventions](../../use/spatial-inputs/#prepare-changes-for-a-catal
 
 Check the entire dataset under the same [provider scope](#define-revision-coverage) as `resolve()`, regardless of the current selection. Ordinary requests can use providers without this method. For an intervention request, Lyra checks each target for an implementation before acquiring resources.
 
-Lyra requests all added and removed IDs in one lookup, passing each ID once. Each added ID must be absent from the base dataset, and each removal ID must exist there. Lyra checks even catalogs the metric never reads. Later runs can reuse a successful check for the same provider scope and intervention identity.
+Lyra requests all added and removed IDs in one lookup, passing each ID once. Each added ID must be absent from the base dataset, and each removal ID must exist there. Lyra checks even catalogs the metric never reads. Later runs can reuse a successful check for the same versioned provider scope and intervention identity.
 
 If you use [Parquet or PostGIS providers](#use-managed-parquet-and-postgis-providers), you inherit this method. These lookups read base IDs without creating temporary tables or requiring temporary-table privileges.
 
@@ -124,7 +124,7 @@ Update an origin identity when its external contents change. Update the provider
 
 Resource settings and acquisition batches do not independently change record identity. If configuration affects output, represent that difference in the provider or origin identity.
 
-An omitted origin revision or provider code revision has the stable value `None`. Keep contents unchanged while their identities remain unchanged; `None` does not request the latest data. Lyra validates structure without detecting undeclared reads or auditing content changes.
+Declare an immutable revision for every origin to enable reuse across evaluations. With an omitted origin revision, each evaluation repeats affected membership checks, reads and computations. An omitted provider code revision gives the implementation a stable identity. Lyra validates structure without detecting undeclared reads or auditing content changes.
 
 Metrics declare `origins=(...)` for data they acquire directly. Sources consumed only through provider inputs or upstream outputs need no repeated direct declaration. Operations use their source and target provider scopes. These declarations participate in computation identity before cache lookup.
 

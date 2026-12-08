@@ -150,7 +150,7 @@ def acquire_provider_candidates(
             f"{registered.scope.provider_id!r}"
         )
         raise LocationAcquisitionError(message, input_name="candidates") from exc
-    scope = changes.scope if changes else registered.scope
+    scope = (changes.scope if changes else registered.scope).captured()
     added = (
         frozenset(key for key in frame.location_id if key in changes.additions)
         if changes
@@ -208,8 +208,9 @@ def acquire_provider_input(
         raise LocationSelectionError(
             selection.name, "Needed IDs must belong to the prepared selection", ids
         )
+    scope = registered.scope.captured()
     if not ids:
-        return AcquiredProviderInput(registered.schema.empty_frame(), registered.scope)
+        return AcquiredProviderInput(registered.schema.empty_frame(), scope)
     try:
         provider = cast("_ExactIDProvider", resources.get(registered.resource))
         output = provider.resolve(list(ids))
@@ -235,5 +236,5 @@ def acquire_provider_input(
             sorted(requested ^ returned),
         )
     if records is not None:
-        records.publish(registered, frame)
-    return AcquiredProviderInput(frame, registered.scope)
+        records.publish(registered, frame, references=RecordReferences(scope))
+    return AcquiredProviderInput(frame, scope)

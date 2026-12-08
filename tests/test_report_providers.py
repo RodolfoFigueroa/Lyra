@@ -82,7 +82,7 @@ def test_selections_and_shared_origins_remain_distinct(
     class Source(Places):
         id = "source"
         cache = True
-        origins = (Origin(id="shared"),)
+        origins = (Origin(id="shared", revision="1"),)
 
         @override
         def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:

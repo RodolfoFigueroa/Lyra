@@ -93,7 +93,7 @@ class ProviderRecords:
         references: RecordReferences | None,
     ) -> dict[str, RecordIdentity]:
         references = references or RecordReferences(provider.scope)
-        if references.base != provider.scope:
+        if references.base.declaration != provider.scope.declaration:
             msg = "Record references differ from the registered provider scope"
             raise ValueError(msg)
         return references.by_key(ids)

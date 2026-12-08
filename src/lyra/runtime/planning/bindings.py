@@ -8,8 +8,10 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from types import MappingProxyType
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from lyra.contracts.dependencies import Input
+from lyra.contracts.locations import LocationContractReference
 from lyra.contracts.provider_scope import ProviderScope
 from lyra.contracts.value_identity import (
     ComputationIdentity,
@@ -29,7 +31,6 @@ if TYPE_CHECKING:
 
     from lyra.contracts.accepted import AcceptedSource, PreparedExecution
     from lyra.contracts.interventions import AcceptedIntervention
-    from lyra.contracts.locations import LocationContractReference
     from lyra.contracts.metric_scope import Granularity
     from lyra.contracts.origins import Origin
     from lyra.contracts.plugins import NodeManifest
@@ -170,6 +171,18 @@ class BoundInvocation:
         object.__setattr__(self, "original_key", descriptor.key)
 
     @property
+    def target_contract(self) -> LocationContractReference:
+        """Concrete target dataset of a location operation.
+
+        Raises:
+            ValueError: If the bound node has no operation target.
+        """
+        if self.descriptor.target is None:
+            msg = "Invocation has no target provider"
+            raise ValueError(msg)
+        return LocationContractReference(provider_scope=self.descriptor.target)
+
+    @property
     def per_location(self) -> bool:
         """Whether primary locations can be computed independently."""
         return self.granularity == "per_location"
@@ -308,14 +321,17 @@ class BoundDemand:
 
 
 def bind_execution(
-    catalog: CompiledCatalog, prepared: PreparedExecution
+    catalog: CompiledCatalog,
+    prepared: PreparedExecution,
+    *,
+    evaluation_id: str | None = None,
 ) -> BoundInvocation:
     """Resolve the complete selected plan without providers, resources or handlers.
 
     Returns:
         The root use, retaining all dependency and operation uses.
     """
-    return _Binder(catalog).bind(prepared)
+    return _Binder(catalog, evaluation_id=evaluation_id).bind(prepared)
 
 
 def bind_resolved(
@@ -326,7 +342,9 @@ def bind_resolved(
     routes: dict[str, AcceptedSource],
 ) -> BoundInvocation:
     """Return the same declared identity for already acquired native inputs."""
-    return _Binder(catalog, parameters, routes).visit(name, locations, "root")
+    return _Binder(catalog, parameters, routes, evaluation_id=uuid4().hex).visit(
+        name, locations, "root"
+    )
 
 
 @dataclass
@@ -335,6 +353,8 @@ class _Binder:
     uses: dict[str, dict] = field(default_factory=dict)
     routes: dict[str, AcceptedSource] = field(default_factory=dict)
     interventions: dict[str, AcceptedIntervention] = field(default_factory=dict)
+
+    evaluation_id: str | None = None
 
     def effective_reference(
         self, reference: LocationContractReference
@@ -372,7 +392,7 @@ class _Binder:
         source_name = next(iter(node.location_inputs))
         invocation = self.visit(name, {source_name: source}, key)
         return BoundLocation(
-            self.effective_reference(node.output_contract.reference),
+            invocation.target_contract,
             None,
             invocation,
             source=source,
@@ -405,7 +425,7 @@ class _Binder:
                 message = "Location binding requires an operation"
                 raise ValueError(message)
             locations[key] = BoundLocation(
-                self.effective_reference(operation.output_contract.reference),
+                invocation.target_contract,
                 None,
                 invocation,
                 binding_path=path,
@@ -443,6 +463,26 @@ class _Binder:
             if node.kind == "location_operation"
             else None,
         )
+        supplied_origins = (
+            origin
+            for location in locations.values()
+            if location.supplied is not None
+            for origin in location.provider.provider_scope.origins
+        )
+        if self.evaluation_id and any(
+            origin.revision is None
+            for origin in (*descriptor.origins, *supplied_origins)
+        ):
+            descriptor = replace(descriptor, capture_id=self.evaluation_id)
+        if (
+            self.evaluation_id
+            and descriptor.target is not None
+            and any(origin.revision is None for origin in descriptor.target.origins)
+        ):
+            captured = descriptor.target.captured(
+                value_key([self.evaluation_id, descriptor.key])
+            )
+            descriptor = replace(descriptor, target=captured)
         invocation = BoundInvocation(
             name,
             scope,
@@ -491,7 +531,7 @@ class _Binder:
                     message = "Location binding requires an operation"
                     raise ValueError(message)
                 value = BoundLocation(
-                    self.effective_reference(operation.output_contract.reference),
+                    invocation.target_contract,
                     None,
                     invocation,
                     binding_path=nested_path,
@@ -536,12 +576,12 @@ class _Binder:
         }
         supplied = {}
         for item in prepared.inputs:
-            value = BoundLocation(
-                self.effective_reference(
-                    self.catalog.revisions.contracts[item.binding.source].contract
-                ),
-                item.ids,
+            reference = self.effective_reference(
+                self.catalog.revisions.contracts[item.binding.source].contract
             )
+            if self.evaluation_id:
+                reference = reference.captured()
+            value = BoundLocation(reference, item.ids)
             for index, operation in enumerate(item.binding.operations):
                 value = self.operation_result(
                     operation, value, route_key(item.name, index)

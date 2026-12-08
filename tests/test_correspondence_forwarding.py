@@ -86,7 +86,9 @@ def test_expansion_preserves_schema_scopes_and_completed_groups(
             else {"A": ("Y", "X") if reverse else ("X", "Y"), "B": ("Y",), "C": ()}[key]
             for key in source.ids
         }
-        result = acquire_operation_targets(groups, source, Targets.id, resolver)
+        result = acquire_operation_targets(
+            groups, source, registry[Targets.id].contract.reference, resolver
+        )
         forwarded = forward_correspondences(
             result, registry[Targets.id].schema.metadata
         )

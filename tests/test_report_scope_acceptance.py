@@ -78,7 +78,9 @@ def test_concrete_metrics_and_shared_origin_revisions(
                 )
                 report = result.report
                 root = next(n for n in report.nodes if n.use_id == report.root_use_id)
-                assert root.outcome == expected
+                assert root.outcome == (
+                    "executed" if origin_revision is None and ids else expected
+                )
                 assert root.origins == [origin]
                 assert root.code_revision == "measure-1"
                 assert root.primary_input == "places"
@@ -98,11 +100,13 @@ def test_concrete_metrics_and_shared_origin_revisions(
                 provider_node = next(n for n in report.nodes if n.kind == "provider")
                 assert provider_node.origins == [origin]
                 assert provider_node.code_revision == code_revision
-                if expected in {"skipped", "reused"}:
+                if root.outcome in {"skipped", "reused"}:
                     assert calls == []
                     assert provider_node.outcome == "skipped"
                 else:
-                    assert calls == [("a",) if expected == "executed" else ("b",)]
+                    assert calls == [
+                        tuple(ids) if root.outcome == "executed" else ("b",)
+                    ]
                 retained.append(result)
         for expected in ("executed", "reused"):
             result = runner.run(
@@ -115,7 +119,7 @@ def test_concrete_metrics_and_shared_origin_revisions(
             root = next(
                 n for n in result.report.nodes if n.use_id == result.report.root_use_id
             )
-            assert root.outcome == expected
+            assert root.outcome == ("executed" if origin_revision is None else expected)
             assert root.origins == [origin]
             scopes = [binding.provider_scope for binding in root.inputs.values()]
             assert all(
