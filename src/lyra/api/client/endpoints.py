@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, Unpack
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -22,6 +22,8 @@ from lyra.contracts.jobs import (
     JobLifecycleStatus,
     JobListResponse,
     JobStatusInfo,
+    NamedJobCreateRequest,
+    NamedJobCreateResponse,
     TerminalJobResult,
 )
 from lyra.contracts.observability import (
@@ -34,8 +36,13 @@ from lyra.contracts.observability import (
     WorkerDetail,
     WorkersResponse,
 )
-from lyra.contracts.reports import ExecutionReport, ExecutionReportInspection
+from lyra.contracts.reports import (
+    ExecutionReport,
+    ExecutionReportInspection,
+    NamedExecutionReport,
+)
 from lyra.contracts.results import (
+    NamedJobDescription,
     ResultDescription,
 )
 from lyra.contracts.retrieval_errors import decode_error
@@ -48,7 +55,7 @@ from lyra.contracts.retrieval_paths import (
 )
 
 if TYPE_CHECKING:
-    from lyra.contracts.types import JsonObject
+    from lyra.api.options import JobTargets, MetricOptions
 
 _ResponseT = TypeVar("_ResponseT")
 
@@ -62,19 +69,23 @@ class DownloadSpec:
     content_type: str
 
 
-def get_table_download(job_id: str, output_name: str) -> DownloadSpec:
+def get_table_download(
+    job_id: str, output_name: str, *, target: str | None = None
+) -> DownloadSpec:
     """Return the shared Arrow operation for native reads and saved files."""
     return DownloadSpec(
-        table_download_path(job_id, output_name),
+        table_download_path(job_id, output_name, target=target),
         "download table",
         "application/vnd.apache.arrow.stream",
     )
 
 
-def get_location_input_download(job_id: str, input_name: str) -> DownloadSpec:
+def get_location_input_download(
+    job_id: str, input_name: str, *, target: str | None = None
+) -> DownloadSpec:
     """Return the shared input Arrow operation for native reads and saved files."""
     return DownloadSpec(
-        location_input_download_path(job_id, input_name),
+        location_input_download_path(job_id, input_name, target=target),
         "download location input",
         "application/vnd.apache.arrow.stream",
     )
@@ -279,24 +290,32 @@ def get_readiness() -> RequestSpec[ReadinessResponse]:
 
 
 def create_job(
-    metric: str,
+    metric: str | None,
     *,
-    inputs: JsonObject | None = None,
-    parameters: JsonObject | None = None,
-) -> RequestSpec[JobCreateResponse]:
-    """Return the request specification to create job."""
-    body = JobCreateRequest(
-        metric=metric,
-        inputs={} if inputs is None else inputs,
-        parameters={} if parameters is None else parameters,
-    ).model_dump(exclude_unset=True)
+    targets: JobTargets | None = None,
+    **options: Unpack[MetricOptions],
+) -> RequestSpec[JobCreateResponse | NamedJobCreateResponse]:
+    """Return the validated request for either submission form."""
+    payload = {key: value for key, value in options.items() if key != "interventions"}
+    if targets is None:
+        for key in ("inputs", "parameters"):
+            if payload.get(key) is None:
+                payload[key] = {}
+        body = JobCreateRequest.model_validate({"metric": metric, **payload})
+    else:
+        if metric is not None:
+            payload["metric"] = metric
+        body = NamedJobCreateRequest.model_validate({"targets": targets, **payload})
+    response: type[JobCreateResponse | NamedJobCreateResponse] = (
+        JobCreateResponse if targets is None else NamedJobCreateResponse
+    )
     return RequestSpec(
         "POST",
         "jobs",
         "create job",
-        TypeAdapter(JobCreateResponse),
+        TypeAdapter(response),
         accepted_statuses=(202,),
-        json_body=body,
+        json_body=body.model_dump(exclude_unset=True),
     )
 
 
@@ -418,13 +437,15 @@ def get_result_inspection(job_id: str) -> RequestSpec[ResultInspection]:
     )
 
 
-def get_result_description(job_id: str) -> RequestSpec[ResultDescription]:
+def get_result_description(
+    job_id: str,
+) -> RequestSpec[ResultDescription | NamedJobDescription]:
     """Return the complete retained-description request."""
     return RequestSpec(
         "GET",
         result_description_path(job_id),
         "describe result",
-        TypeAdapter(ResultDescription),
+        TypeAdapter(ResultDescription | NamedJobDescription),
         require_json=True,
     )
 
@@ -465,13 +486,13 @@ def get_metric(metric_name: str) -> RequestSpec[MetricInspection]:
     )
 
 
-def get_report(job_id: str) -> RequestSpec[ExecutionReport]:
+def get_report(job_id: str) -> RequestSpec[ExecutionReport | NamedExecutionReport]:
     """Return the complete report download request with model validation."""
     return RequestSpec(
         "GET",
         report_download_path(job_id),
         "get report",
-        TypeAdapter(ExecutionReport),
+        TypeAdapter(ExecutionReport | NamedExecutionReport),
         require_json=True,
     )
 

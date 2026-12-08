@@ -294,9 +294,7 @@ class ResultService:
             msg = "Invalid retained job result"
             raise InvalidJobResultError(msg) from error
 
-    def read_result(
-        self, observation: JobObservation
-    ) -> TerminalJobResult | NamedJobResult:
+    def read_result(self, observation: JobObservation) -> TerminalJobResult:
         """Return public JSON data from a retained result or structured failure."""
         snapshot = observation.snapshot
         if snapshot.status == "failed":
@@ -322,8 +320,6 @@ class ResultService:
             else None,
         )
 
-    async def result(
-        self, observation: JobObservation
-    ) -> TerminalJobResult | NamedJobResult:
+    async def result(self, observation: JobObservation) -> TerminalJobResult:
         """Return the full result using an offloaded result read."""
         return await asyncio.to_thread(self.read_result, observation)

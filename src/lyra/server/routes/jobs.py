@@ -19,7 +19,6 @@ from lyra.contracts.jobs import (
     JobStatusInfo,
     NamedJobCreateRequest,
     NamedJobCreateResponse,
-    NamedJobResult,
     TerminalJobResult,
 )
 from lyra.server.agent_auth import require_agent_key
@@ -163,7 +162,7 @@ def _pending(observation: JobObservation) -> JSONResponse | None:
 
 @router.get(
     "/jobs/{job_id}/result",
-    response_model=TerminalJobResult | NamedJobResult,
+    response_model=TerminalJobResult,
     responses={**JOB_LOOKUP_RESPONSES, 202: {"model": JobStatusInfo}},
 )
 async def get_job_result(
@@ -219,7 +218,7 @@ async def inspect_job_result(
 
 @router.get(
     "/jobs/{job_id}/result/download",
-    response_model=TerminalJobResult | NamedJobResult,
+    response_model=TerminalJobResult,
     responses={**JOB_LOOKUP_RESPONSES, 202: {"model": JobStatusInfo}},
 )
 async def download_job_result(

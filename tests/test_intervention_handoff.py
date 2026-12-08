@@ -614,3 +614,47 @@ def test_async_submission_owns_values_while_discovering(
             await client.jobs.create("root", interventions=[survey_proposal()])
 
     asyncio.run(exercise())
+
+
+def test_named_additions_use_provider_schemas_across_metrics(
+    intervention_app: FastAPI, native_api: NativeAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    discovery = intervention_app.state.runtime.catalog.discovery.inspect("root")
+    proposal = survey_proposal()
+    targets = {"first": {"metric": "plain"}, "second": {"metric": "survey"}}
+    bodies = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            payload = discovery.model_dump(mode="json")
+            if request.url.path.endswith("/plain"):
+                payload["providers"] = {}
+            # Discovery may yield control to the caller after submission starts.
+            assert proposal.add is not None
+            proposal.add["height"] = 0
+            return httpx.Response(200, json=payload)
+        bodies.append(json.loads(request.content))
+        ack = _job_response()
+        del ack["metric"]
+        return httpx.Response(
+            202, json=ack | {"targets": {"first": "plain", "second": "survey"}}
+        )
+
+    factory = "Client" if native_api.mode == "sync" else "AsyncClient"
+    monkeypatch.setattr(
+        httpx,
+        factory,
+        partial(getattr(httpx, factory), transport=httpx.MockTransport(respond)),
+    )
+    with native_api.connect() as client:
+        ack = native_api.resolve(
+            client.jobs.create(targets=targets, interventions=[proposal], reuse=False)
+        )
+    assert ack.targets == {"first": "plain", "second": "survey"}
+    (body,) = bodies
+    assert body["targets"] == targets
+    assert body["reuse"] is False
+    (change,) = body["interventions"]
+    assert change["catalog"] == "trees"
+    assert change["remove"] == ["old"]
+    assert change["add"][0]["height"].hex() == (1.2345678901234567).hex()

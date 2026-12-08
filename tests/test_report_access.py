@@ -21,7 +21,11 @@ from lyra.contracts.errors import (
     ReportIntegrityError,
     ReportNotFoundError,
 )
-from lyra.contracts.reports import CompleteExecutionReport, ExecutionReport
+from lyra.contracts.reports import (
+    CompleteExecutionReport,
+    ExecutionReport,
+    NamedExecutionReport,
+)
 from lyra.contracts.retrieval_errors import error_payload, error_status
 from lyra.server.mcp.serialization import mcp_response_size
 from lyra.server.mcp.server import LyraFastMCP
@@ -127,7 +131,7 @@ def test_complete_report_http_and_clients(
             partial(httpx.AsyncClient, transport=httpx.MockTransport(async_send)),
         )
 
-        def fetch() -> ExecutionReport:
+        def fetch() -> ExecutionReport | NamedExecutionReport:
             if mode == "sync":
                 with LyraClient(
                     _BASE.removeprefix("https://"), agent_api_key="agent-secret"
@@ -138,7 +142,7 @@ def test_complete_report_http_and_clients(
                         assert inspected.report == expected
                     return client.reports.get(expected.job_id)
 
-            async def run() -> ExecutionReport:
+            async def run() -> ExecutionReport | NamedExecutionReport:
                 async with AsyncLyraClient(
                     _BASE.removeprefix("https://"), agent_api_key="agent-secret"
                 ) as client:
@@ -151,6 +155,7 @@ def test_complete_report_http_and_clients(
             return runner.run(run())
 
         first = fetch()
+        assert isinstance(first, ExecutionReport)
         assert first == expected
         assert [str(r.url) for r in requests] == [
             _BASE + path + "/inspection",

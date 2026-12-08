@@ -25,15 +25,25 @@ def report_download_path(job_id: str) -> str:
     return f"executions/{identifier}/report/download"
 
 
-def table_download_path(job_id: str, output_name: str) -> str:
+def table_download_path(
+    job_id: str, output_name: str, *, target: str | None = None
+) -> str:
     """Return the Arrow download route for a named output."""
-    query = urlencode({"output_name": validate_retrieval_name(output_name)})
+    params = {"output_name": validate_retrieval_name(output_name)}
+    if target is not None:
+        params["target"] = validate_retrieval_name(target)
+    query = urlencode(params)
     return f"{result_description_path(job_id)}/tables/download?{query}"
 
 
-def location_input_download_path(job_id: str, input_name: str) -> str:
+def location_input_download_path(
+    job_id: str, input_name: str, *, target: str | None = None
+) -> str:
     """Return the Arrow download route for a named root location input."""
-    query = urlencode({"input_name": validate_retrieval_name(input_name)})
+    params = {"input_name": validate_retrieval_name(input_name)}
+    if target is not None:
+        params["target"] = validate_retrieval_name(target)
+    query = urlencode(params)
     return f"{result_description_path(job_id)}/location-inputs/download?{query}"
 
 

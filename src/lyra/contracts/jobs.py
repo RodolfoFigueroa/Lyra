@@ -250,7 +250,7 @@ class FailedJobResult(StrictBaseModel):
 
 
 TerminalJobResult = Annotated[
-    TableJobResult | FailedJobResult,
+    TableJobResult | NamedJobResult | FailedJobResult,
     Field(discriminator="kind"),
 ]
 """Typed terminal result of a job, discriminated by ``kind``."""

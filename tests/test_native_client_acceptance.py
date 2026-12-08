@@ -66,6 +66,8 @@ def _expected_body(sections: dict[str, Any]) -> dict:
         "inputs": deepcopy(sections.get("inputs") or {}),
         "parameters": deepcopy(sections.get("parameters") or {}),
     }
+    if "targets" in sections:
+        body = {"targets": sections["targets"], "reuse": sections["reuse"]}
     if sections.get("interventions"):
         body["interventions"] = [
             {
@@ -80,6 +82,25 @@ def _expected_body(sections: dict[str, Any]) -> dict:
     return body
 
 
+def submission_responses(job_id: str, sections: dict) -> tuple[dict, dict, dict]:
+    result_payload = _result_response() | {"job_id": job_id}
+
+    ack = _job_response() | {"job_id": job_id}
+    status = _status_response("succeeded") | {"job_id": job_id}
+    if "targets" in sections:
+        for payload in (ack, status):
+            payload.pop("metric", None)
+            payload["targets"] = {"morning": "metric"}
+        result_payload["kind"] = "targets"
+        result_payload["targets"] = {
+            "morning": {
+                key: result_payload.pop(key) for key in ("outputs", "output_metadata")
+            }
+        }
+
+    return ack, status, result_payload
+
+
 @pytest.mark.parametrize("method", ["create", "submit", "run", "run_to_file"])
 @pytest.mark.parametrize(
     "sections",
@@ -87,6 +108,10 @@ def _expected_body(sections: dict[str, Any]) -> dict:
         {},
         {"inputs": None, "parameters": None, "interventions": None},
         {"inputs": {}, "parameters": {}, "interventions": []},
+        {
+            "targets": {"morning": {"metric": "metric", "parameters": {"cutoff": 15}}},
+            "reuse": False,
+        },
         {
             "interventions": [
                 Intervention(id="p", revision="v1", catalog="trees", remove=["01"])
@@ -109,18 +134,16 @@ def test_native_submission_workflow(
     responses: list[httpx.Response] = []
     original = _expected_body(sections)
     job_id = "a" * 32
-    result_payload = _result_response() | {"job_id": job_id}
+    ack, status, result_payload = submission_responses(job_id, sections)
 
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.method == "POST":
-            response = httpx.Response(202, json=_job_response() | {"job_id": job_id})
+            response = httpx.Response(202, json=ack)
         elif request.url.path.endswith(("/result", "/download")):
             response = httpx.Response(200, json=result_payload)
         else:
-            response = httpx.Response(
-                200, json=_status_response("succeeded") | {"job_id": job_id}
-            )
+            response = httpx.Response(200, json=status)
         responses.append(response)
         return response
 
@@ -139,7 +162,11 @@ def test_native_submission_workflow(
     if method == "run_to_file":
         options["path"] = target
     try:
-        operation = getattr(client.jobs, method)("metric", **sections, **options)
+        operation = getattr(client.jobs, method)(
+            **sections,
+            **options,
+            **({} if "targets" in sections else {"metric": "metric"}),
+        )
         outcome = (
             client_runtime.run(operation)
             if inspect.isawaitable(operation)

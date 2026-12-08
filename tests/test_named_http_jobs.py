@@ -1,5 +1,6 @@
 """Named HTTP scenarios from authenticated submission through retained retrieval."""
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
@@ -11,8 +12,12 @@ import pyarrow as pa
 import pytest
 from pydantic import Field
 from rq.job import Job, JobStatus
+from starlette.applications import Starlette
+from starlette.routing import Mount
 from typing_extensions import override
 
+from lyra.api import AsyncLyraClient, LyraClient, MetricRunError
+from lyra.contracts.errors import ResultNotFoundError, TargetSelectionError
 from lyra.runtime.execution import GraphExecutionError
 from lyra.sdk import (
     LocationDependency,
@@ -26,10 +31,11 @@ from lyra.server.main import create_app
 from lyra.server.terminal_jobs import ServerJobStore
 from tests.metric_execution_helpers import schema
 from tests.provider_schema_helpers import declaration, frame
+from tests.retrieval_client_helpers import NativeAPI, native_api
 from tests.sqlite_helpers import database
 from tests.worker_graph_integration_helpers import install_definitions, native_job
 
-__all__ = ["database"]
+__all__ = ["database", "native_api"]
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("database", "worker_state")]
 
 
@@ -43,7 +49,7 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture
-def scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple:
+def named_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple:
     calls = []
 
     @metric(
@@ -51,20 +57,25 @@ def scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple:
         code_revision="1",
         description="Walk scores",
         inputs={"blocks": LocationDependency(provider="places", primary=True)},
-        outputs={"scores": schema()},
+        outputs={"scores": schema(), "map": schema(spatial=True)},
     )
-    def walk(blocks: gpd.GeoDataFrame, parameters: Cutoff) -> pd.DataFrame:
+    def walk(blocks: gpd.GeoDataFrame, parameters: Cutoff) -> dict[str, pd.DataFrame]:
         calls.append(parameters.cutoff)
         if parameters.cutoff < 0:
             msg = "negative cutoff"
             raise ValueError(msg)
-        return pd.DataFrame(
+        scores = pd.DataFrame(
             {
                 "location_id": blocks.location_id,
                 "row_key": "one",
                 "value": parameters.cutoff,
             }
         )
+
+        return {
+            "scores": scores,
+            "map": gpd.GeoDataFrame(scores.copy(), geometry=blocks.geometry),
+        }
 
     class Places(LocationProvider):
         id = "places"
@@ -99,10 +110,18 @@ def scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple:
     monkeypatch.setattr(runtime.jobs.connection, "ttl", Mock(return_value=60))
     app = create_app(runtime.config, credentials=runtime.credentials)
     app.state.runtime = runtime
+    return app, enqueue, native, calls
+
+
+@pytest.fixture
+def scenario(named_server: tuple) -> tuple:
+    app, enqueue, native, calls = named_server
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
-        headers={"Authorization": f"Bearer {runtime.credentials.agent_api_key}"},
+        headers={
+            "Authorization": f"Bearer {app.state.runtime.credentials.agent_api_key}"
+        },
     )
     return client, enqueue, native, calls
 
@@ -296,3 +315,107 @@ async def test_invalid_requests_queue_nothing(scenario: tuple) -> None:
             "cutoff",
         ]
         enqueue.assert_not_called()
+
+
+def test_python_named_jobs(
+    named_server: tuple,
+    native_api: NativeAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    app, enqueue, native, _ = named_server
+    public = Starlette(routes=[Mount("/public/api", app)])
+    read = native_api.resolve
+    with native_api.serve(public, monkeypatch), native_api.connect() as client:
+        targets = {"walk_15": target(15, "a"), "walk_30": target(30, "b")}
+        for requested in [targets, {"walk_15": targets["walk_15"]}]:
+            handle = read(client.jobs.submit(targets=requested, reuse=False))
+            job = handle.job_id
+            native.id = job
+            envelope = enqueue.call_args.args[0]
+            assert envelope.accepted.reuse is False
+            native.args = (envelope.model_dump(mode="json"),)
+            assert (
+                read(handle.status()).targets
+                == handle.targets
+                == dict.fromkeys(requested, "walk")
+            )
+            worker.run_metric_task(native.args[0])
+            assert read(handle.wait()).status == "succeeded"
+            result = read(handle.result())
+            assert result.targets.keys() == requested.keys()
+            assert read(client.results.inspect(job)).status == "succeeded"
+            assert read(client.reports.get(job)).job_id == job
+            result_file = tmp_path / "result.json"
+            read(client.results.download(job, result_file))
+            assert (
+                json.loads(result_file.read_bytes())["targets"].keys()
+                == requested.keys()
+            )
+            assert_client_tables(client, native_api, job, requested, tmp_path)
+            with pytest.raises(TargetSelectionError):
+                read(client.results.table(job, "scores"))
+            with pytest.raises(ResultNotFoundError) as error:
+                read(client.results.table(job, "scores", target="unknown"))
+            assert error.value.target == "unknown"
+
+        single = read(
+            client.jobs.create(
+                "walk", inputs=targets["walk_15"]["inputs"], parameters={"cutoff": 15}
+            )
+        )
+        native.id = single.job_id
+        worker.run_metric_task(enqueue.call_args.args[0].model_dump(mode="json"))
+        assert read(client.results.table(single.job_id, "scores")).value.tolist() == [
+            15
+        ]
+
+        bad = read(
+            client.jobs.submit(targets=dict.fromkeys(["one", "two"], target(-1, "a")))
+        )
+        native.id = bad.job_id
+        with pytest.raises(GraphExecutionError):
+            worker.run_metric_task(enqueue.call_args.args[0].model_dump(mode="json"))
+        with pytest.raises(MetricRunError) as failure:
+            read(bad.result())
+        assert failure.value.error["target_paths"] == {"one": ["walk"], "two": ["walk"]}
+
+
+def assert_client_tables(
+    client: LyraClient | AsyncLyraClient,
+    api: NativeAPI,
+    job: str,
+    requested: dict,
+    tmp_path: Path,
+) -> None:
+    read = api.resolve
+    for name, spec in requested.items():
+        tables = read(client.result_tables(job, target=name))
+        assert tables.keys() == {"scores", "map"}
+        assert tables["scores"].value.tolist() == [spec["parameters"]["cutoff"]]
+        blocks = read(client.results.location_input(job, "blocks", target=name))
+        assert blocks.location_id.tolist() == spec["inputs"]["blocks"]["ids"]
+        assert blocks.crs.to_epsg() == 4326
+        arrow = tmp_path / "scores.arrow"
+        read(client.results.download_table(job, "scores", arrow, target=name))
+        assert (
+            pa.ipc.open_stream(arrow).read_all()["value"].to_pylist()
+            == tables["scores"].value.tolist()
+        )
+        parquet = tmp_path / "blocks.parquet"
+        read(
+            client.results.export_location_input_geoparquet(
+                job, "blocks", parquet, target=name
+            )
+        )
+        assert (
+            gpd.read_parquet(parquet).location_id.tolist()
+            == blocks.location_id.tolist()
+        )
+        read(client.results.download_location_input(job, "blocks", arrow, target=name))
+        assert (
+            pa.ipc.open_stream(arrow).read_all()["location_id"].to_pylist()
+            == blocks.location_id.tolist()
+        )
+        read(client.results.export_geoparquet(job, "map", parquet, target=name))
+        pd.testing.assert_frame_equal(gpd.read_parquet(parquet), tables["map"])

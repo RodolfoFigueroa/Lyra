@@ -48,14 +48,18 @@ def describe_client(
             )
             if request.param == "sync":
                 with LyraClient("example.test/api", agent_api_key="secret") as client:
-                    return client.results.describe(_REFERENCE)
+                    description = client.results.describe(_REFERENCE)
+                    assert isinstance(description, ResultDescription)
+                    return description
             else:
 
                 async def fetch() -> ResultDescription:
                     async with AsyncLyraClient(
                         "example.test/api", agent_api_key="secret"
                     ) as client:
-                        return await client.results.describe(_REFERENCE)
+                        description = await client.results.describe(_REFERENCE)
+                        assert isinstance(description, ResultDescription)
+                        return description
 
                 return asyncio.run(fetch())
 

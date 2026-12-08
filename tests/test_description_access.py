@@ -26,6 +26,7 @@ from lyra.contracts.errors import (
     ResultNotFoundError,
 )
 from lyra.contracts.provider_scope import ProviderScope
+from lyra.contracts.results import ResultDescription
 from lyra.contracts.retrieval_errors import error_payload, error_status
 from lyra.runtime.metric_tables import MetricTables
 from lyra.runtime.result_descriptions import (
@@ -63,7 +64,6 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from pydantic import BaseModel
 
-    from lyra.contracts.results import ResultDescription
 
 __all__ = ["database"]
 _BASE = "https://lyra.example.test/public/api"
@@ -228,13 +228,17 @@ def test_complete_description_http_and_clients(
                 with LyraClient(
                     _BASE.removeprefix("https://"), agent_api_key="agent-secret"
                 ) as client:
-                    return client.results.describe(expected.job_id)
+                    description = client.results.describe(expected.job_id)
+                    assert isinstance(description, ResultDescription)
+                    return description
 
             async def run() -> ResultDescription:
                 async with AsyncLyraClient(
                     _BASE.removeprefix("https://"), agent_api_key="agent-secret"
                 ) as client:
-                    return await client.results.describe(expected.job_id)
+                    description = await client.results.describe(expected.job_id)
+                    assert isinstance(description, ResultDescription)
+                    return description
 
             return runner.run(run())
 

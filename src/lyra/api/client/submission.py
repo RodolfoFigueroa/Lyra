@@ -14,8 +14,8 @@ from lyra.contracts.interventions import (
 
 if TYPE_CHECKING:
     from lyra.api.client.endpoints import RequestSpec
-    from lyra.contracts.discovery import MetricInspection
-    from lyra.contracts.jobs import JobCreateResponse
+    from lyra.contracts.discovery import ProviderDescription
+    from lyra.contracts.jobs import JobCreateResponse, NamedJobCreateResponse
     from lyra.data.interventions import Intervention
 
 
@@ -39,11 +39,24 @@ def capture(values: Sequence[Intervention] | None) -> list[Intervention]:
     return [replace(value) for value in values]
 
 
-def with_interventions(
-    request: RequestSpec[JobCreateResponse],
+def discovery_metrics(
+    request: RequestSpec[JobCreateResponse | NamedJobCreateResponse],
     changes: Sequence[Intervention],
-    discovery: MetricInspection | None,
-) -> RequestSpec[JobCreateResponse]:
+) -> list[str]:
+    """Return each registered metric once when additions require provider schemas."""
+    if not any(change.add is not None for change in changes):
+        return []
+    body = request.json_body or {}
+    if "metric" in body:
+        return [body["metric"]]
+    return list(dict.fromkeys(target["metric"] for target in body["targets"].values()))
+
+
+def with_interventions(
+    request: RequestSpec[JobCreateResponse | NamedJobCreateResponse],
+    changes: Sequence[Intervention],
+    providers: dict[str, ProviderDescription],
+) -> RequestSpec[JobCreateResponse | NamedJobCreateResponse]:
     """Return the ordinary job request carrying complete inline records.
 
     Raises:
@@ -58,10 +71,10 @@ def with_interventions(
             "remove": value.remove,
         }
         if value.add is not None:
-            if discovery is None or value.catalog not in discovery.providers:
+            if value.catalog not in providers:
                 msg = f"Unknown intervention catalog: {value.catalog!r}"
                 raise ValueError(msg)
-            schema = discovery.providers[value.catalog].record_schema
+            schema = providers[value.catalog].record_schema
             codec = import_module("lyra.data.intervention_records")
             actions["add"] = codec.encode_additions(value.add, schema)
         sets.append(InterventionSpec.model_validate(actions))

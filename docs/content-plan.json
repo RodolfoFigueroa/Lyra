@@ -558,6 +558,7 @@
         "Search and select metrics",
         "Submit a job and wait",
         "Choose whether to submit, wait, or save",
+        "Submit named targets and reopen one table",
         "Read retained metadata",
         "Reconnect with the job ID and save native tables",
         "Read, page through, and save retained location inputs",

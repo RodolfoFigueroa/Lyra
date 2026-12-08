@@ -118,6 +118,38 @@ Import `RunOptions` from `lyra.api`. The job submission methods accept JSON obje
 
 To retrieve every output as a DataFrame or GeoDataFrame, use `client.result_tables(job_id)` while the successful job is still visible. The [results guide](../results/) explains output names, geometry, and what survives reconstruction.
 
+### Submit named targets and reopen one table
+
+Use `targets=` with any submission helper to run several selections or parameter sets as one job. This example uses the street selection from `run_remote.py` and compares two maintenance thresholds. The whole request shares its interventions and `reuse` setting. Pass `reuse=False` to compute fresh values and publish the result.
+
+```python
+with LyraClient(
+    "lyra.example.com", agent_api_key=os.environ["LYRA_AGENT_API_KEY"]
+) as client:
+    handle = client.jobs.submit(
+        targets={
+            f"threshold_{limit}": {
+                "metric": "city_street_maintenance",
+                "inputs": inputs,
+                "parameters": {"condition_threshold": limit},
+            }
+            for limit in (50, 70)
+        }
+    )
+    job_id = handle.job_id
+    handle.wait(timeout=300)
+
+with LyraClient(
+    "lyra.example.com", agent_api_key=os.environ["LYRA_AGENT_API_KEY"]
+) as client:
+    print(client.jobs.get(job_id).targets)
+    tables = client.results.tables(job_id, target="threshold_50")
+    print(tables["maintenance"])
+    streets = client.results.location_input(job_id, "streets", target="threshold_50")
+```
+
+Supply the exact target name for table reads, Arrow downloads and spatial exports, including when you submit a single named entry. To read all targets together, use `client.results.get(job_id)`. The successful result groups outputs under `result.targets[name].outputs`. With `AsyncLyraClient`, use `async with` and await each method.
+
 ## Read retained metadata
 
 Call `client.results.describe(job_id)` to read the [result description](../results/#read-a-retained-description) without loading tables or the execution report. Use the ID you saved at submission.

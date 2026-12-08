@@ -11,6 +11,7 @@ from typing import (
     TypeVar,
     Unpack,
     cast,
+    overload,
 )
 
 from lyra.api.client import endpoints, submission
@@ -19,6 +20,7 @@ from lyra.api.client.polling import PollingState
 from lyra.api.client.results import (
     accepted_metric,
     result_identity_errors,
+    selected_description,
     successful_result,
     successful_status,
     verified_output_names,
@@ -28,6 +30,7 @@ from lyra.api.exceptions import (
     JobNotReadyError,
     ServiceUnavailableError,
 )
+from lyra.api.options import MetricOptions
 from lyra.contracts.jobs import (
     AdminJobDetail,
     JobCreateResponse,
@@ -35,6 +38,8 @@ from lyra.contracts.jobs import (
     JobListResponse,
     JobProgress,
     JobStatusInfo,
+    NamedJobCreateResponse,
+    NamedJobResult,
     TableJobResult,
     TerminalJobResult,
 )
@@ -42,7 +47,7 @@ from lyra.contracts.retrieval_paths import report_download_path
 
 if TYPE_CHECKING:
     import os
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable
     from pathlib import Path
     from types import TracebackType
 
@@ -50,7 +55,7 @@ if TYPE_CHECKING:
     import httpx
     import pandas as pd
 
-    from lyra.api.options import RunRequestOptions
+    from lyra.api.options import JobTargets, RunOptions, ScenarioOptions
     from lyra.contracts.admin import InstalledPluginListResponse
     from lyra.contracts.data_types import DataTypesResponse
     from lyra.contracts.discovery import MetricInspection, MetricSummary
@@ -65,16 +70,21 @@ if TYPE_CHECKING:
         WorkerDetail,
         WorkersResponse,
     )
-    from lyra.contracts.reports import ExecutionReport, ExecutionReportInspection
-    from lyra.contracts.results import ResultDescription
+    from lyra.contracts.reports import (
+        ExecutionReport,
+        ExecutionReportInspection,
+        NamedExecutionReport,
+    )
+    from lyra.contracts.results import NamedJobDescription, ResultDescription
     from lyra.contracts.types import JsonObject
-    from lyra.data.interventions import Intervention
 
-_SuccessResultT = TypeVar("_SuccessResultT", bound=TableJobResult)
-SuccessfulJobResult = TableJobResult
+_SuccessResultT_co = TypeVar(
+    "_SuccessResultT_co", bound=TableJobResult | NamedJobResult, covariant=True
+)
+SuccessfulJobResult = TableJobResult | NamedJobResult
 
 
-class JobHandle(Generic[_SuccessResultT]):
+class JobHandle(Generic[_SuccessResultT_co]):
     """Observe a submitted job and retrieve its successful result synchronously.
 
     Instances are returned by `LyraClient.jobs.submit`; applications normally
@@ -88,7 +98,7 @@ class JobHandle(Generic[_SuccessResultT]):
     def __init__(
         self,
         client: SyncHTTPTransport,
-        submission: JobCreateResponse,
+        submission: JobCreateResponse | NamedJobCreateResponse,
     ) -> None:
         """Initialize a handle for an existing job submission."""
         self._client = client
@@ -100,9 +110,22 @@ class JobHandle(Generic[_SuccessResultT]):
         return self.submission.job_id
 
     @property
-    def metric(self) -> str:
+    def metric(self) -> str | None:
         """The name of the submitted metric."""
-        return self.submission.metric
+        return (
+            self.submission.metric
+            if isinstance(self.submission, JobCreateResponse)
+            else None
+        )
+
+    @property
+    def targets(self) -> dict[str, str] | None:
+        """The accepted target names and their registered metrics for a named job."""
+        return (
+            self.submission.targets
+            if isinstance(self.submission, NamedJobCreateResponse)
+            else None
+        )
 
     def status(self) -> JobStatusInfo:
         """Fetch the job's current lifecycle status.
@@ -113,7 +136,7 @@ class JobHandle(Generic[_SuccessResultT]):
         """
         return self._client.request(endpoints.get_job(self.job_id))
 
-    def result(self) -> _SuccessResultT:
+    def result(self) -> _SuccessResultT_co:
         """Fetch and return the job's successful terminal result.
 
         Returns:
@@ -123,7 +146,7 @@ class JobHandle(Generic[_SuccessResultT]):
 
         """
         result = self._client.request(endpoints.get_job_result(self.job_id))
-        return cast("_SuccessResultT", successful_result(result))
+        return cast("_SuccessResultT_co", successful_result(result))
 
     def wait(
         self,
@@ -230,7 +253,7 @@ class _ReportsResource:
     def __init__(self, transport: SyncHTTPTransport) -> None:
         self._transport = transport
 
-    def get(self, job_id: str) -> ExecutionReport:
+    def get(self, job_id: str) -> ExecutionReport | NamedExecutionReport:
         """Return the complete validated report from its JSON download."""
         return self._transport.request(endpoints.get_report(job_id))
 
@@ -252,38 +275,52 @@ class _ResultsResource:
     def __init__(self, transport: SyncHTTPTransport) -> None:
         self._transport = transport
 
-    def describe(self, job_id: str) -> ResultDescription:
+    def describe(self, job_id: str) -> ResultDescription | NamedJobDescription:
         """Return the complete validated retained description in one request."""
         return self._transport.request(endpoints.get_result_description(job_id))
 
     def get(self, job_id: str) -> TerminalJobResult:
         return self._transport.request(endpoints.get_job_result(job_id))
 
-    def table(self, job_id: str, output_name: str) -> pd.DataFrame | gpd.GeoDataFrame:
+    def table(
+        self, job_id: str, output_name: str, *, target: str | None = None
+    ) -> pd.DataFrame | gpd.GeoDataFrame:
         """Return an independent native frame from the retained Arrow stream.
 
         Nullable scalar types, geometry, and CRS come from retained Arrow
         metadata. The frame remains usable after client closure.
         """
-        return self._native_table(endpoints.get_table_download(job_id, output_name))
+        return self._native_table(
+            endpoints.get_table_download(job_id, output_name, target=target)
+        )
 
     def export_geoparquet(
-        self, job_id: str, output_name: str, path: str | Path
+        self,
+        job_id: str,
+        output_name: str,
+        path: str | Path,
+        *,
+        target: str | None = None,
     ) -> None:
         """Export a retained spatial output to an atomically replaced local file."""
-        frame = self.table(job_id, output_name)
-        description = self.describe(job_id)
+        frame = self.table(job_id, output_name, target=target)
+        description = selected_description(job_id, self.describe(job_id), target)
         geoparquet = import_module("lyra.data.geoparquet")
         geoparquet.export_retained_geoparquet(
             frame, description, "metric_output", output_name, path
         )
 
     def export_location_input_geoparquet(
-        self, job_id: str, input_name: str, path: str | Path
+        self,
+        job_id: str,
+        input_name: str,
+        path: str | Path,
+        *,
+        target: str | None = None,
     ) -> None:
         """Export a retained spatial input to an atomically replaced local file."""
-        frame = self.location_input(job_id, input_name)
-        description = self.describe(job_id)
+        frame = self.location_input(job_id, input_name, target=target)
+        description = selected_description(job_id, self.describe(job_id), target)
         geoparquet = import_module("lyra.data.geoparquet")
         geoparquet.export_retained_geoparquet(
             frame, description, "location_input", input_name, path
@@ -300,14 +337,19 @@ class _ResultsResource:
         return decode_table(content)
 
     def download_table(
-        self, job_id: str, output_name: str, path: str | os.PathLike[str]
+        self,
+        job_id: str,
+        output_name: str,
+        path: str | os.PathLike[str],
+        *,
+        target: str | None = None,
     ) -> None:
         """Atomically save unchanged IPC stream bytes, regardless of extension.
 
         The parent directory must exist. Failure or cancellation preserves any
         existing destination and removes the temporary file.
         """
-        spec = endpoints.get_table_download(job_id, output_name)
+        spec = endpoints.get_table_download(job_id, output_name, target=target)
         self._transport.download(
             spec.path,
             path,
@@ -316,7 +358,9 @@ class _ResultsResource:
             content_type=spec.content_type,
         )
 
-    def location_input(self, job_id: str, input_name: str) -> gpd.GeoDataFrame:
+    def location_input(
+        self, job_id: str, input_name: str, *, target: str | None = None
+    ) -> gpd.GeoDataFrame:
         """Return an independent retained input with nullable types, geometry and CRS.
 
         Known empty inputs retain their schema. The complete logical selection
@@ -325,19 +369,24 @@ class _ResultsResource:
         return cast(
             "gpd.GeoDataFrame",
             self._native_table(
-                endpoints.get_location_input_download(job_id, input_name)
+                endpoints.get_location_input_download(job_id, input_name, target=target)
             ),
         )
 
     def download_location_input(
-        self, job_id: str, input_name: str, destination: str | os.PathLike[str]
+        self,
+        job_id: str,
+        input_name: str,
+        destination: str | os.PathLike[str],
+        *,
+        target: str | None = None,
     ) -> None:
         """Atomically save the input as Arrow IPC and return None.
 
         The parent directory must exist. Failure or cancellation preserves the
         destination and removes the temporary file.
         """
-        spec = endpoints.get_location_input_download(job_id, input_name)
+        spec = endpoints.get_location_input_download(job_id, input_name, target=target)
         self._transport.download(
             spec.path,
             destination,
@@ -346,7 +395,9 @@ class _ResultsResource:
             content_type=spec.content_type,
         )
 
-    def tables(self, job_id: str) -> dict[str, pd.DataFrame | gpd.GeoDataFrame]:
+    def tables(
+        self, job_id: str, *, target: str | None = None
+    ) -> dict[str, pd.DataFrame | gpd.GeoDataFrame]:
         """Fetch every named output as a native table.
 
         Returns:
@@ -354,10 +405,10 @@ class _ResultsResource:
         """
         with result_identity_errors(job_id):
             status = self._transport.request(endpoints.get_job(job_id))
-            metric = accepted_metric(job_id, status)
-            description = self.describe(job_id)
+            metric = accepted_metric(job_id, status, target=target)
+            description = selected_description(job_id, self.describe(job_id), target)
         names = verified_output_names(job_id, metric, description)
-        return {name: self.table(job_id, name) for name in names}
+        return {name: self.table(job_id, name, target=target) for name in names}
 
     def inspect(self, job_id: str) -> ResultInspection:
         return self._transport.request(endpoints.get_result_inspection(job_id))
@@ -382,60 +433,92 @@ class _JobsResource:
     def get(self, job_id: str) -> JobStatusInfo:
         return self._transport.request(endpoints.get_job(job_id))
 
+    @overload
     def create(
         self,
         metric: str,
         *,
         inputs: JsonObject | None = None,
         parameters: JsonObject | None = None,
-        interventions: Sequence[Intervention] | None = None,
-    ) -> JobCreateResponse:
-        request = endpoints.create_job(metric, inputs=inputs, parameters=parameters)
-        changes = submission.capture(interventions)
+        **kwargs: Unpack[ScenarioOptions],
+    ) -> JobCreateResponse: ...
+
+    @overload
+    def create(
+        self,
+        *,
+        targets: JobTargets,
+        **kwargs: Unpack[ScenarioOptions],
+    ) -> NamedJobCreateResponse: ...
+
+    def create(
+        self,
+        metric: str | None = None,
+        *,
+        targets: JobTargets | None = None,
+        **kwargs: Unpack[MetricOptions],
+    ) -> JobCreateResponse | NamedJobCreateResponse:
+        return self._create(metric, targets=targets, **kwargs)
+
+    def _create(
+        self,
+        metric: str | None,
+        *,
+        targets: JobTargets | None,
+        **kwargs: Unpack[MetricOptions],
+    ) -> JobCreateResponse | NamedJobCreateResponse:
+        request = endpoints.create_job(metric, targets=targets, **kwargs)
+        changes = submission.capture(kwargs.get("interventions"))
         if changes:
-            discovery = (
-                self._transport.request(endpoints.get_metric(metric))
-                if any(change.add is not None for change in changes)
-                else None
-            )
-            request = submission.with_interventions(request, changes, discovery)
+            providers = {}
+            for name in submission.discovery_metrics(request, changes):
+                discovery = self._transport.request(endpoints.get_metric(name))
+                providers.update(discovery.providers)
+            request = submission.with_interventions(request, changes, providers)
         return self._transport.request(request)
 
+    @overload
     def submit(
         self,
         metric: str,
         *,
         inputs: JsonObject | None = None,
         parameters: JsonObject | None = None,
-        interventions: Sequence[Intervention] | None = None,
+        **kwargs: Unpack[ScenarioOptions],
+    ) -> JobHandle[TableJobResult]: ...
+
+    @overload
+    def submit(
+        self,
+        *,
+        targets: JobTargets,
+        **kwargs: Unpack[ScenarioOptions],
+    ) -> JobHandle[NamedJobResult]: ...
+
+    def submit(
+        self,
+        metric: str | None = None,
+        *,
+        targets: JobTargets | None = None,
+        **kwargs: Unpack[MetricOptions],
     ) -> JobHandle[SuccessfulJobResult]:
         return JobHandle(
-            self._transport,
-            self.create(
-                metric,
-                inputs=inputs,
-                parameters=parameters,
-                interventions=interventions,
-            ),
+            self._transport, self._create(metric, targets=targets, **kwargs)
         )
 
     def _submit_and_wait(
         self,
-        metric: str,
-        inputs: JsonObject | None,
-        parameters: JsonObject | None,
-        interventions: Sequence[Intervention] | None,
-        kwargs: RunRequestOptions,
+        metric: str | None,
+        kwargs: MetricOptions,
+        options: RunOptions | None,
+        *,
+        targets: JobTargets | None,
     ) -> PollingState:
-        if kwargs.keys() - {"options"}:
+        if kwargs.keys() - MetricOptions.__optional_keys__:
             message = "Unsupported run options"
             raise TypeError(message)
-        options = kwargs.get("options")
-        handle = self.submit(
-            metric,
-            inputs=inputs,
-            parameters=parameters,
-            interventions=interventions,
+        handle: JobHandle[SuccessfulJobResult] = JobHandle(
+            self._transport, self._create(metric, targets=targets, **kwargs)
         )
         state = PollingState(
             handle.job_id,
@@ -445,31 +528,49 @@ class _JobsResource:
         handle._wait(state)  # ruff: ignore[private-member-access] - shared client lifecycle
         return state
 
+    @overload
     def run(
         self,
         metric: str,
         *,
+        options: RunOptions | None = None,
         inputs: JsonObject | None = None,
         parameters: JsonObject | None = None,
-        interventions: Sequence[Intervention] | None = None,
-        **kwargs: Unpack[RunRequestOptions],
+        **kwargs: Unpack[ScenarioOptions],
+    ) -> TableJobResult: ...
+
+    @overload
+    def run(
+        self,
+        *,
+        targets: JobTargets,
+        options: RunOptions | None = None,
+        **kwargs: Unpack[ScenarioOptions],
+    ) -> NamedJobResult: ...
+
+    def run(
+        self,
+        metric: str | None = None,
+        *,
+        options: RunOptions | None = None,
+        targets: JobTargets | None = None,
+        **kwargs: Unpack[MetricOptions],
     ) -> SuccessfulJobResult:
-        state = self._submit_and_wait(metric, inputs, parameters, interventions, kwargs)
+        state = self._submit_and_wait(metric, kwargs, options, targets=targets)
         with state.final_transfer():
             result = self._transport.request(endpoints.get_job_result(state.job_id))
         return successful_result(result)
 
     def run_to_file(
         self,
-        metric: str,
+        metric: str | None = None,
         *,
-        inputs: JsonObject | None = None,
-        parameters: JsonObject | None = None,
-        interventions: Sequence[Intervention] | None = None,
         path: str | os.PathLike[str],
-        **kwargs: Unpack[RunRequestOptions],
+        options: RunOptions | None = None,
+        targets: JobTargets | None = None,
+        **kwargs: Unpack[MetricOptions],
     ) -> None:
-        state = self._submit_and_wait(metric, inputs, parameters, interventions, kwargs)
+        state = self._submit_and_wait(metric, kwargs, options, targets=targets)
         with state.final_transfer():
             self._transport.download(
                 endpoints.result_download_path(state.job_id),
@@ -594,7 +695,9 @@ class LyraClient(_ClientLifetime):
         self.results = _ResultsResource(transport)
         """Job result inspection and download endpoints."""
 
-    def result_tables(self, job_id: str) -> dict[str, pd.DataFrame | gpd.GeoDataFrame]:
+    def result_tables(
+        self, job_id: str, *, target: str | None = None
+    ) -> dict[str, pd.DataFrame | gpd.GeoDataFrame]:
         """Fetch named tables by job ID.
 
         Each frame retains the logical types, geometry, and CRS of its Arrow stream.
@@ -605,7 +708,7 @@ class LyraClient(_ClientLifetime):
         Returns:
             Every output keyed by its declared name, including empty tables.
         """
-        return self.results.tables(job_id)
+        return self.results.tables(job_id, target=target)
 
 
 class LyraAdminClient(_ClientLifetime):
