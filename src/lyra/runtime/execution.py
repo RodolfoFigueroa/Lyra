@@ -8,6 +8,7 @@ from collections import UserDict
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from functools import partial
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
@@ -64,7 +65,7 @@ from lyra.runtime.planning.parameters import (
 )
 from lyra.runtime.planning.provider_registry import capture_provider
 from lyra.runtime.provider_records import ProviderRecords
-from lyra.runtime.publication import FinalSelection
+from lyra.runtime.publication import FinalSelection, verify_metric
 from lyra.runtime.report_collection import ReportCollection
 from lyra.runtime.resources import ResourceScope, SessionResources
 from lyra.runtime.results import ExecutionMetadata, RunOutputMetadata
@@ -90,7 +91,7 @@ if TYPE_CHECKING:
     from lyra.runtime.planning.catalog import CompiledCatalog
     from lyra.runtime.planning.graph import PluginGraph
     from lyra.runtime.planning.providers import SelectedLocationProvider
-    from lyra.runtime.session_memo import SessionMemo
+    from lyra.runtime.session_memo import MemoOwner, SessionMemo
     from lyra.sdk.context import RunContext
     from lyra.sdk.resources import BaseIO
 
@@ -230,20 +231,66 @@ class _MetricUnit:
     partitions: tuple[str, ...]
     outputs: NativeOutputs
     inputs: CapturedInputs | None
-    dependencies: tuple[_MetricUnit, ...] = ()
+    dependencies: tuple[tuple[Header, tuple[str, ...]], ...] = ()
 
-    def restore(self, completed: RunState, capture: EvaluationCapture) -> None:
+    def restore(
+        self,
+        completed: RunState,
+        capture: EvaluationCapture,
+        memo: SessionMemo,
+        tables: MetricTables | None,
+        catalog: CompiledCatalog,
+    ) -> bool:
         key = self.header.value_key
         if key in capture.units:
-            return
+            return True
+        for header, parts in self.dependencies:
+            if header.value_key in capture.units:
+                continue
+            dependency = memo.get(header.value_key, _MetricUnit)
+            if dependency is None:
+                outputs = (
+                    tables.lookup(header, expected_partitions=parts) if tables else None
+                )
+                if outputs is None:
+                    return False
+                dependency = _MetricUnit(header, parts, outputs, None)
+                dependency.save(memo, header.value_key, catalog)
+            if not dependency.restore(completed, capture, memo, tables, catalog):
+                return False
         capture.units[key] = self
-        for dependency in self.dependencies:
-            dependency.restore(completed, capture)
         if self.inputs is None:
             capture.retained_metrics[key] = self.header, self.partitions
         else:
             capture.metrics[key] = self.inputs, self.outputs, None
             completed.metric_inputs.append(self.inputs)
+        return True
+
+    def save(self, memo: SessionMemo, key: str, catalog: CompiledCatalog) -> None:
+        """Admit one independent computation with its completeness check."""
+        memo.put(
+            key,
+            self,
+            durable=partial(_stored_metric, catalog, self.header, self.partitions)
+            if key == self.header.value_key
+            else None,
+        )
+
+
+def _stored_metric(
+    catalog: CompiledCatalog,
+    header: Header,
+    partitions: tuple[str, ...],
+    store: SQLiteStore,
+) -> bool:
+    with store.lookup_connection(None) as connection:
+        return connection is not None and verify_metric(
+            MetricTables(store), connection, catalog, header, partitions
+        )
+
+
+def _stored_pairs(header: Header, ids: tuple[str, ...], store: SQLiteStore) -> bool:
+    return OperationPairs(store).lookup(header, ids) is not None
 
 
 @dataclass
@@ -262,8 +309,16 @@ class EvaluationCapture:
         default_factory=dict
     )
     units: dict[str, _MetricUnit] = field(default_factory=dict)
+    metric_refs: dict[str, tuple[Header, tuple[str, ...]]] = field(default_factory=dict)
+    pair_refs: dict[str, tuple[Header, tuple[str, ...]]] = field(default_factory=dict)
+    memo: SessionMemo | None = None
+    owner: MemoOwner | None = None
     root_identity: str | None = None
     root: BoundInvocation | None = None
+
+    def load_metric(self, reference: str) -> _MetricUnit | None:
+        """Return a result's RAM or spill backing for publication."""
+        return self.memo.get(reference, _MetricUnit) if self.memo else None
 
     def metric(self, key: str) -> NativeOutputs | None:
         """Return an already computed unit for another demand in this evaluation."""
@@ -345,7 +400,7 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         if saved is None and pairs is not None:
             saved = pairs.lookup(header, ids)
             if saved is not None and memo is not None:
-                memo.put(key, saved)
+                memo.put(key, saved, durable=partial(_stored_pairs, header, ids))
         if self.capture is not None and saved is not None:
             self.capture.operations[key] = (header, saved)
         return saved
@@ -627,6 +682,13 @@ class GraphExecutor:
             provider_inputs = completed.provider_inputs
             metric_inputs = tuple(completed.metric_inputs)
             capture = completed.capture
+            if (
+                capture is not None
+                and self.memo is not None
+                and self.memo.owner is not None
+            ):
+                self._retain_capture(completed, capture, self.memo, self.memo.owner)
+                metric_inputs = ()
             completions = tuple(completed.completions.values())
             succeeded = True
         finally:
@@ -655,6 +717,28 @@ class GraphExecutor:
             metric_inputs,
             capture,
         )
+
+    @staticmethod
+    def _retain_capture(
+        completed: RunState,
+        capture: EvaluationCapture,
+        memo: SessionMemo,
+        owner: MemoOwner,
+    ) -> None:
+        """Transfer the evaluation's keys and discard its working batches."""
+        capture.memo = memo
+        capture.owner = owner
+        for key, unit in capture.units.items():
+            reference = key if key in owner.keys else owner.private(key)
+            capture.metric_refs[reference] = unit.header, unit.partitions
+        for key, (header, groups) in capture.operations.items():
+            reference = key if key in owner.keys else owner.private(key)
+            if reference != key:
+                memo.put(reference, groups)
+            capture.pair_refs[reference] = header, tuple(groups)
+        completed.provider_inputs.retain(memo, owner, reuse=completed.reuse)
+        capture.metrics.clear()
+        capture.operations.clear()
 
     @contextmanager
     def _acquisition_scope(
@@ -1181,8 +1265,9 @@ class GraphExecutor:
             outputs = completed.capture.metric(key) if completed.capture else None
             if outputs is None and memo is not None and capture is not None:
                 unit = memo.get(key, _MetricUnit)
-                if unit is not None:
-                    unit.restore(completed, capture)
+                if unit is not None and unit.restore(
+                    completed, capture, memo, tables, self.catalog
+                ):
                     outputs = unit.outputs
             if outputs is None and tables is not None:
                 outputs = tables.lookup(header, expected_partitions=partitions)
@@ -1191,7 +1276,7 @@ class GraphExecutor:
                     if memo is not None:
                         unit = _MetricUnit(header, partitions, outputs, None)
                         completed.capture.units[key] = unit
-                        memo.put(key, unit)
+                        unit.save(memo, key, self.catalog)
             if outputs is None:
                 decision.missing[group] = header, partitions
             elif outputs.keys() != node.outputs.keys():
@@ -1413,12 +1498,22 @@ class GraphExecutor:
                 )
                 completed.capture.metrics[header.value_key] = (inputs, outputs, group)
                 memo = self._memo_for(completed, inputs.bound_use)
-                if memo is not None and inputs.bound_use is not None:
+                if (
+                    self.memo is not None
+                    and self.memo.owner is not None
+                    and inputs.bound_use is not None
+                ):
                     unit = _capture_unit(
                         inputs.bound_use, header, partitions, completed.capture
                     )
                     completed.capture.units[header.value_key] = unit
-                    memo.put(header.value_key, unit)
+                    unit.save(
+                        self.memo,
+                        header.value_key
+                        if memo
+                        else self.memo.owner.private(header.value_key),
+                        self.catalog,
+                    )
         elif store is not None:
             with (
                 persistence_boundary(completed.report.job_id),
@@ -1487,7 +1582,11 @@ class GraphExecutor:
                 completed.capture.operations[header.value_key] = (header, groups)
                 memo = self._memo_for(completed, invocation.bound_use)
                 if memo is not None:
-                    memo.put(header.value_key, groups)
+                    memo.put(
+                        header.value_key,
+                        groups,
+                        durable=partial(_stored_pairs, header, ids),
+                    )
         elif store is not None:
             with persistence_boundary(completed.report.job_id):
                 OperationPairs(store).publish(selections, dict(result.groups))
@@ -1576,7 +1675,8 @@ def _capture_unit(
     for dependency in bound.dependencies.values():
         groups = _dependency_groups(dependency, primary)
         for key in (dependency.demand(groups).computation_keys or {}).values():
-            dependencies[key] = capture.units[key]
+            unit = capture.units[key]
+            dependencies[key] = unit.header, unit.partitions
     return _MetricUnit(
         header, partitions, outputs, captured, tuple(dependencies.values())
     )

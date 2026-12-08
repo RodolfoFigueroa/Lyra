@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -29,7 +29,7 @@ from lyra.runtime.publication import publish_evaluation
 from lyra.runtime.report_collection import ReportCollection
 from lyra.runtime.resources import SessionResources
 from lyra.runtime.results import EvaluationResult, RunMetadata, RunResult
-from lyra.runtime.session_memo import SessionMemo
+from lyra.runtime.session_memo import MemoOwner, SessionMemo
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk.loading import load_installed_plugin_definition
 
@@ -212,7 +212,7 @@ class LocalRunner:
                 reuse=reuse,
                 transient=True,
                 resources=resources,
-                memo=memo if memo.budget else None,
+                memo=memo,
             )
 
         def publish(outcome: ExecutionOutcome) -> RunResult:
@@ -358,7 +358,7 @@ class LocalRunner:
             report = ReportCollection(job_id)
             with persistence_boundary(job_id):
                 store = SQLiteStore(self._store_path, read_only=transient)
-            with store:
+            with store, memo.evaluating(MemoOwner(), store) if memo else nullcontext():
                 executor = GraphExecutor(
                     self.catalog,
                     context_factory,
@@ -484,6 +484,8 @@ class EvaluationSession:
                 raise
             else:
                 result = EvaluationResult.from_outcome(outcome)
+                # The caller-held result owns its native root snapshot, including
+                # the exact output of a computation that raced another publisher.
                 self._outcomes[result] = outcome
                 return result
             finally:

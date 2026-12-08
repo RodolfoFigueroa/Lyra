@@ -125,7 +125,10 @@ def test_independent_releases(tmp_path: Path, granularity: Granularity) -> None:
 
 
 @pytest.mark.usefixtures("database")
-def test_unversioned_provider_captures_and_membership(tmp_path: Path) -> None:
+@pytest.mark.parametrize("budget", [0, 268435456])
+def test_unversioned_provider_captures_and_membership(
+    tmp_path: Path, budget: int
+) -> None:
     capacities = iter([400, 401, 450, 451])
     membership = []
 
@@ -174,6 +177,7 @@ def test_unversioned_provider_captures_and_membership(tmp_path: Path) -> None:
                 metrics=[capacity, comparison], resources={"schools": Schools}
             )
         },
+        session_cache_bytes=budget,
         result_store_path=path,
     )
     selection = {"provider": "schools", "ids": ["a"]}

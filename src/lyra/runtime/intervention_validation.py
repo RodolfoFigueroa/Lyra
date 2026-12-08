@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 from lyra.contracts.errors import LocationSelectionError
@@ -41,7 +42,7 @@ def validate_interventions(
             )
         if validated:
             if memo is not None:
-                memo.put(key, value=True)
+                memo.put(key, value=True, durable=partial(_stored_validation, key))
             report.intervention_validations.append(
                 InterventionValidation(scope=scope, membership_lookup="skipped")
             )
@@ -65,7 +66,11 @@ def validate_interventions(
                 sorted(missing),
             )
         if memo is not None and provider.scope.versioned:
-            memo.put(key, value=True)
+            memo.put(key, value=True, durable=partial(_stored_validation, key))
         report.intervention_validations.append(
             InterventionValidation(scope=scope, membership_lookup="executed")
         )
+
+
+def _stored_validation(key: str, store: SQLiteStore) -> bool:
+    return store.has_intervention_validation(key)

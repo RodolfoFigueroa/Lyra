@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import KW_ONLY, InitVar, dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 import geopandas as gpd
@@ -27,6 +28,7 @@ from lyra.runtime.provider_acquisition import (
     acquire_provider_candidates,
     acquire_provider_input,
 )
+from lyra.runtime.provider_records import ProviderRecords
 from lyra.runtime.resources import ResourceScope
 from lyra.sdk.resources import BaseIO
 
@@ -34,9 +36,9 @@ if TYPE_CHECKING:
     import sqlalchemy as sa
 
     from lyra.contracts.interventions import AcceptedIntervention
-    from lyra.runtime.provider_records import ProviderRecords
     from lyra.runtime.report_collection import ReportCollection
-    from lyra.runtime.session_memo import SessionMemo
+    from lyra.runtime.session_memo import MemoOwner, SessionMemo
+    from lyra.runtime.sqlite_store import SQLiteStore
 
 
 @dataclass
@@ -50,13 +52,55 @@ class ProviderCapture:
         field(default_factory=dict, init=False)
     )
 
+    backing: list[tuple[str, LocationContractReference, str, bool]] = field(
+        default_factory=list
+    )
+
+    def retain(self, memo: "SessionMemo", owner: "MemoOwner", *, reuse: bool) -> None:
+        """Replace working frames with references to individual captured records."""
+        for contract, value in self.records.items():
+            refs = RecordReferences(contract.provider_scope, value.added_ids)
+            for index, (key, record) in enumerate(refs.by_key(value.ids).items()):
+                reference = key if reuse and refs.base.versioned else owner.private(key)
+                if reference not in owner.keys:
+                    memo.put(
+                        reference, value.frame.iloc[[index]].reset_index(drop=True)
+                    )
+                self.backing.append(
+                    (
+                        reference,
+                        contract,
+                        record.location_id,
+                        record.location_id in value.added_ids,
+                    )
+                )
+        self.records.clear()
+        self.queries.clear()
+
     def publish(
         self,
         records: "ProviderRecords",
         providers: Mapping[str, RegisteredProvider],
         connection: "sa.Connection",
+        memo: "SessionMemo | None" = None,
     ) -> None:
         """Write acquired records on the caller's publication connection."""
+        for key, contract, location, added in self.backing:
+            provider = providers[contract.provider_id]
+            refs = RecordReferences(
+                contract.provider_scope, frozenset({location}) if added else frozenset()
+            )
+            frame = memo.get(key, gpd.GeoDataFrame) if memo else None
+            if frame is None:
+                records.lookup(
+                    provider,
+                    [location],
+                    required=True,
+                    references=refs,
+                    connection=connection,
+                )
+            else:
+                records.publish(provider, frame, references=refs, connection=connection)
         for value in self.records.values():
             records.publish(
                 providers[value.contract.provider_id],
@@ -279,14 +323,16 @@ class LocationResolver:
     ) -> dict[str, str]:
         if self.memo is None or not provider.scope.versioned:
             return {}
-        change = self._changes.get(provider.scope.provider_id)
-        references = RecordReferences(
-            provider.scope,
-            addition_keys=change.accepted.record_keys if change else {},
-        )
+        references = self._record_references(provider)
         return {
             record.location_id: key for key, record in references.by_key(ids).items()
         }
+
+    def _record_references(self, provider: RegisteredProvider) -> RecordReferences:
+        change = self._changes.get(provider.scope.provider_id)
+        return RecordReferences(
+            provider.scope, addition_keys=change.accepted.record_keys if change else {}
+        )
 
     def _remember_records(
         self, provider: RegisteredProvider, frame: gpd.GeoDataFrame
@@ -297,7 +343,14 @@ class LocationResolver:
         if keys:
             for position, location in enumerate(frame.location_id):
                 self.memo.put(
-                    keys[location], frame.iloc[[position]].reset_index(drop=True)
+                    keys[location],
+                    frame.iloc[[position]].reset_index(drop=True),
+                    durable=partial(
+                        _stored_record,
+                        provider,
+                        location,
+                        self._record_references(provider),
+                    ),
                 )
 
     def _resolve_ids(
@@ -454,3 +507,14 @@ def resolve_locations(
         message = "Location resource cleanup failed"
         raise LocationAcquisitionError(message) from exc
     return result
+
+
+def _stored_record(
+    provider: RegisteredProvider,
+    location: str,
+    refs: RecordReferences,
+    store: "SQLiteStore",
+) -> bool:
+    return (
+        not ProviderRecords(store).lookup(provider, [location], references=refs).empty
+    )

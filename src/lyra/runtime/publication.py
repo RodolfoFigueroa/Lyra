@@ -32,10 +32,14 @@ if TYPE_CHECKING:
     from lyra.contracts.reports import ExecutionReport
     from lyra.contracts.results import ExecutionMetadata
     from lyra.contracts.results import ResultDescription as PublicDescription
-    from lyra.runtime.execution import ExecutionOutcome, MetricCompletion
+    from lyra.runtime.execution import (
+        EvaluationCapture,
+        ExecutionOutcome,
+        MetricCompletion,
+    )
     from lyra.runtime.planning.bindings import BoundInvocation
     from lyra.runtime.planning.catalog import CompiledCatalog
-    from lyra.runtime.sqlite_store import SQLiteStore
+    from lyra.runtime.sqlite_store import Header, SQLiteStore
 
 
 @dataclass
@@ -127,16 +131,15 @@ def publish_evaluation(
 
     Raises:
         ValueError: If the outcome lacks transient evaluation evidence.
-        DamagedDataError: If a previously retained computation is missing.
     """
     capture = outcome.capture
-    if capture is None or capture.root is None:
+    if capture is None or capture.root is None or capture.memo is None:
         msg = "Missing evaluation evidence"
         raise ValueError(msg)
     report = outcome.report_state.complete()
     with store.transaction() as connection:
         outcome.provider_inputs.publish(
-            ProviderRecords(store), catalog.provider_registry, connection
+            ProviderRecords(store), catalog.provider_registry, connection, capture.memo
         )
         for validation in report.intervention_validations:
             if validation.scope.base.versioned:
@@ -144,39 +147,13 @@ def publish_evaluation(
                     validation.scope.validation_key, connection=connection
                 )
         pairs = OperationPairs(store)
-        for header, groups in capture.operations.values():
-            pairs.publish(((header, tuple(groups)),), groups, connection=connection)
-
-        tables = MetricTables(store)
-        for header, partitions in capture.retained_metrics.values():
-            entry = catalog.graph.nodes[header.node_id]
-            plugin = catalog.implementations[entry.distribution]
-            registrations = tuple(
-                Registration.from_description(
-                    header.node_id, name, layout, output_scope=header.output_scope
-                )
-                for name, layout in plugin.output_storage(header.node_id).items()
-            )
-            if tables.verify(connection, header, partitions, registrations) is None:
-                msg = f"Missing retained computation {header.value_key}"
-                raise DamagedDataError(msg)
-        matching = {}
-        for batch in outcome.metric_inputs:
-            if not batch.computations:
-                continue
-            bindings = publish_inputs(store, connection, catalog, batch)
-            plugin = catalog.implementations[
-                catalog.graph.nodes[batch.node].distribution
-            ]
-            _, outputs, _ = capture.metrics[batch.computations[0][0].value_key]
-            tables.publish(
-                batch.computations,
-                outputs,
-                plugin.output_storage(batch.node),
-                location_inputs=bindings,
-                connection=connection,
-            )
-            remember_inputs(batch, bindings, matching)
+        for key, (header, ids) in capture.pair_refs.items():
+            groups = capture.memo.get(key, dict)
+            if groups is None:
+                pairs.lookup(header, ids, required=True, connection=connection)
+            else:
+                pairs.publish(((header, ids),), groups, connection=connection)
+        matching = _publish_metrics(store, connection, catalog, capture)
         projection = FinalSelection(
             outcome.metadata,
             report,
@@ -195,3 +172,54 @@ def publish_evaluation(
         ),
         report.model_copy(deep=True),
     )
+
+
+def _publish_metrics(
+    store: SQLiteStore,
+    connection: sa.Connection,
+    catalog: CompiledCatalog,
+    capture: EvaluationCapture,
+) -> dict[str, tuple[str, ...]]:
+    tables = MetricTables(store)
+    retained = dict(capture.retained_metrics)
+    matching: dict[str, tuple[str, ...]] = {}
+    for key, (header, partitions) in capture.metric_refs.items():
+        unit = capture.load_metric(key)
+        if unit is None or unit.inputs is None:
+            retained[header.value_key] = header, partitions
+            continue
+        batch = unit.inputs
+        bindings = publish_inputs(store, connection, catalog, batch)
+        plugin = catalog.implementations[catalog.graph.nodes[batch.node].distribution]
+        tables.publish(
+            batch.computations,
+            unit.outputs,
+            plugin.output_storage(batch.node),
+            location_inputs=bindings,
+            connection=connection,
+        )
+        remember_inputs(batch, bindings, matching)
+    for header, partitions in retained.values():
+        if not verify_metric(tables, connection, catalog, header, partitions):
+            msg = f"Missing retained computation {header.value_key}"
+            raise DamagedDataError(msg)
+    return matching
+
+
+def verify_metric(
+    tables: MetricTables,
+    connection: sa.Connection,
+    catalog: CompiledCatalog,
+    header: Header,
+    partitions: tuple[str, ...],
+) -> bool:
+    """Return whether the complete metric and its input bindings are durable."""
+    entry = catalog.graph.nodes[header.node_id]
+    plugin = catalog.implementations[entry.distribution]
+    registrations = tuple(
+        Registration.from_description(
+            header.node_id, name, layout, output_scope=header.output_scope
+        )
+        for name, layout in plugin.output_storage(header.node_id).items()
+    )
+    return tables.verify(connection, header, partitions, registrations) is not None
