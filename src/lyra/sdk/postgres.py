@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from importlib import import_module
+from threading import RLock
 from typing import TYPE_CHECKING, cast
 
 from pydantic import Field
 
 from lyra.contracts.resources import IOConfig
+from lyra.sdk.resource_lifecycle import EvaluationCleanup, EvaluationScoped
 from lyra.sdk.resources import BaseIO
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Generator, Mapping
 
     from ibis.backends.postgres import Backend
 
@@ -25,13 +28,11 @@ class PostgresConfig(IOConfig):
     user: str = Field(min_length=1, pattern=r"\S")
 
 
-class PostgresIO(BaseIO[PostgresConfig]):
+class PostgresIO(BaseIO[PostgresConfig], EvaluationScoped):
     """Own one lazily connected Ibis backend within an execution scope.
 
-    Subclasses may add ordinary domain query methods. Consumers borrow the
-    backend; only the resource owner closes it. Concurrent callers must provide
-    their own synchronization. Sharing does not establish a run-wide transaction.
-    A pooled implementation must clear temporary objects before returning its session.
+    Use borrow() for the whole operation, including result consumption.
+    Nested calls on the same thread share the current connection.
     Metrics must declare origins for direct and delegated reads.
     """
 
@@ -43,18 +44,41 @@ class PostgresIO(BaseIO[PostgresConfig]):
         super().__init__(config, secrets)
         self._backend: Backend | None = None
         self._initialized = False
+        self._lock = RLock()
+        self._retired = False
 
-    @property
-    def backend(self) -> Backend:
-        """The initialized native backend for borrowed use.
+    @contextmanager
+    def borrow(self) -> Generator[Backend, None, None]:
+        """Grant exclusive access until the caller has consumed its results.
+
+        Yields:
+            The initialized backend on this resource's connection.
 
         Raises:
-            RuntimeError: If setup has not completed or cleanup has begun.
+            RuntimeError: If the backend is unavailable.
         """
-        if self._backend is None or not self._initialized:
-            message = "PostgresIO backend is not initialized"
-            raise RuntimeError(message)
-        return self._backend
+        with self._lock:
+            if self._backend is None or not self._initialized:
+                message = "PostgresIO backend is not initialized"
+                raise RuntimeError(message)
+            try:
+                yield self._backend
+            except BaseException:
+                # Keep the connection for outstanding staging cleanup. A failed
+                # operation may have left a transaction or temporary object open.
+                self._retired = True
+                raise
+
+    def bind_evaluation(self, cleanup: EvaluationCleanup) -> None:
+        """Replace a retired connection before binding dependent resources."""
+        if self._retired:
+            self.setup()
+            self._retired = False
+        cleanup.callback(self.resource_name, self._finish_evaluation)
+
+    def _finish_evaluation(self) -> None:
+        if self._retired:
+            self.close()
 
     def setup(self) -> None:
         """Connect lazily, retaining ownership even if initialization fails.
@@ -80,8 +104,9 @@ class PostgresIO(BaseIO[PostgresConfig]):
 
     def close(self) -> None:
         """Attempt disconnection once, including after partial initialization."""
-        backend, self._backend = self._backend, None
-        self._initialized = False
-        # A driver connection failure can occur before Ibis assigns con.
-        if backend is not None and hasattr(backend, "con"):
-            backend.disconnect()
+        with self._lock:
+            backend, self._backend = self._backend, None
+            self._initialized = False
+            # A driver connection failure can occur before Ibis assigns con.
+            if backend is not None and hasattr(backend, "con"):
+                backend.disconnect()

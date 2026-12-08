@@ -186,8 +186,8 @@ resource_config = {
 }
 ```
 
-A `PostgresIO` subclass can add domain query methods using `self.backend`. Metrics can request that subclass and call its methods. Each acquiring provider or metric must declare its own [origins](../location-providers/#declare-a-provider), including reads delegated through resources.
+A `PostgresIO` subclass can add domain query methods using `with self.borrow() as backend:`. Metrics can request that subclass and call its methods. Each acquiring provider or metric must declare its own [origins](../location-providers/#declare-a-provider), including reads delegated through resources.
 
 Lyra initializes the backend when acquisition needs it. The owning `PostgresIO` disconnects during cleanup, including after partial setup failures. Providers borrow that backend and must not close it.
 
-Managed resource access runs sequentially. Synchronize any concurrent access you introduce through custom methods or `.backend`. Sharing a connection does not add automatic locking or create a transaction spanning the run.
+Dependent resources use `with self.database.borrow() as backend:`. Keep each query, cursor and result read inside the borrow. Nested borrows on the same thread use the same connection, and other branches can borrow it after the outer block exits.

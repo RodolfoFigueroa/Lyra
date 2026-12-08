@@ -3,9 +3,13 @@
 from typing import Annotated
 from unittest.mock import MagicMock, Mock
 
+import pandas as pd
 import pytest
+import sqlglot as sg
 from ibis.backends.postgres import Backend
+from sqlglot import expressions as sge
 
+from lyra.data.interventions import Intervention
 from lyra.runtime.planning.provider_preparation import PreparedProviderInput
 from lyra.runtime.planning.provider_registry import compile_provider_registry
 from lyra.runtime.resources import ResourceScope
@@ -20,7 +24,7 @@ from lyra.sdk import (
 )
 from lyra.sdk.provider_schema import ProviderSchema
 from lyra.sdk.query_schema import compile_query_schema
-from tests.provider_schema_helpers import declaration
+from tests.provider_schema_helpers import declaration, frame
 
 
 class Places(PostGISLocationProvider):
@@ -68,3 +72,31 @@ def native_postgres(
     monkeypatch.setattr("ibis.backends.postgres.Backend", Mock(return_value=native))
     monkeypatch.setenv("TEST_POSTGIS_PASSWORD", "fixture")
     return connection, connection.cursor.return_value.__enter__.return_value
+
+
+def change(catalog: str = Places.id, count: int = 42) -> Intervention:
+    return Intervention(
+        id="plan",
+        catalog=catalog,
+        revision=str(count),
+        add=frame()
+        .iloc[:1]
+        .assign(location_id="007", count=pd.Series([count], dtype="Int64")),
+        remove=["a"],
+    )
+
+
+def statements(cursor: MagicMock, prefix: str) -> list[str]:
+    return [
+        sql
+        for entry in cursor.execute.call_args_list
+        if (sql := entry.args[0]).startswith(prefix)
+    ]
+
+
+def table_names(sql: list[str]) -> list[tuple[str, str]]:
+    return [
+        (table.db, table.name)
+        for statement in sql
+        for table in sg.parse_one(statement, dialect="postgres").find_all(sge.Table)
+    ]

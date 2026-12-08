@@ -18,10 +18,13 @@ from lyra.sdk.managed_provider import (
 from lyra.sdk.postgres import PostgresIO
 from lyra.sdk.provider_schema import ProviderSchema
 from lyra.sdk.query_schema import ProviderQuery, compile_query_schema
+from lyra.sdk.resource_lifecycle import EvaluationCleanup, EvaluationScoped
 from lyra.sdk.resources import resource_dependencies
 
 if TYPE_CHECKING:
     import pyarrow as pa
+
+    from lyra.contracts.interventions import AcceptedIntervention
 
 
 @ibis.udf.scalar.builtin(name="ST_GeomFromWKB")
@@ -44,7 +47,7 @@ def _from_wkt(value: str, srid: dt.Int32) -> dt.GeoSpatial:
     raise NotImplementedError
 
 
-class PostGISLocationProvider(ManagedLocationProvider):
+class PostGISLocationProvider(ManagedLocationProvider, EvaluationScoped):
     """Declare one existing table, view, or materialized view and its database.
 
     Bind `database: Annotated[PostgresIO, Resource("key")]` on your subclass.
@@ -55,6 +58,65 @@ class PostGISLocationProvider(ManagedLocationProvider):
     database: PostgresIO
     db_schema: ClassVar[str]
     table: ClassVar[str]
+
+    _staging: EvaluationCleanup | None = None
+
+    def bind_evaluation(self, cleanup: EvaluationCleanup) -> None:
+        """Bind the overlay and its temporary tables to one evaluation.
+
+        Raises:
+            RuntimeError: If an evaluation is already active.
+        """
+        if self._staging is not None:
+            message = "PostGIS provider already has an active evaluation"
+            raise RuntimeError(message)
+        self._staging = cleanup
+        cleanup.callback(self.resource_name, self._end_evaluation)
+
+    def _end_evaluation(self) -> None:
+        self._effective_relation = None
+        self._staging = None
+
+    def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
+        """Read complete base records on one borrowed connection.
+
+        Returns:
+            Records for the requested IDs.
+        """
+        with self.database.borrow():
+            return super().resolve(ids)
+
+    def existing_ids(self, ids: list[str]) -> set[str]:
+        """Check base membership on one borrowed connection.
+
+        Returns:
+            Requested IDs present in the source.
+        """
+        with self.database.borrow():
+            return super().existing_ids(ids)
+
+    def select(self, expression: ir.Table, schema: ProviderSchema) -> gpd.GeoDataFrame:
+        """Run a base selector on one borrowed connection.
+
+        Returns:
+            Records matching the selector.
+        """
+        with self.database.borrow():
+            return super().select(expression, schema)
+
+    def select_effective(
+        self,
+        expression: ir.Table,
+        schema: ProviderSchema,
+        intervention: "AcceptedIntervention",
+    ) -> gpd.GeoDataFrame:
+        """Build and consume the evaluation's overlay on one borrowed connection.
+
+        Returns:
+            Records selected from the effective relation.
+        """
+        with self.database.borrow():
+            return super().select_effective(expression, schema, intervention)
 
     @classmethod
     def validate_declaration(cls) -> None:
@@ -74,7 +136,8 @@ class PostGISLocationProvider(ManagedLocationProvider):
             raise ValueError(message)
 
     def _base_relation(self, schema: ProviderSchema, /) -> ir.Table:
-        relation = self.database.backend.table(self.table, database=self.db_schema)
+        with self.database.borrow() as backend:
+            relation = backend.table(self.table, database=self.db_schema)
         expected = compile_query_schema(schema.schema).schema
         actual = relation.schema()
         for name, dtype in expected.items():
@@ -104,33 +167,48 @@ class PostGISLocationProvider(ManagedLocationProvider):
         # Typed Arrow batches preserve nullable integers without pandas float
         # inference. EWKB retains SRIDs so conflicting metadata can be rejected.
         interchange = relation.mutate(geometry=relation.geometry.as_ewkb())
-        with self.database.backend.to_pyarrow_batches(
-            interchange, limit=None
-        ) as batches:
+        with (
+            self.database.borrow() as backend,
+            backend.to_pyarrow_batches(interchange, limit=None) as batches,
+        ):
             data = batches.read_all()
         return decode_records(data, schema)
 
     def _read_ids(self, selected: ir.Table) -> set[str]:
-        with self.database.backend.to_pyarrow_batches(selected, limit=None) as batches:
+        with (
+            self.database.borrow() as backend,
+            backend.to_pyarrow_batches(selected, limit=None) as batches,
+        ):
             return set(batches.read_all()["location_id"].to_pylist())
 
     def _stage_table(self, name: str, data: "pa.Table") -> ir.Table:
-        backend = self.database.backend
-        table = backend.create_table(
-            name, schema=ibis.schema(data.schema), database="pg_temp", temp=True
-        )
-        if data.num_rows:
-            # Only the generated table name enters SQL. The driver encodes
-            # each typed cell, including BYTEA geometry and SQL NULLs.
-            with (
-                backend.begin() as cursor,
-                cursor.copy(f'COPY pg_temp."{name}" FROM STDIN') as stream,
-            ):
-                for batch in data.to_batches(max_chunksize=8192):
-                    for row in zip(
-                        *(column.to_pylist() for column in batch.columns), strict=True
-                    ):
-                        stream.write_row(row)
+        staging = self._staging
+        if staging is None:
+            message = "PostGIS staging requires an evaluation scope"
+            raise RuntimeError(message)
+        with self.database.borrow() as backend:
+            table = backend.create_table(
+                name, schema=ibis.schema(data.schema), database="pg_temp", temp=True
+            )
+
+            def drop() -> None:
+                with self.database.borrow(), backend.begin() as cursor:
+                    cursor.execute(f'DROP TABLE pg_temp."{name}"')
+
+            staging.callback(f"{self.resource_name}.{name}", drop)
+            if data.num_rows:
+                # Only the generated table name enters SQL. The driver encodes
+                # each typed cell, including BYTEA geometry and SQL NULLs.
+                with (
+                    backend.begin() as cursor,
+                    cursor.copy(f'COPY pg_temp."{name}" FROM STDIN') as stream,
+                ):
+                    for batch in data.to_batches(max_chunksize=8192):
+                        for row in zip(
+                            *(column.to_pylist() for column in batch.columns),
+                            strict=True,
+                        ):
+                            stream.write_row(row)
         return table
 
     def _stage(

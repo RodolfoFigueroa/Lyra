@@ -27,16 +27,18 @@ from lyra.sdk.resources import resource_metadata
 
 class CityDatabase(PostgresIO):
     def block_count(self) -> int:
-        return cast(
-            "int", self.backend.table("blocks", database="public").count().execute()
-        )
+        with self.borrow() as backend:
+            return cast(
+                "int", backend.table("blocks", database="public").count().execute()
+            )
 
 
 class Reader(BaseIO):
     database: Annotated[PostgresIO, Resource("database")]
 
     def read(self) -> int:
-        return cast("int", self.database.backend.table("blocks").count().execute())
+        with self.database.borrow() as backend:
+            return cast("int", backend.table("blocks").count().execute())
 
     def close(self) -> None:
         # Dependencies remain usable until their owner closes them.
@@ -61,7 +63,6 @@ def count_blocks(
     reader: Annotated[Reader, Resource("reader")],
 ) -> pd.DataFrame:
     assert reader.database is database
-    assert reader.database.backend is database.backend
     return pd.DataFrame({"value": [database.block_count(), reader.read()]})
 
 
@@ -139,8 +140,8 @@ def test_unused_registration_and_discovery_do_not_acquire(
     with ResourceScope(definitions["city"].resources).activate():
         pass
     resource = PostgresIO(PostgresConfig(host="db", database="city", user="lyra"), {})
-    with pytest.raises(RuntimeError, match="not initialized"):
-        _ = resource.backend
+    with pytest.raises(RuntimeError, match="not initialized"), resource.borrow():
+        pass
     resource.close()
     resolve.assert_not_called()
     driver.assert_not_called()
@@ -193,14 +194,13 @@ def test_lifecycle_and_exception_precedence(
         with scope.activate():
             resource = scope.get("database")
             assert isinstance(resource, PostgresIO)
-            assert isinstance(resource.backend, Backend)
-            assert scope.get("database") is resource
-            driver.return_value.close.assert_not_called()
-            if failure == "query":
-                monkeypatch.setattr(
-                    resource.backend, "table", Mock(side_effect=original)
-                )
-                resource.backend.table("blocks")
+            with resource.borrow() as backend:
+                assert isinstance(backend, Backend)
+                assert scope.get("database") is resource
+                driver.return_value.close.assert_not_called()
+                if failure == "query":
+                    monkeypatch.setattr(backend, "table", Mock(side_effect=original))
+                    backend.table("blocks")
 
     expected = original if failure else cleanup_error if cleanup_fails else None
     if expected is None:
@@ -212,8 +212,8 @@ def test_lifecycle_and_exception_precedence(
     assert driver.return_value.close.call_count == (0 if failure == "connect" else 1)
     assert not scope.instances
     if isinstance(resource, PostgresIO):
-        with pytest.raises(RuntimeError, match="not initialized"):
-            _ = resource.backend
+        with pytest.raises(RuntimeError, match="not initialized"), resource.borrow():
+            pass
         resource.close()
         assert driver.return_value.close.call_count == 1
 
@@ -234,8 +234,8 @@ def test_caught_partial_setup_is_not_reusable(
             scope.get("database")
         resource = scope.instances["database"]
         assert isinstance(resource, PostgresIO)
-        with pytest.raises(RuntimeError, match="not initialized"):
-            _ = resource.backend
+        with pytest.raises(RuntimeError, match="not initialized"), resource.borrow():
+            pass
         driver.return_value.close.assert_not_called()
     driver.assert_called_once()
     driver.return_value.close.assert_called_once()

@@ -218,7 +218,8 @@ def test_discovery_is_service_free_and_identity_ignores_binding(backend: Mock) -
 
 class CityDatabase(PostgresIO):
     def read_count(self) -> int:
-        return cast("int", self.backend.execute(self.backend.table("places").count()))
+        with self.borrow() as backend:
+            return cast("int", backend.execute(backend.table("places").count()))
 
 
 class Reader(BaseIO):
@@ -259,7 +260,8 @@ def test_providers_metric_and_resource_share_owner(backend: Mock) -> None:
         reader: Annotated[Reader, Resource("reader")],
     ) -> pd.DataFrame:
         assert reader.database is database
-        assert database.backend is backend
+        with database.borrow() as borrowed:
+            assert borrowed is backend
         backend.disconnect.assert_not_called()
         return pd.DataFrame({"value": [len(first), len(second), database.read_count()]})
 

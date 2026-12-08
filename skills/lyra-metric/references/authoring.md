@@ -525,7 +525,7 @@ Constructors receive configuration and secrets only. Lyra initializes dependenci
 
 Lyra closes each resource before its dependencies, including after partial setup failures. Don’t close injected dependencies yourself; they remain available throughout your resource’s `close()` method. If one resource fails to close, Lyra continues closing the others.
 
-A cleanup error preserves any earlier setup or execution error; otherwise, it fails the run. Lyra uses shared resources sequentially. If you introduce concurrent access, synchronize it yourself. Resource sharing doesn’t promise a transaction spanning the run.
+A cleanup error preserves any earlier setup or execution error; otherwise, it fails the run. Resources coordinate concurrent operations on the backends they own. Resource sharing doesn’t promise a transaction spanning the run.
 
 Create clients in `setup()` and release them in `close()`. Cleanup must also release clients created before a setup failure. Wrap each complete synchronous read or download in `with self.operation("read"):`; methods may return Python objects, including DataFrames.
 
@@ -1013,7 +1013,7 @@ Register providers and database resources in `PluginDefinition.resources`. Regis
 
 For `PostGISLocationProvider`, declare `database: Annotated[PostgresIO, Resource("city_db")]`. Set `db_schema` and `table` to an existing table, view, or materialized view. Configure the database registration with its connection settings and a password secret reference.
 
-Providers borrow the initialized `.backend`; `PostgresIO` initializes it when needed and owns cleanup, including partial setup failures. Compatible subclasses can add domain query methods. Managed access runs sequentially, so synchronize concurrent access you introduce.
+Use `with self.database.borrow() as backend:` through a provider dependency or `with self.borrow() as backend:` inside a PostgresIO subclass. Consume query results inside the borrow. Nested helpers on the same thread share the connection until the outer borrow ends.
 
 Sharing a connection supplies neither origin declarations nor a transaction spanning the run. Each acquiring provider or metric declares its own origins, including reads delegated through resources.
 
@@ -1032,7 +1032,7 @@ GeoParquet metadata must agree with the declared CRS. Plain Parquet with WKB geo
 
 On the first predicate query for a catalog with interventions, DuckDB and PostGIS stage its additions and removal IDs. Later queries for that catalog reuse the staged data within the same run.
 
-For PostGIS, grant read access to the base relation and the database’s `TEMPORARY` privilege for staging. Base membership checks and exact-ID reads need only read access. The execution’s `PostgresIO` closes its session after success, failure, or cancellation. Closing the session releases temporary tables, including tables from partial setup. A custom pooled resource must clear temporary objects before returning the session to its pool.
+For PostGIS, grant read access to the base relation and the database’s `TEMPORARY` privilege for staging. Base membership checks and exact-ID reads need only read access. Evaluation cleanup drops each temporary table on its creating connection, including after partial setup.
 
 ### Declare callback signatures
 

@@ -37,7 +37,14 @@ from lyra.sdk.provider_schema import ProviderSchema
 from test_support.location_operations import Places as Sources
 from test_support.location_schema import column
 from tests.cache_helpers import SCHEMA
-from tests.postgis_provider_helpers import Places, database_config, native_postgres
+from tests.postgis_provider_helpers import (
+    Places,
+    change,
+    database_config,
+    native_postgres,
+    statements,
+    table_names,
+)
 from tests.provider_schema_helpers import declaration, frame
 from tests.sqlite_helpers import Database, database
 
@@ -67,18 +74,6 @@ def proposal() -> gpd.GeoDataFrame:
     )
 
 
-def change(catalog: str = Places.id, count: int = 42) -> Intervention:
-    return Intervention(
-        id="plan",
-        catalog=catalog,
-        revision=str(count),
-        add=frame()
-        .iloc[:1]
-        .assign(location_id="007", count=pd.Series([count], dtype="Int64")),
-        remove=["a"],
-    )
-
-
 def resolver_for(resources: dict, changes: list[Intervention]) -> LocationResolver:
     registry = compile_provider_registry(
         {"city": PluginDefinition(resources=resources)}
@@ -96,22 +91,6 @@ def target(resolver: LocationResolver, catalog: str = Places.id) -> ir.Table:
     query = resolver.providers[catalog].query
     assert query is not None
     return query.target_relation()
-
-
-def statements(cursor: MagicMock, prefix: str) -> list[str]:
-    return [
-        sql
-        for entry in cursor.execute.call_args_list
-        if (sql := entry.args[0]).startswith(prefix)
-    ]
-
-
-def table_names(sql: list[str]) -> list[tuple[str, str]]:
-    return [
-        (table.db, table.name)
-        for statement in sql
-        for table in sg.parse_one(statement, dialect="postgres").find_all(sge.Table)
-    ]
 
 
 def set_result(cursor: MagicMock, rows: list[tuple]) -> None:
@@ -242,11 +221,10 @@ def test_selection_uses_typed_staging_and_complete_predicate(
             "count": dt.int32,
             "geometry": dt.Point(srid=4326),
         }
-        monkeypatch.setattr(
-            cast("PostgresIO", resolver.scope.get("database")).backend,
-            "get_schema",
-            Mock(return_value=ibis.schema(physical)),
-        )
+        with cast("PostgresIO", resolver.scope.get("database")).borrow() as backend:
+            monkeypatch.setattr(
+                backend, "get_schema", Mock(return_value=ibis.schema(physical))
+            )
         base = frame().assign(
             height=[2.0, 3.0], active=pd.Series([True, None], dtype="boolean")
         )
@@ -286,7 +264,17 @@ def test_failure_closes_owning_session_and_preserves_primary(
     monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     connection, cursor = native_postgres(monkeypatch)
-    resolver = resolver_for({"places": Places, "database": PostgresIO}, [change()])
+    intervention = (
+        Intervention(
+            id="plan",
+            catalog=Places.id,
+            revision="1",
+            add=frame().assign(location_id=["x", "y"]),
+        )
+        if failure == "copy"
+        else change()
+    )
+    resolver = resolver_for({"places": Places, "database": PostgresIO}, [intervention])
     primary = (
         InsufficientPrivilege("TEMPORARY denied")
         if failure == "privilege"
@@ -312,7 +300,10 @@ def test_failure_closes_owning_session_and_preserves_primary(
 
     cursor.execute.side_effect = execute
     if failure == "copy":
-        cursor.copy.return_value.__enter__.return_value.write_row.side_effect = primary
+        cursor.copy.return_value.__enter__.return_value.write_row.side_effect = [
+            None,
+            primary,
+        ]
     expected = {"cleanup": RuntimeError, "cancel": CancelledError}.get(
         failure, LocationAcquisitionError
     )
@@ -330,6 +321,7 @@ def test_failure_closes_owning_session_and_preserves_primary(
         caught.value is (cleanup_error if failure == "cleanup" else primary)
         or caught.value.__cause__ is primary
     )
+    assert table_names(statements(cursor, "DROP")) == list(reversed(owned))
     assert len(owned) == {"privilege": 0, "second_create": 1, "copy": 1}.get(failure, 2)
     connection.close.assert_called_once()
 
