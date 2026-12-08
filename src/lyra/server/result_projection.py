@@ -90,6 +90,12 @@ def _error_details(
                 compact[key] = value
             else:
                 compact[key] = _display(value, truncation)
+        elif key == "entries" and isinstance(value, list):
+            compact[key] = [
+                _error_details(entry, truncation)
+                for entry in value
+                if isinstance(entry, dict)
+            ]
         elif key == "failures" and isinstance(value, list):
             compact[key] = [
                 {

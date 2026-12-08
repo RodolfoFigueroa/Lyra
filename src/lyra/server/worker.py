@@ -225,6 +225,18 @@ def build_run_context(
 
 
 def _save_failure(job_id: str, exc: Exception) -> None:
+    if isinstance(exc, GraphExecutionError) and len(exc.entries) > 1:
+        error: JsonObject = {
+            "type": "concurrent_metric_failures",
+            "message": "Multiple metric invocations failed.",
+            "entries": [_failure_details(entry) for entry in exc.entries],
+        }
+    else:
+        error = _failure_details(exc)
+    _persist_failure(job_id, error)
+
+
+def _failure_details(exc: Exception) -> JsonObject:
     error: JsonObject
     graph_error = exc if isinstance(exc, GraphExecutionError) else None
     if graph_error is not None and isinstance(graph_error.__cause__, Exception):
@@ -274,7 +286,7 @@ def _save_failure(job_id: str, exc: Exception) -> None:
         )
     elif isinstance(exc, MetricInputError | MetricResultError):
         error.update(node=exc.metric, dependency_path=[exc.metric])
-    _persist_failure(job_id, error)
+    return error
 
 
 def _persist_failure(job_id: str, error: JsonObject) -> None:

@@ -17,7 +17,6 @@ import pandas as pd
 
 from lyra.contracts.accepted import PreparedExecution
 from lyra.contracts.errors import (
-    ExecutionPersistenceError,
     LocationAcquisitionError,
     LocationProviderContractError,
     LocationSelectionError,
@@ -30,6 +29,7 @@ from lyra.contracts.provenance import (
     NativeInputSummary,
 )
 from lyra.contracts.references import new_job_id
+from lyra.runtime.graph_errors import GraphExecutionError
 from lyra.runtime.input_capture import (
     CapturedInputs,
     capture_inputs,
@@ -105,37 +105,6 @@ class PlanValidationError(ValueError):
     """An execution plan cannot be honored by the live catalog."""
 
 
-class GraphExecutionError(RuntimeError):
-    """A failed invocation with its root-to-node dependency path and cause."""
-
-    def __init__(
-        self,
-        node: str,
-        path: tuple[str, ...],
-        cause: Exception,
-        *,
-        receiving_input: str | None = None,
-        kind: str = "metric",
-    ) -> None:
-        """Record the failing node and traversal path for worker diagnostics."""
-        self.job_id: str | None = None
-        self.provenance: ExecutionProvenance | None = None
-        self.kind = kind
-        self.node = node
-        self.path = path
-        self.failed_use: str | None = None
-        self.target_paths: dict[str, tuple[str, ...]] = {}
-        self.receiving_input = receiving_input
-        if isinstance(cause, ExecutionPersistenceError) and isinstance(
-            cause.__cause__, Exception
-        ):
-            cause = cause.__cause__
-        receiving = f", receiving input {receiving_input!r}" if receiving_input else ""
-        super().__init__(
-            f"Node {node!r} ({kind}), path {' -> '.join(path)}{receiving}: {cause}"
-        )
-
-
 @contextmanager
 def invocation_boundary(
     node: str,
@@ -184,6 +153,8 @@ def _clear_exception_frames(error: BaseException) -> None:
             for linked in (current.__cause__, current.__context__)
             if linked is not None
         )
+        if isinstance(current, GraphExecutionError):
+            pending.extend(current.entries)
         if isinstance(current, BaseExceptionGroup):
             pending.extend(current.exceptions)
 
@@ -765,15 +736,7 @@ class GraphExecutor:
             return self._evaluate_targets(plans, completed, capture, target_ids)
         except GraphExecutionError as failure:
             failure.job_id = report.job_id
-            if failure.failed_use is not None:
-                failure.target_paths = report.target_paths(
-                    target_ids, failure.failed_use
-                )
-                paths = ", ".join(
-                    f"{name!r}: {' -> '.join(path)}"
-                    for name, path in failure.target_paths.items()
-                )
-                failure.args = (f"{failure}; targets: {paths}",)
+            failure.describe_targets(report, target_ids)
             _clear_exception_frames(failure)
             raise
         finally:
@@ -802,13 +765,12 @@ class GraphExecutor:
             for plan in plans.values():
                 for input_name, selection in plan.request.inputs.items():
                     resolver.check_removals(input_name, selection)
-            with completed.scheduler.evaluating():
-                targets = {
-                    name: completed.scheduler.start(
+            targets: dict[str, Completion[CompletedTarget]] = {}
+            with completed.scheduler.evaluating(targets):
+                for name, bound in roots.items():
+                    targets[name] = completed.scheduler.start(
                         self._run_bound_metric(bound, completed)
                     )
-                    for name, bound in roots.items()
-                }
             results = {name: result.result() for name, result in targets.items()}
         report.finalize()
         if self.memo is not None and self.memo.owner is not None:
@@ -1234,7 +1196,7 @@ class GraphExecutor:
                     await previous
                 return await self._bound_metric(demand, path, completed)
 
-        result = completed.scheduler.start(evaluate())
+        result = completed.scheduler.start(evaluate(), demand.invocation.node, waiting)
         if not result.done():
             for key in keys:
                 completed.pending.setdefault(key, result)
