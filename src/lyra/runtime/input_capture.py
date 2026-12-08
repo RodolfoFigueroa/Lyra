@@ -31,6 +31,7 @@ class CapturedInputs:
     """Owned named selections and their computation partitions for publication."""
 
     node: str
+    bound_use: "BoundInvocation | None"
     locations: dict[str, "NativeLocationInput"]
     datasets: dict[str, DatasetScope]
     computations: tuple[tuple["Header", tuple[str, ...]], ...]
@@ -43,6 +44,7 @@ def capture_inputs(
     """Return the selected records, scopes and lineage without accessing storage."""
     return CapturedInputs(
         invocation.node,
+        invocation.bound_use,
         {name: replace(value) for name, value in invocation.locations.items()},
         {
             name: invocation.location_contract(name).provider_scope.model_copy(
@@ -295,7 +297,7 @@ def _capture_skipped_inputs(
 
 
 def remember_inputs(
-    invocation: "PreparedResolvedInvocation",
+    invocation: "PreparedResolvedInvocation | CapturedInputs",
     captured: dict[str, InputBindings],
     matching: dict[str, tuple[str, ...]],
 ) -> None:

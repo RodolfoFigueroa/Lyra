@@ -100,14 +100,16 @@ def test_worker_resolution_lifecycle(
             _assert_failure_diagnostics(
                 native.meta["failure"]["error"], failure, events
             )
-            with pytest.raises(GraphExecutionError) as local_error:
+            expected = RuntimeError if failure == "close" else GraphExecutionError
+            with pytest.raises(expected) as local_error:
                 runner.run(
                     "root",
                     inputs=inputs,
                 )
-            assert type(queued_error.value.__cause__) is type(
-                local_error.value.__cause__
+            local_cause = (
+                local_error.value if failure == "close" else local_error.value.__cause__
             )
+            assert type(queued_error.value.__cause__) is type(local_cause)
         else:
             result = run_and_read(
                 worker.run_metric_task, envelope.model_dump(mode="json")

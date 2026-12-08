@@ -184,7 +184,8 @@ def test_provider_and_consumers_share_scope_and_isolate_records(
             ).tables
             assert result["result"].total.tolist() == [1]
         else:
-            with pytest.raises(GraphExecutionError) as error:
+            expected = RuntimeError if failure == "cleanup" else GraphExecutionError
+            with pytest.raises(expected) as error:
                 runner.run(
                     "root",
                     inputs={
@@ -192,6 +193,8 @@ def test_provider_and_consumers_share_scope_and_isolate_records(
                         for name in ("left", "right")
                     },
                 )
+            if failure == "cleanup":
+                assert str(error.value) == "cleanup failure"
             if failure == "both":
                 assert "handler failure" in str(error.value)
         assert events[-2:] == ["provider close", "database close"]

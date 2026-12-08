@@ -1,5 +1,6 @@
 """Managed local runs own persistent storage and detached retained results."""
 
+from collections.abc import Generator
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from sqlalchemy.sql.dml import Insert
 from lyra.contracts.errors import ExecutionPersistenceError, ReportNotFoundError
 from lyra.contracts.inspection import MAX_INSPECTION_BYTES
 from lyra.contracts.references import validate_job_id
+from lyra.runtime import local
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.metric_tables import MetricTables
 from lyra.runtime.result_descriptions import ResultDescriptions
@@ -22,6 +24,27 @@ from tests.sqlite_helpers import Database, database, fail_insert
 __all__ = ["database"]
 
 
+@pytest.fixture
+def check_store_disposal(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    """Check that every acquired store closes, including after publication fails."""
+    stores = []
+    acquire = local.SQLiteStore
+
+    def store(path: Path, *, read_only: bool = False) -> SQLiteStore:
+        instance = acquire(path, read_only=read_only)
+        close = Mock(wraps=instance.close)
+        monkeypatch.setattr(instance, "close", close)
+        stores.append(close)
+        return instance
+
+    monkeypatch.setattr(local, "SQLiteStore", store)
+    yield
+    assert stores
+    for close in stores:
+        close.assert_called_once_with()
+
+
+@pytest.mark.usefixtures("check_store_disposal")
 @pytest.mark.parametrize("constructor", ["installed", "definitions"])
 @pytest.mark.parametrize("path_kind", ["default", "relative", "absolute"])
 def test_paths_are_captured_lazily(
@@ -62,7 +85,6 @@ def test_paths_are_captured_lazily(
     assert result.metadata.job_id
     assert expected.parent.is_dir()
     assert not (other / ".lyra").exists()
-    database.engine.dispose.assert_called_once()
 
 
 @pytest.mark.parametrize("private", [False, True])
@@ -110,6 +132,7 @@ def test_consecutive_runs_retain_distinct_detached_results(
 
 
 @pytest.mark.parametrize("private", [False, True])
+@pytest.mark.usefixtures("check_store_disposal")
 @pytest.mark.parametrize("failure", ["setup", "value", "description"])
 def test_required_publication_failure_closes_store(
     failure: str, monkeypatch: pytest.MonkeyPatch, database: Database, *, private: bool
@@ -134,7 +157,6 @@ def test_required_publication_failure_closes_store(
         run("root")
     assert caught.value.__cause__ is cause
     validate_job_id(caught.value.job_id)
-    database.engine.dispose.assert_called_once()
     assert not database.rows.get("final_results")
     provenance = runner.inspect()
     assert provenance is not None
@@ -248,14 +270,14 @@ def test_failed_transaction_and_fresh_retry(
     assert isinstance(failed_id, str)
     assert caught.value.__cause__ is cause
     assert not database.rows.get("final_results")
-    assert bool(database.rows.get("stored_results")) == (boundary != "values")
+    intermediate_survives = private and boundary != "values"
+    assert bool(database.rows.get("stored_results")) == intermediate_survives
     path.touch()
     with ResultStore.open(path) as reader:
         with pytest.raises(ReportNotFoundError) as absent:
             reader.read_report(failed_id)
         assert absent.value.job_id == failed_id
 
-    # A new runner can reuse complete values without any report for their producer.
     retry_runner = LocalRunner.from_definitions(
         {"test": plugin}, result_store_path=path
     )
@@ -264,9 +286,9 @@ def test_failed_transaction_and_fresh_retry(
     assert result.metadata.job_id != failed_id
     assert result.report.status == "succeeded"
     assert result.tables["answer"].value.tolist() == [1]
-    assert len(calls) == (2 if boundary == "values" else 1)
+    assert len(calls) == (1 if intermediate_survives else 2)
     assert result.report.nodes[0].outcome == (
-        "executed" if boundary == "values" else "reused"
+        "reused" if intermediate_survives else "executed"
     )
     if attempted_pairs:
         assert result.metadata.job_id != attempted_pairs[0]["job_id"]

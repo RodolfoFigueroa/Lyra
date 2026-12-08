@@ -5,12 +5,13 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Protocol, Self
+from weakref import WeakKeyDictionary
 
 from lyra.contracts.config import normalize_distribution_name
 from lyra.contracts.errors import ExecutionPersistenceError
@@ -21,6 +22,7 @@ from lyra.runtime.persistence import persistence_boundary
 from lyra.runtime.planning.catalog import compile_live_catalog
 from lyra.runtime.planning.preparation import PreparationError, prepare_execution
 from lyra.runtime.provider_records import ProviderRecords
+from lyra.runtime.publication import publish_evaluation
 from lyra.runtime.report_collection import ReportCollection
 from lyra.runtime.resources import SessionResources
 from lyra.runtime.results import EvaluationResult, RunMetadata, RunResult
@@ -28,7 +30,7 @@ from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk.loading import load_installed_plugin_definition
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping, Sequence
+    from collections.abc import Callable, Generator, Mapping, Sequence
     from types import TracebackType
 
     from lyra.contracts.accepted import PreparedExecution
@@ -50,7 +52,7 @@ class _Evaluate(Protocol):
         interventions: Sequence[Intervention] | None,
         *,
         reuse: bool,
-    ) -> EvaluationResult: ...
+    ) -> ExecutionOutcome: ...
 
 
 @dataclass(frozen=True)
@@ -187,16 +189,31 @@ class LocalRunner:
             interventions: Sequence[Intervention] | None,
             *,
             reuse: bool,
-        ) -> EvaluationResult:
+        ) -> ExecutionOutcome:
             invocation = self._prepare(
                 metric, inputs, parameters, interventions, allow_private=False
             )
-            outcome = self._execute(
+            return self._execute(
                 invocation, reuse=reuse, transient=True, resources=resources
             )
-            return EvaluationResult.from_outcome(outcome)
 
-        return EvaluationSession(evaluate, resources)
+        def publish(outcome: ExecutionOutcome) -> RunResult:
+            try:
+                with (
+                    persistence_boundary(outcome.job_id),
+                    SQLiteStore(self._store_path) as store,
+                ):
+                    saved = publish_evaluation(store, self.catalog, outcome)
+            except ExecutionPersistenceError:
+                self._provenance = replace(
+                    outcome.provenance,
+                    execution=replace(outcome.provenance.execution, succeeded=False),
+                )
+                raise
+            self._provenance = outcome.provenance
+            return saved
+
+        return EvaluationSession(evaluate, publish, resources)
 
     def run_development(
         self,
@@ -237,12 +254,24 @@ class LocalRunner:
         Returns:
             Native frames, detached metadata, and the eager complete report,
             after required values and final result/report publication are durable.
+
+        Raises:
+            GraphExecutionError: If metric evaluation fails.
         """
         self._provenance = None
-        invocation = self._prepare(
-            metric, inputs, parameters, interventions, allow_private=False
-        )
-        return self._run(invocation, reuse=reuse)
+        with self.session() as session:
+            try:
+                result = session.evaluate(
+                    metric,
+                    inputs=inputs,
+                    parameters=parameters,
+                    interventions=interventions,
+                    reuse=reuse,
+                )
+            except GraphExecutionError as error:
+                self._provenance = error.provenance
+                raise
+            return session.publish(result)
 
     def _run(self, invocation: PreparedExecution, *, reuse: bool) -> RunResult:
         outcome = self._execute(invocation, reuse=reuse, transient=False)
@@ -352,10 +381,19 @@ class LocalRunner:
 class EvaluationSession:
     """Evaluate public metrics against one runner's configuration."""
 
-    def __init__(self, evaluate: _Evaluate, resources: SessionResources) -> None:
+    def __init__(
+        self,
+        evaluate: _Evaluate,
+        publish: Callable[[ExecutionOutcome], RunResult],
+        resources: SessionResources,
+    ) -> None:
         """Open the session."""
         self._resources = resources
         self._lock = Lock()
+        self._publish = publish
+        self._outcomes: WeakKeyDictionary[EvaluationResult, ExecutionOutcome] = (
+            WeakKeyDictionary()
+        )
         self._evaluate = evaluate
         self._closed = False
 
@@ -379,6 +417,7 @@ class EvaluationSession:
     def _close(self, primary: BaseException | None) -> None:
         with self._exclusive():
             self._closed = True
+            self._outcomes.clear()
             self._resources.close(primary)
 
     @contextmanager
@@ -414,13 +453,38 @@ class EvaluationSession:
                 raise RuntimeError(msg)
             primary = None
             try:
-                return self._evaluate(
+                outcome = self._evaluate(
                     metric, inputs, parameters, interventions, reuse=reuse
                 )
             except BaseException as exc:
                 primary = exc
                 raise
+            else:
+                result = EvaluationResult.from_outcome(outcome)
+                self._outcomes[result] = outcome
+                return result
             finally:
                 if self._resources.failed_resource is not None:
                     self._closed = True
+                    self._outcomes.clear()
                     self._resources.close(primary)
+
+    def publish(self, result: EvaluationResult) -> RunResult:
+        """Commit one evaluation and return its retained result.
+
+        Returns:
+            Detached outputs, metadata and report after commit.
+
+        Raises:
+            RuntimeError: If the session is closed or active.
+            ValueError: If another session evaluated the result.
+        """
+        with self._exclusive():
+            if self._closed:
+                msg = "Evaluation session is closed"
+                raise RuntimeError(msg)
+            outcome = self._outcomes.get(result)
+            if outcome is None:
+                msg = "Result belongs to a different evaluation session"
+                raise ValueError(msg)
+            return self._publish(outcome)

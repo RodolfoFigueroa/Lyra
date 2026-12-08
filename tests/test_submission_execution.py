@@ -157,8 +157,7 @@ def test_local_failure_releases_resources_before_retry(
             "close",
         ):
             assert events.count((event, opened[0])) == 1
-        # A cached canonical mapping skips the source provider on retry.
-        source_reads = int(attempt == 0 or name == "derived")
+        source_reads = int(not development or attempt == 0 or name == "derived")
         assert events.count(("source", opened[0])) == source_reads
         assert events.count(("close:source", opened[0])) == source_reads
         assert inputs == original

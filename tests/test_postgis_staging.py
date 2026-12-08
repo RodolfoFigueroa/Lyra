@@ -17,13 +17,14 @@ from sqlglot import expressions as sge
 
 from lyra.contracts.errors import LocationAcquisitionError
 from lyra.data.interventions import Intervention
-from lyra.runtime.execution import GraphExecutionError
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.locations import LocationResolver
 from lyra.runtime.planning.provider_registry import compile_provider_registry
 from lyra.runtime.resources import ResourceScope
+from lyra.runtime.result_descriptions import ResultDescriptions
 from lyra.runtime.results import RunResult
 from lyra.runtime.selector_validation import validate_selector_expression
+from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk import (
     Input,
     LocationDependency,
@@ -506,10 +507,15 @@ def test_operation_publication_after_staging_cleanup(
         [],
     ]
     if cleanup_fails:
-        with pytest.raises(GraphExecutionError) as caught:
+        with pytest.raises(RuntimeError) as caught:
             run(["s", "t"])
-        assert caught.value.__cause__ is cleanup_error
-        assert database.rows["final_results"] == prior_results
+        assert caught.value is cleanup_error
+        # Session resources close after the chosen result commits.
+        assert database.rows["final_results"][:-1] == prior_results
+        job_id = database.rows["final_results"][-1]["job_id"]
+        with SQLiteStore(empty.metadata.store_path, read_only=True) as store:
+            _, tables = ResultDescriptions(store).read(job_id)
+        assert tables["data"].value.tolist() == [42, 42]
     else:
         fresh = run(["s", "t"])
         reused = run(["t", "s"])

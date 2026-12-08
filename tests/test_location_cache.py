@@ -85,18 +85,20 @@ def test_worker_jobs_reuse_internal_locations(
         worker.set_runner_temp_base(None)
 
 
-def test_failed_consumer_preserves_operation(
+def test_failed_consumer_leaves_operation_unpublished(
     database: Database, tmp_path: Path
 ) -> None:
     runner, _, key, events, _, broken = setup_graph(tmp_path)
     broken[0] = True
     with pytest.raises(GraphExecutionError):
         run(runner, "a")
-    assert any(row["value_key"] == key for row in database.rows["stored_results"])
+    assert not any(
+        row["value_key"] == key for row in database.rows.get("stored_results", [])
+    )
     broken[0] = False
     events.clear()
     run(runner, "a")
-    assert events == ["a"]
+    assert events == ["make", "source", "a"]
 
 
 def test_invalid_operation_is_not_published(database: Database, tmp_path: Path) -> None:

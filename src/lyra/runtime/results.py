@@ -1,6 +1,6 @@
 """Caller-owned tables and descriptions from one local execution."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
@@ -31,13 +31,12 @@ class RunMetadata(ResultDescription):
     store_path: Path
 
 
-@dataclass
+@dataclass(eq=False)
 class EvaluationResult:
     """Caller-owned tables and report from one transient evaluation."""
 
     tables: "NativeOutputs"
     report: ExecutionReport
-    _outcome: "ExecutionOutcome" = field(repr=False, compare=False)
 
     @classmethod
     def from_outcome(cls, outcome: "ExecutionOutcome") -> Self:
@@ -45,7 +44,6 @@ class EvaluationResult:
         return cls(
             tables=outcome.copy_outputs(),
             report=outcome.report_state.complete().model_copy(deep=True),
-            _outcome=outcome,
         )
 
 

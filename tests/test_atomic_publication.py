@@ -65,7 +65,7 @@ def test_managed_atomic_success(
         assert caught.value.job_id is not None
         assert isinstance(caught.value.__cause__, RuntimeError)
         assert not database.rows.get("final_results")
-        assert bool(database.rows.get("stored_results")) == (fault != "value")
+        assert not database.rows.get("stored_results")
     database.connection.execute.side_effect = execute
     database.fail_commit = False
     first = runner.run("total", inputs={})
@@ -75,7 +75,7 @@ def test_managed_atomic_success(
     assert len({report.job_id for report in reports}) == len(rows)
     assert first.metadata.job_id != second.metadata.job_id
     assert len(database.rows["stored_results"]) == 1
-    assert len(calls) == (2 if fault == "value" else 1)
+    assert len(calls) == (2 if fault else 1)
     assert second.report == reports[-1]
     second.report.nodes.clear()
     assert (

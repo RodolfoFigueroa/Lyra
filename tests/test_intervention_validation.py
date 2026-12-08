@@ -333,7 +333,7 @@ def test_failure_aborts_and_retry_requires_lookup(
     assert events.mock_calls == [
         call.setup("places"),
         call.membership("places", ["new"]),
-        *([call.metric()] if stage == "lookup" else []),
+        call.metric(),
         call.close("places"),
     ]
 
@@ -418,7 +418,7 @@ def test_published_exact_work_and_ownership(local: LocalRunner, events: Mock) ->
 @pytest.mark.parametrize(
     "table", ["stored_results", "input_selections", "final_results"]
 )
-def test_failed_result_publication_keeps_only_completed_work(
+def test_failed_result_publication_recomputes_on_fresh_run(
     local: LocalRunner,
     events: Mock,
     database: Database,
@@ -436,10 +436,10 @@ def test_failed_result_publication_keeps_only_completed_work(
     events.reset_mock()
     result = local.run("measure", inputs=selected("new"), interventions=changes)
     events.membership.assert_called_once_with("places", ["new"])
-    assert events.metric.call_count == (table != "final_results")
+    events.metric.assert_called_once_with()
     assert result.report.intervention_validations[0].membership_lookup == "executed"
-    assert next(n for n in result.report.nodes if n.kind == "metric").outcome == (
-        "reused" if table == "final_results" else "executed"
+    assert (
+        next(n for n in result.report.nodes if n.kind == "metric").outcome == "executed"
     )
     result.metadata.store_path.touch()
     assert isinstance(caught.value.job_id, str)

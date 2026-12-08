@@ -123,6 +123,31 @@ The `lengths` table contains one row for `proposed-1`, with `length_m` equal to 
 
 To submit only removals, omit `add` or pass a zero-row GeoDataFrame. Lyra uses the target provider’s schema for either spelling. See [how to prepare changes for a catalog](../spatial-inputs/#prepare-changes-for-a-catalog).
 
+## Compare thresholds and publish one result
+
+Use a session to compare the maintenance workload for two thresholds. This example chooses the higher threshold if its workload fits a 150 m budget. Publication saves the selected report, inputs, outputs and intermediate computations in one transaction.
+
+```python
+inputs = {"streets": {"provider": "city_streets", "ids": ["street-1", "street-2"]}}
+with runner.session() as session:
+    trials = [
+        session.evaluate(
+            "city_street_maintenance",
+            inputs=inputs,
+            parameters={"condition_threshold": threshold},
+        )
+        for threshold in (50, 90)
+    ]
+    workloads = [
+        trial.tables["maintenance"]["maintenance_length_m"].sum() for trial in trials
+    ]
+    selected = max(
+        (i for i in range(len(trials)) if workloads[i] <= 150),
+        key=workloads.__getitem__,
+    )
+    result = session.publish(trials[selected])
+```
+
 ## Inspect results and execution details
 
 Read your tables and execution details from the `RunResult` returned by `runner.run()`. Lyra returns only after saving the required final values and publishing their retrieval description with a complete report.
@@ -233,7 +258,9 @@ Package loading errors identify missing or inconsistent distributions, entry poi
 
 Import `ExecutionPersistenceError` from `lyra.contracts.errors` to handle storage failures. Inspect `job_id` to identify the attempt and `__cause__` for the underlying exception. The ID doesn’t guarantee that a report exists.
 
-If publication fails after calculation finishes, the runner raises `ExecutionPersistenceError`. A later run can still reuse cache values that Lyra committed earlier.
+If publication fails after calculation finishes, the transaction rolls back. A later run can reuse values from earlier publications. In an explicit session, retry `session.publish(result)` with the same result while the session is open.
+
+Session resources close after `runner.run()` commits. A resource close error propagates to the caller, and the publication remains in the store.
 
 Local execution returns results directly to your code. Your application decides whether to retry a failed run.
 

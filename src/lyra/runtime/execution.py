@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import traceback
 from collections import UserDict
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
@@ -32,12 +32,10 @@ from lyra.contracts.references import new_job_id
 from lyra.runtime.input_capture import (
     CapturedInputs,
     capture_inputs,
-    capture_skipped_inputs,
     publish_inputs,
     remember_inputs,
 )
 from lyra.runtime.intervention_validation import validate_interventions
-from lyra.runtime.location_inputs import InputBindings
 from lyra.runtime.locations import LocationResolver, ProviderCapture
 from lyra.runtime.metric_tables import MetricTables
 from lyra.runtime.native_inputs import copy_frame
@@ -66,16 +64,10 @@ from lyra.runtime.planning.parameters import (
 )
 from lyra.runtime.planning.provider_registry import capture_provider
 from lyra.runtime.provider_records import ProviderRecords
+from lyra.runtime.publication import FinalSelection
 from lyra.runtime.report_collection import ReportCollection
 from lyra.runtime.resources import ResourceScope, SessionResources
-from lyra.runtime.result_descriptions import (
-    ComputationSelection,
-    ResultDescription,
-    ResultOutput,
-    _ResultPublication,
-)
 from lyra.runtime.results import ExecutionMetadata, RunOutputMetadata
-from lyra.runtime.sqlite_schema import Registration
 from lyra.runtime.sqlite_store import DamagedDataError, Header, SQLiteStore
 from lyra.sdk.locations import LocationProvider
 from lyra.sdk.storage_schema import empty_frame
@@ -240,6 +232,10 @@ class EvaluationCapture:
     operations: dict[str, tuple[Header, dict[str, tuple[str, ...]]]] = field(
         default_factory=dict
     )
+    retained_metrics: dict[str, tuple[Header, tuple[str, ...]]] = field(
+        default_factory=dict
+    )
+    root_identity: str | None = None
     root: BoundInvocation | None = None
 
     def metric(self, key: str) -> NativeOutputs | None:
@@ -678,6 +674,7 @@ class GraphExecutor:
             completed.report.finalize()
             if completed.capture is not None:
                 completed.capture.root = completed.bound_root
+                completed.capture.root_identity = completed.root_identity
             return result
 
     def _resolve_bound(
@@ -1130,6 +1127,8 @@ class GraphExecutor:
             outputs = completed.capture.metric(key) if completed.capture else None
             if outputs is None and tables is not None:
                 outputs = tables.lookup(header, expected_partitions=partitions)
+                if completed.capture is not None and outputs is not None:
+                    completed.capture.retained_metrics[key] = (header, partitions)
             if outputs is None:
                 decision.missing[group] = header, partitions
             elif outputs.keys() != node.outputs.keys():
@@ -1276,64 +1275,12 @@ class GraphExecutor:
         metadata: ExecutionMetadata,
         completed: RunState,
     ) -> None:
-        storage = (
-            nullcontext(self.provider_records.store)
-            if self.provider_records is not None
-            else nullcontext(self.store)
-        )
-        entry = self.graph.nodes[metadata.metric_name]
-        plugin = self.catalog.implementations[entry.distribution]
-        with storage as store:
-            if store is None:
-                message = "Result retention requires a configured store"
-                raise ValueError(message)
-            registrations = tuple(
-                Registration.from_description(
-                    metadata.metric_name, name, layout, output_scope=entry.node.scope
-                )
-                for name, layout in plugin.output_storage(metadata.metric_name).items()
-            )
-            outputs = {}
-            for registration in registrations:
-                completion = completed.completions[
-                    completed.root_identity or "", registration.output_name
-                ]
-                outputs[registration.output_name] = ResultOutput(
-                    registration_key=registration.key,
-                    owner_scope=metadata.outputs[registration.output_name].owner_scope,
-                    computations=tuple(
-                        ComputationSelection(
-                            value_key=key,
-                            groups=(group,)
-                            if group is not None
-                            else tuple(sorted(completion.partitions))
-                            if completion.scope == "location"
-                            else None,
-                        )
-                        for group, key in completion.computations
-                    ),
-                )
-            report = completed.report.complete()
-            description = ResultDescription(
-                intervention_labels={
-                    v.catalog: v.identity for v in report.request.interventions
-                },
-                metric_name=metadata.metric_name,
-                code_revision=entry.node.code_revision,
-                parameters=metadata.parameters,
-                output_names=tuple(sorted(metadata.outputs)),
-                outputs=outputs,
-                input_computations=next(iter(outputs.values())).computations,
-                location_inputs=capture_skipped_inputs(
-                    store,
-                    self.catalog,
-                    completed.bound_root,
-                    completed.input_selections,
-                )
-                if not next(iter(outputs.values())).computations
-                and completed.bound_root is not None
-                else InputBindings(),
-            )
+        store = self.provider_records.store if self.provider_records else self.store
+        if store is None:
+            message = "Result retention requires a configured store"
+            raise ValueError(message)
+        report = completed.report.complete()
+        with store.transaction() as writer:
 
             def publish_job(connection: sa.Connection) -> None:
                 completed.provider_inputs.publish(
@@ -1357,11 +1304,18 @@ class GraphExecutor:
                         ),
                     )
 
-            projection = _ResultPublication(store).publish_metadata(
-                description, report, registrations, publish_job
-            )
-            metadata.location_inputs = projection.location_inputs
-            completed.committed_report = report
+            projection = FinalSelection(
+                metadata,
+                report,
+                completed.bound_root,
+                {
+                    name: completed.completions[completed.root_identity or "", name]
+                    for name in metadata.outputs
+                },
+                completed.input_selections,
+            ).write(store, writer, self.catalog, publish_job)
+        metadata.location_inputs = projection.location_inputs
+        completed.committed_report = report
 
     def _compute_metric(
         self,
@@ -1408,7 +1362,7 @@ class GraphExecutor:
                     location_inputs=bindings,
                     connection=writer,
                 )
-            remember_inputs(invocation, bindings, completed.input_selections)
+            remember_inputs(inputs, bindings, completed.input_selections)
         if not plugin.has_no_primary_work(invocation):
             completed.report.observe_computation(
                 invocation.bound_use,

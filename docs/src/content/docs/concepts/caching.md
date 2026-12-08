@@ -114,8 +114,13 @@ invocation together, including every named output, completion record, and retain
 input binding. If publication fails, none of that invocation's new metric values
 remain. Previously committed partitions and successful dependencies remain reusable.
 Each partition keeps its own computation identity, so overlapping requests can
-reuse individual partitions. Captured inputs can remain stored after a failure;
-they do not mark the failed metric as complete.
+reuse individual partitions.
+
+For a local session, publication commits the selected evaluation's provider records,
+operation pairs, metric values, captured inputs and final report together.
+If the transaction fails, the open session can retry `session.publish(result)`.
+Earlier publications remain available. `runner.run()` performs evaluation and
+publication in a session that closes at the end of the call.
 
 ## Keep cached results current
 

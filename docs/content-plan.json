@@ -521,6 +521,7 @@
         "Distinguish attached execution reports from diagnostics for the latest attempt",
         "Load an installed plugin",
         "Supply ID selections",
+        "Compare thresholds and publish one result",
         "Inspect results and execution details",
         "Supply runtime services",
         "Reuse results across runs",

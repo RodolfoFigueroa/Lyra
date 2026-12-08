@@ -166,7 +166,11 @@ def test_operation_mapping_reuse_resolves_targets(
     assert events.count("resolve:target") == (1 if matches else 0)
     assert events.count("setup:target") == (1 if matches else 0)
     store = SQLiteStore(tmp_path / "values.sqlite")
-    key = database.rows["stored_results"][0]["value_key"]
+    key = next(
+        row["value_key"]
+        for row in database.rows["stored_results"]
+        if row["node_id"] == "match"
+    )
     with store.engine.connect() as connection:
         header = store.header(connection, key)
     saved = OperationPairs(store).lookup(header, ("a", "b", "c"))

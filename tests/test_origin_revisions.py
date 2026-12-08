@@ -177,22 +177,24 @@ def test_unversioned_provider_captures_and_membership(tmp_path: Path) -> None:
         result_store_path=path,
     )
     selection = {"provider": "schools", "ids": ["a"]}
-    runs = [
-        runner.run(
-            "comparison",
-            inputs={"first": selection, "second": selection},
-            interventions=[
-                Intervention(catalog="schools", id="close", revision="1", remove=["b"])
-            ],
-        )
-        for _ in range(2)
-    ]
+    with runner.session() as session:
+        trials = [
+            session.evaluate(
+                "comparison",
+                inputs={"first": selection, "second": selection},
+                interventions=[
+                    Intervention(
+                        catalog="schools", id="close", revision="1", remove=["b"]
+                    )
+                ],
+            )
+            for _ in range(2)
+        ]
+        runs = [session.publish(trial) for trial in reversed(trials)]
     assert membership == [["b"], ["b"]]
     path.touch()  # The in-process store fake does not create a database file.
     with ResultStore.open(path) as reader:
-        for result, expected in zip(
-            reversed(runs), ([450, 451], [400, 401]), strict=True
-        ):
+        for result, expected in zip(runs, ([450, 451], [400, 401]), strict=True):
             assert result.tables["data"].value.tolist() == expected
             assert {o.identity for n in result.report.nodes for o in n.origins} == {
                 ("schools", None)
