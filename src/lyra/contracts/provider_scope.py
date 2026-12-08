@@ -18,7 +18,7 @@ InterventionID = Annotated[str, Field(strict=True, min_length=1)]
 
 
 class InterventionIdentity(StrictBaseModel):
-    """Caller promise identifying immutable changes for one catalog."""
+    """Submitted intervention labels for one catalog."""
 
     model_config = ConfigDict(strict=True, frozen=True)
     catalog: InterventionID
@@ -112,6 +112,29 @@ class EffectiveScope(StrictBaseModel):
 
     base: ProviderScope
     intervention: InterventionIdentity
+    content_key: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def _change_identity(self) -> str | InterventionIdentity:
+        # Historical retained scopes were addressed by their submitted identity.
+        return self.content_key if self.content_key is not None else self.intervention
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        """Return whether the effective datasets match independently of their labels."""
+        if not isinstance(other, EffectiveScope):
+            return NotImplemented
+        return (self.base, self._change_identity) == (
+            other.base,
+            other._change_identity,
+        )
+
+    @override
+    def __hash__(self) -> int:
+        """Return a hash of the effective dataset fields used for equality."""
+        return hash((self.base, self._change_identity))
 
     @model_validator(mode="after")
     def validate_catalog(self) -> Self:
@@ -133,10 +156,7 @@ class EffectiveScope(StrictBaseModel):
     @property
     def validation_key(self) -> str:
         """Address of the persisted complete membership check."""
-        change = self.intervention
-        return value_key(
-            [self.base.identity_payload, change.catalog, change.id, change.revision]
-        )
+        return value_key(self.identity_payload)
 
     @property
     def provider_id(self) -> str:
@@ -163,7 +183,7 @@ class EffectiveScope(StrictBaseModel):
         """Canonical identity of the base dataset and applicable changes."""
         return {
             "base": self.base.identity_payload,
-            "intervention": self.intervention.model_dump(),
+            "intervention": self.content_key or self.intervention.model_dump(),
         }
 
 

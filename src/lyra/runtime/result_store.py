@@ -220,12 +220,7 @@ class ResultStore:
             self._store.engine.connect() as connection,
             _input_traversal(self._store, connection) as inputs,
         ):
-            bindings = lookup.input_bindings_connection(connection, job_id, inputs)
-            if input_name not in bindings.names:
-                raise MissingValueError(input_name)
-            selections = inputs.borrow_selections(
-                connection, bindings.selections[input_name]
-            )
+            selections = lookup.input_selections(connection, job_id, input_name, inputs)
             if selections[0].description.availability == "not_materialized":
                 raise LocationInputUnavailableError(job_id, input_name)
             yield connection, selections

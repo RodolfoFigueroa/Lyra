@@ -71,7 +71,7 @@ To support [interventions](../../use/spatial-inputs/#prepare-changes-for-a-catal
 
 Check the entire dataset under the same [provider scope](#define-revision-coverage) as `resolve()`, regardless of the current selection. Ordinary requests can use providers without this method. For an intervention request, Lyra checks each target for an implementation before acquiring resources.
 
-Lyra requests all added and removed IDs in one lookup, passing each ID once. Each added ID must be absent from the base dataset, and each removal ID must exist there. Lyra checks even catalogs the metric never reads. Later runs can reuse a successful check for the same versioned provider scope and intervention identity.
+Lyra requests all added and removed IDs in one lookup, passing each ID once. Each added ID must be absent from the base dataset, and each removal ID must exist there. Lyra checks even catalogs the metric never reads. Later runs can reuse a successful check for the same versioned provider scope and validated intervention contents.
 
 If you use [Parquet or PostGIS providers](#use-managed-parquet-and-postgis-providers), you inherit this method. These lookups read base IDs without creating temporary tables or requiring temporary-table privileges.
 

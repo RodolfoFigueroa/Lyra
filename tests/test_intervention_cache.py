@@ -4,7 +4,9 @@ from dataclasses import replace
 from pathlib import Path
 
 import geopandas as gpd
+import pandas as pd
 import pytest
+import shapely
 from pandera.engines.geopandas_engine import Geometry
 from typing_extensions import override
 
@@ -138,11 +140,15 @@ def test_partition_reuse_depends_on_complete_effective_shared_input(
     assert mixed.tables["data"].value.tolist() == [8, 8]
     assert handler_inputs == [({"a", "b"}, {"r", "s"}), ({"c"}, {"r", "s"})]
     handler_inputs.clear()
-    hit = run("cb", replace(proposal, add=additions.iloc[::-1]), survey)
+    hit = run(
+        "cb",
+        replace(proposal, id="renamed", revision="2", add=additions.iloc[::-1]),
+        survey,
+    )
     assert hit.tables["data"].value.tolist() == [8, 8]
     assert not handler_inputs
 
-    revised = replace(proposal, revision="2", add=additions.assign(count=[1, 2]))
+    revised = replace(proposal, add=additions.assign(count=[1, 2]))
     updated = run("bc", revised, survey)
     assert updated.tables["data"].value.tolist() == [3, 3]
     assert run("bc", replace(revised, id="alternative"), survey).tables[
@@ -153,7 +159,7 @@ def test_partition_reuse_depends_on_complete_effective_shared_input(
     ].value.tolist() == [3, 3]
     Reference.origins = (Origin(id="catalog", revision="new"),)
     assert run("bc", revised, survey).tables["data"].value.tolist() == [3, 3]
-    assert handler_inputs == [({"b", "c"}, {"r", "s"})] * 4
+    assert handler_inputs == [({"b", "c"}, {"r", "s"})] * 2
     # A direct input explicitly names b even when the metric has no primary work.
     # On the routed path the operation derives b when its consumer needs records.
     removed = replace(proposal, revision="3", add=None, remove=["b"])
@@ -200,3 +206,89 @@ def assert_retained_comparison(
         mode="json"
     )
     assert exported.attrs["lyra"]["job_id"] == ref
+
+
+@pytest.mark.usefixtures("database")
+@pytest.mark.parametrize(
+    ("submitted", "expected"),
+    [
+        # Each case starts with an empty store so the metric inspects fresh rows.
+        (
+            (
+                "MULTIPOLYGON (((0 0,8 0,8 8,0 8,0 0),"
+                "(1 1,2 1,2 2,1 1),(4 4,5 4,5 5,4 4)),"
+                "((9 0,10 0,10 1,9 0)))"
+            ),
+            (0, 17),
+        ),
+        (
+            (
+                "MULTIPOLYGON (((10 1,10 0,9 0,10 1)),"
+                "((8 8,8 0,0 0,0 8,8 8),(5 4,4 4,5 5,5 4),"
+                "(2 2,2 1,1 1,2 2)))"
+            ),
+            (0, 17),
+        ),
+        (
+            (
+                "MULTIPOLYGON (((0 0,4 0,8 0,8 8,0 8,0 0),"
+                "(1 1,2 1,2 2,1 1),(4 4,5 4,5 5,4 4)),"
+                "((9 0,10 0,10 1,9 0)))"
+            ),
+            (0, 18),
+        ),
+        ("LINESTRING (1 0, 3 0)", (1, 2)),
+        ("LINESTRING (3 0, 1 0)", (3, 2)),
+    ],
+)
+def test_metric_observes_accepted_coordinates(
+    tmp_path: Path, submitted: str, expected: tuple[int, int]
+) -> None:
+    class Sites(Places):
+        @override
+        def existing_ids(self, ids: list[str]) -> set[str]:
+            return set()
+
+    observed = []
+
+    @metric(
+        name="coordinates",
+        description="Inspect coordinates of an added site",
+        inputs={"sites": LocationDependency(provider=Sites.id, primary=True)},
+        outputs={"rows": schema()},
+    )
+    def coordinates(sites: gpd.GeoDataFrame) -> pd.DataFrame:
+        geometry = sites.geometry.iloc[0]
+        observed.append(geometry)
+        coords = shapely.get_coordinates(geometry)
+        return pd.DataFrame(
+            {
+                "location_id": sites.location_id.iloc[0],
+                "row_key": ["start_x", "vertices"],
+                "value": [int(coords[0, 0]), len(coords)],
+            }
+        )
+
+    runner = LocalRunner.from_definitions(
+        {"test": PluginDefinition(metrics=[coordinates], resources={"sites": Sites})},
+        result_store_path=tmp_path / "values",
+    )
+    geometry = shapely.from_wkt(submitted)
+    rows = Sites(IOConfig(), {}).resolve(["new"])
+    rows["geometry"] = gpd.GeoSeries([geometry], crs=rows.crs)
+    proposal = Intervention(id="plan", revision="1", catalog=Sites.id, add=rows)
+    result = runner.run(
+        "coordinates",
+        inputs={"sites": {"provider": Sites.id, "ids": ["new"]}},
+        interventions=[proposal],
+    )
+    canonical = (
+        geometry.normalize() if geometry.geom_type == "MultiPolygon" else geometry
+    )
+    assert observed == [canonical]
+    assert result.tables["rows"].set_index("row_key").value.to_dict() == dict(
+        zip(["start_x", "vertices"], expected, strict=True)
+    )
+    assert rows.geometry.iloc[0] == geometry
+    assert proposal.add is not None
+    assert proposal.add.geometry.iloc[0] == geometry

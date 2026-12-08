@@ -11,6 +11,7 @@ from shapely.geometry import Point
 from lyra.contracts.accepted import ExecutionRequest
 from lyra.contracts.errors import MetricResultError
 from lyra.contracts.interventions import AcceptedIntervention, InterventionSpec
+from lyra.contracts.provider_scope import ProviderScope
 from lyra.data.intervention_records import (
     accepted_additions,
     decode_additions,
@@ -469,3 +470,40 @@ def test_wkt_column_preserves_empty_missing_and_three_dimensions() -> None:
     restored = decode_additions(records, metadata)
     assert restored.geometry.to_wkb().tolist() == data.geometry.to_wkb().tolist()
     assert restored.crs == data.crs
+
+
+def test_native_and_inline_keys_use_the_geometry_accepted_by_the_schema() -> None:
+    declared = declaration()
+    declared.columns["geometry"].checks.append(
+        pa.Check(lambda s: s.to_wkb().eq(s.normalize().to_wkb()), name="normalized")
+    )
+    provider = ProviderSchema(declared)
+    data = frame().iloc[:1].copy()
+    data["geometry"] = gpd.GeoSeries.from_wkt(
+        ["POLYGON ((4 0,4 4,0 4,0 0,4 0))"], crs=data.crs
+    )
+    original = data.geometry.iloc[0]
+    first = accept_interventions([native(data)], {"trees": provider})[0]
+    row = first.add[0]
+    base = ProviderScope(provider_id="trees")
+    scope = first.effective_scope(base)
+
+    def inline_key(wkt: str) -> str:
+        value = spec(id="renamed", revision="2", add=[{**row, "geometry": wkt}])
+        accepted = accept_interventions([value], {"trees": provider})[0]
+        return accepted.effective_scope(base).validation_key
+
+    assert inline_key("POLYGON ((4 4,4 0,0 0,0 4,4 4))") == scope.validation_key
+    assert inline_key("POLYGON ((4 4,4 0,1 0,0 0,0 4,4 4))") != scope.validation_key
+    assert accepted_additions(first).geometry.iloc[0] == original.normalize()
+    assert data.geometry.iloc[0] == original
+
+
+def test_inline_line_direction_changes_the_key() -> None:
+    row = accept(native(additions())).add[0]
+    base = ProviderScope(provider_id="trees")
+    scopes = [
+        accept(spec(add=[{**row, "geometry": geometry}])).effective_scope(base)
+        for geometry in ("LINESTRING (1 0,3 0)", "LINESTRING (3 0,1 0)")
+    ]
+    assert scopes[0].identity_payload != scopes[1].identity_payload

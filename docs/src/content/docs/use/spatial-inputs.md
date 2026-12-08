@@ -46,9 +46,9 @@ Group all changes for one provider into a single entry in `interventions`. Set `
 
 Prepare each addition according to the provider’s column types, units, and geometry rules. Obtain missing attributes, geocode addresses, and prepare complex geometries before submission. Reproject coordinates into the provider’s CRS when needed. If an earlier run selected a record you need, you can [read its retained input](../results/#read-retained-location-inputs).
 
-Keep the same set ID and revision when you reorder changes. If you change an addition or removal, change the ID or revision. For a run against the base datasets, omit `interventions` or pass an empty list.
+Use the set ID and revision to trace the run to the submitted plan. Lyra identifies equivalent changes by their validated records and removal IDs. For a run against the base datasets, omit `interventions` or pass an empty list.
 
-During preparation, Lyra checks every target provider and validates its addition records against its schema. Before computing or reusing a result, Lyra checks the IDs against the base dataset, even for catalogs the metric never reads. Later runs can reuse this check for the same [provider scope and set identity](../../concepts/identity/#identify-a-dataset-with-interventions).
+During preparation, Lyra checks every target provider and validates its addition records against its schema. Before computing or reusing a result, Lyra checks the IDs against the base dataset, even for catalogs the metric never reads. Later runs can reuse this check for the same [versioned provider scope and validated changes](../../concepts/identity/#identify-a-dataset-with-interventions).
 
 Use a [native Python proposal](../local-execution/#run-with-a-street-proposal) or send [inline JSON over HTTP or MCP](../../reference/mcp-payloads/#submit-an-inline-street-proposal).
 

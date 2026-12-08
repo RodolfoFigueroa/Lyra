@@ -159,10 +159,8 @@ class InputRows:
             .limit(len(expected) + 1),
         )
         if len(headers) != len(expected) or any(
-            dict(row)
-            != Header.for_record(
-                row["value_key"], references[row["value_key"]]
-            ).record()
+            Header.from_record(row)
+            != Header.for_record(row["value_key"], references[row["value_key"]])
             for row in headers
         ):
             msg = "Missing or damaged retained provider scope"

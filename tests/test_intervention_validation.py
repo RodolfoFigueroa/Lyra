@@ -197,8 +197,8 @@ def test_retained_records_still_require_validation_for_each_catalog(
     assert {
         v.scope.provider_id: v.membership_lookup
         for v in mixed.report.intervention_validations
-    } == {"parks": "executed", "places": "skipped"}
-    events.membership.assert_called_once_with("parks", ["a", "new"])
+    } == {"parks": "skipped", "places": "skipped"}
+    events.membership.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -259,6 +259,12 @@ def test_reopened_store_reuses_only_matching_validations(
         "measure", inputs=inputs, interventions=[proposal]
     )
     (changed,) = updated.report.intervention_validations
+    assert changed.scope.intervention.id == proposal.id
+    assert changed.scope.intervention.revision == proposal.revision
+    if identity in {"set_id", "set_revision"}:
+        assert changed.membership_lookup == "skipped"
+        events.membership.assert_not_called()
+        return
     assert changed.membership_lookup == "executed"
     assert changed.scope != validation.scope
     events.membership.assert_called_once_with(parks.id, ["b", "new"])

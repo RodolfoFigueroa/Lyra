@@ -619,7 +619,7 @@ Create clients in `setup()`, release them in `close()`, and wrap acquisition in 
 
 To accept interventions on a custom provider, implement the synchronous method `existing_ids(self, ids: list[str]) -> set[str]`. Check the entire base dataset under the same provider scope as `resolve()`. Return only the requested IDs present there and propagate acquisition errors. Parquet and PostGIS providers already implement this method.
 
-Before acquisition, Lyra checks each target for membership support and validates additions against its schema. It then checks all added and removed IDs in one lookup per target, even for empty selections or cached computations. Lyra can reuse a successful lookup for the same versioned base scope and set identity. These rules also apply to catalogs the metric never reads.
+Before acquisition, Lyra checks each target for membership support and validates additions against its schema. It then checks all added and removed IDs in one lookup per target, even for empty selections or cached computations. Lyra can reuse a successful lookup for the same versioned base scope and validated changes. These rules also apply to catalogs the metric never reads.
 
 Use the location frames Lyra passes to your metric to calculate results for an intervention. Direct resource reads return the original source data. In a selector, filter the supplied target relation. The backend applies your predicate to the remaining base rows and the additions together.
 

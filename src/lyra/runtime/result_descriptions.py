@@ -10,14 +10,20 @@ from shapely.errors import GEOSException
 from sqlalchemy import exc
 
 from lyra.contracts.outputs import OutputMetadata
-from lyra.contracts.provider_scope import DatasetScope
+from lyra.contracts.provider_scope import (
+    DatasetScope,
+    EffectiveScope,
+    InterventionIdentity,
+)
 from lyra.contracts.references import validate_job_id
 from lyra.contracts.reports import ExecutionReport, ReportOutput
+from lyra.contracts.results import LocationInputDescription
 from lyra.contracts.results import ResultDescription as PublicResultDescription
 from lyra.contracts.types import JsonObject
 from lyra.contracts.value_identity import same_json
 from lyra.runtime.location_inputs import (
     InputBindings,
+    InputSelection,
     _input_traversal,
     _InputTraversal,
 )
@@ -65,6 +71,26 @@ class ResultDescription(BaseModel):
     outputs: dict[str, ResultOutput]
     location_inputs: InputBindings = Field(default_factory=InputBindings)
     input_computations: tuple[ComputationSelection, ...] = ()
+
+    intervention_labels: dict[str, InterventionIdentity] = Field(
+        default_factory=dict, exclude_if=lambda labels: not labels
+    )
+
+    def submitted_input(
+        self, retained: LocationInputDescription
+    ) -> LocationInputDescription:
+        """Return input metadata with this submission's labels on reused datasets."""
+        scopes = {}
+        for role in ("provider_scope", "source_scope"):
+            scope = getattr(retained, role)
+            if (
+                isinstance(scope, EffectiveScope)
+                and scope.provider_id in self.intervention_labels
+            ):
+                scopes[role] = scope.model_copy(
+                    update={"intervention": self.intervention_labels[scope.provider_id]}
+                )
+        return retained.model_copy(update=scopes)
 
     @field_validator("output_names")
     @classmethod
@@ -315,19 +341,33 @@ class ResultDescriptions:
             self.store.engine.connect() as connection,
             _input_traversal(self.store, connection) as inputs,
         ):
-            return self.input_bindings_connection(connection, job_id, inputs)
+            row = self._result_record(connection, job_id)
+            description = ResultDescription.model_validate_json(row["description"])
+            return self._inputs(connection, description, inputs)
 
-    def input_bindings_connection(
-        self, connection: sa.Connection, job_id: str, inputs: _InputTraversal
-    ) -> InputBindings:
-        """Assemble inputs within an existing private metadata traversal.
+    def input_selections(
+        self, connection: sa.Connection, job_id: str, name: str, inputs: _InputTraversal
+    ) -> tuple[InputSelection, ...]:
+        """Return the job's selections qualified by its submitted labels.
 
-        Returns:
-            An independently owned merged inventory.
+        Raises:
+            MissingValueError: If the job has no input of this name.
         """
         row = self._result_record(connection, job_id)
         description = ResultDescription.model_validate_json(row["description"])
-        return self._inputs(connection, description, inputs)
+        bindings = self._inputs(connection, description, inputs)
+        if name not in bindings.names:
+            raise MissingValueError(name)
+        return tuple(
+            selection.model_copy(
+                update={
+                    "description": description.submitted_input(selection.description)
+                }
+            )
+            for selection in inputs.borrow_selections(
+                connection, bindings.selections[name]
+            )
+        )
 
     def validate_output_metadata(self, job_id: str, name: str) -> None:
         """Resolve a named output using only its retained metadata."""
@@ -408,7 +448,10 @@ class ResultDescriptions:
             metric_name=description.metric_name,
             parameters=deepcopy(description.parameters),
             outputs=outputs,
-            location_inputs=inputs,
+            location_inputs={
+                name: description.submitted_input(value)
+                for name, value in inputs.items()
+            },
             job_id=job_id,
         )
 

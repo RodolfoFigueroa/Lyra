@@ -1234,7 +1234,11 @@ class GraphExecutor:
                         for group, key in completion.computations
                     ),
                 )
+            report = completed.report.complete()
             description = ResultDescription(
+                intervention_labels={
+                    v.catalog: v.identity for v in report.request.interventions
+                },
                 metric_name=metadata.metric_name,
                 code_revision=entry.node.code_revision,
                 parameters=metadata.parameters,
@@ -1251,7 +1255,6 @@ class GraphExecutor:
                 and completed.bound_root is not None
                 else InputBindings(),
             )
-            report = completed.report.complete()
 
             def publish_job(connection: sa.Connection) -> None:
                 if self.on_publish is not None:

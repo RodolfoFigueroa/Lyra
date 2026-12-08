@@ -101,6 +101,29 @@ class Header(BaseModel):
             owner_scope=record.scope,
         )
 
+    @classmethod
+    def from_record(cls, row: sa.RowMapping) -> Self:
+        """Decode completion and concrete scope metadata for identity checks.
+
+        Returns:
+            The typed header stored in the supplied row.
+
+        Raises:
+            DamagedDataError: If the stored header is malformed.
+        """
+        data = dict(row)
+        try:
+            for name in ("owner_scope", "target_scope"):
+                if data[name] is not None:
+                    data[name] = _DATASET_SCOPE.validate_json(data[name])
+            for name in ("output_rows", "output_registrations"):
+                if data.get(name) is not None:
+                    data[name] = json.loads(data[name])
+            return cls.model_validate(data)
+        except (TypeError, ValueError) as error:
+            msg = f"Damaged value header: {row['value_key']}"
+            raise DamagedDataError(msg) from error
+
     def computation_identity(self) -> Self:
         """Return the requested computation without its published inventory."""
         return self.model_copy(
@@ -127,7 +150,11 @@ class Header(BaseModel):
 
 
 def _scope_json(scope: DatasetScope | None) -> str | None:
-    return None if scope is None else json.dumps(scope.identity_payload, sort_keys=True)
+    return (
+        None
+        if scope is None
+        else json.dumps(scope.model_dump(mode="json"), sort_keys=True)
+    )
 
 
 def _configure_connection(connection: sqlite3.Connection, _record: object) -> None:
@@ -371,21 +398,10 @@ class SQLiteStore:
                 .one_or_none()
             )
             if row is not None:
-                return self._decode_header(dict(row))
+                return Header.from_record(row)
         except (exc.DatabaseError, ValidationError, ValueError) as error:
             msg = f"Damaged value header: {key}"
             raise DamagedDataError(msg) from error
         if required:
             raise DamagedDataError(key)
         raise MissingValueError(key)
-
-    @staticmethod
-    def _decode_header(data: dict) -> Header:
-        for name in ("owner_scope", "target_scope"):
-            if data[name] is not None:
-                data[name] = _DATASET_SCOPE.validate_json(data[name])
-        if data.get("output_rows") is not None:
-            data["output_rows"] = json.loads(data["output_rows"])
-        if data.get("output_registrations") is not None:
-            data["output_registrations"] = json.loads(data["output_registrations"])
-        return Header.model_validate(data)

@@ -8,6 +8,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    PrivateAttr,
     field_validator,
     model_validator,
 )
@@ -19,7 +20,7 @@ from lyra.contracts.provider_scope import (
     InterventionIdentity,
     ProviderScope,
 )
-from lyra.contracts.value_identity import check_json_value
+from lyra.contracts.value_identity import check_json_value, value_key
 
 
 class InterventionSpec(BaseModel):
@@ -72,20 +73,29 @@ class AcceptedIntervention(InterventionSpec):
 
     addition_schema: OutputMetadata
 
+    _content_key: str = PrivateAttr()
+
+    @property
+    def content_key(self) -> str:
+        """Content address of validated rows, independent of submission order."""
+        return self._content_key
+
     def submission_payload(self) -> dict:
         """Return the canonical public actions for worker revalidation."""
         return self.model_dump(include=set(InterventionSpec.model_fields))
 
     @property
     def identity(self) -> InterventionIdentity:
-        """Caller-supplied identity shared by validation and effective datasets."""
+        """Submitted identity retained for reporting."""
         return InterventionIdentity(
             catalog=self.catalog, id=self.id, revision=self.revision
         )
 
     def effective_scope(self, base: ProviderScope) -> EffectiveScope:
         """Return the unchanged base declaration qualified by this immutable set."""
-        return EffectiveScope(base=base, intervention=self.identity)
+        return EffectiveScope(
+            base=base, intervention=self.identity, content_key=self.content_key
+        )
 
     @property
     def added_ids(self) -> frozenset[str]:
@@ -112,6 +122,16 @@ class AcceptedIntervention(InterventionSpec):
         ):
             msg = "Accepted additions require their resolved schema and CRS"
             raise ValueError(msg)
+        # Pydantic can run after-validators again when nesting an accepted model.
+        if not hasattr(self, "_content_key"):
+            self._content_key = value_key(
+                {
+                    "add": sorted(
+                        self.add, key=lambda row: cast("str", row["location_id"])
+                    ),
+                    "remove": sorted(self.remove),
+                }
+            )
         return self
 
 

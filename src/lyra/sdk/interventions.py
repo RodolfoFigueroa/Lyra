@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import geopandas as gpd
+import shapely
+
 from lyra.contracts.interventions import (
     AcceptedIntervention,
     InterventionSpec,
@@ -69,6 +72,14 @@ def _accept(
         "addition_schema": schema.metadata,
     }
     if frame is not None and len(frame):
+        frame = frame.copy()
+        geometry = frame.get(schema.metadata.geometry)
+        if isinstance(geometry, gpd.GeoSeries):
+            polygons = geometry.geom_type.isin(["Polygon", "MultiPolygon"])
+            if polygons.any():
+                frame.loc[polygons, geometry.name] = shapely.normalize(
+                    geometry[polygons].array
+                )
         validated = schema.validate(frame)
         payload["add"] = encode_validated_additions(validated, schema.metadata)
     return AcceptedIntervention.model_validate(payload)

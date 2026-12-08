@@ -494,6 +494,7 @@ def test_effective_input_capture_preserves_base_selection(tmp_path: Path) -> Non
         )
         assert descriptions["left"].provider_scope.model_dump() == {
             "base": provider.scope.model_dump(),
+            "content_key": change.content_key,
             "intervention": {"catalog": "places", "id": "plan", "revision": "r1"},
         }
         assert inputs.frame(connection, selected.selections["right"]).empty

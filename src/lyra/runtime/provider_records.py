@@ -169,9 +169,8 @@ class ProviderRecords:
             raise DamagedDataError(msg)
         found = {row["value_key"] for row in headers}
         for row in headers:
-            if (
-                dict(row)
-                != Header.for_record(row["value_key"], keys[row["value_key"]]).record()
+            if Header.from_record(row) != Header.for_record(
+                row["value_key"], keys[row["value_key"]]
             ):
                 msg = "Provider header scope differs"
                 raise DamagedDataError(msg)
