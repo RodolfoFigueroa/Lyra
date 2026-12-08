@@ -28,7 +28,11 @@ class EvaluationCleanup:
         primary: BaseException | None,
         _traceback: TracebackType | None,
     ) -> None:
-        """Attempt all releases, annotating the primary error if present.
+        """Release the objects owned by this context."""
+        self.close(primary)
+
+    def close(self, primary: BaseException | None = None) -> None:
+        """Attempt every release and annotate any primary error.
 
         Raises:
             BaseExceptionGroup: When multiple releases fail without a primary error.

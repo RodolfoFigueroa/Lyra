@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import contextmanager
 from contextvars import ContextVar
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING, Any
 
 from lyra.contracts.errors import ResourceConfigurationError
@@ -52,14 +53,47 @@ def resolve_secret(reference: SecretReference) -> str:
     return value.strip()
 
 
+class SessionResources:
+    """Own initialized instances until the session closes."""
+
+    def __init__(self) -> None:
+        """Start with an empty acquisition registry."""
+        self.instances: dict[str, BaseIO[Any]] = {}
+        self.lock = RLock()
+        self.cleanup = EvaluationCleanup()
+        self.failed_resource: str | None = None
+        self.initializing: set[str] = set()
+
+    @contextmanager
+    def setup(self, name: str) -> Generator[None]:
+        """Mark an instance unavailable until setup or binding finishes."""
+        self.initializing.add(name)
+        try:
+            yield
+        except BaseException:
+            self.failed_resource = name
+            raise
+        finally:
+            self.initializing.remove(name)
+
+    def close(self, primary: BaseException | None = None) -> None:
+        """Release all acquired resources in reverse order."""
+        try:
+            self.cleanup.close(primary)
+        finally:
+            self.instances.clear()
+
+
 class ResourceScope:
-    """Own lazily initialized resources for a single execution."""
+    """Bind session resources and their dependencies to one evaluation."""
 
     def __init__(
         self,
         providers: Mapping[str, type[BaseIO[Any]]],
         configuration: Mapping[str, ResourceConfig] | None = None,
         overrides: Mapping[str, type[BaseIO[Any]]] | None = None,
+        *,
+        session: SessionResources | None = None,
     ) -> None:
         """Bind providers and deployment configuration without accessing services.
 
@@ -81,7 +115,9 @@ class ResourceScope:
             self.providers[name] = provider
         self.dependencies = validate_resource_graph(self.providers)
         self.configuration = configuration or {}
-        self.instances: dict[str, BaseIO[Any]] = {}
+        self._session = session or SessionResources()
+        self._owns_session = session is None
+        self.instances = self._session.instances
         self._evaluation_cleanup = EvaluationCleanup()
         self._ready: set[str] = set()
         self._active = False
@@ -91,28 +127,45 @@ class ResourceScope:
         """Initialize and return a named resource once.
 
         Returns:
-            The instance owned by this execution.
+            The session instance bound to this evaluation.
 
         Raises:
             ResourceConfigurationError: If configuration is invalid, initialization
                 did not complete, or the scope is closing or closed.
         """
-        if self._closed:
-            message = "Resource scope is closing or closed"
-            raise ResourceConfigurationError(message)
-        if name in self.instances:
-            if name not in self._ready:
-                message = f"Resource {name!r} did not complete initialization"
+        with self._session.lock:
+            if self._closed:
+                message = "Resource scope is closing or closed"
                 raise ResourceConfigurationError(message)
-            return self.instances[name]
-        provider = self.providers.get(name)
-        if provider is None:
-            message = f"Resource {name!r} is not registered"
-            raise ResourceConfigurationError(message)
-        dependencies = {
-            attribute: self.get(marker.name)
-            for attribute, (_, marker) in self.dependencies[name].items()
-        }
+            if self._session.failed_resource or name in self._session.initializing:
+                failed = self._session.failed_resource or name
+                message = f"Resource {failed!r} did not complete initialization"
+                raise ResourceConfigurationError(message)
+            if name in self._ready:
+                return self.instances[name]
+            provider = self.providers.get(name)
+            if provider is None:
+                message = f"Resource {name!r} is not registered"
+                raise ResourceConfigurationError(message)
+            dependencies = {
+                attribute: self.get(marker.name)
+                for attribute, (_, marker) in self.dependencies[name].items()
+            }
+            instance = self.instances.get(name)
+            if instance is None:
+                instance = self._initialize(name, provider, dependencies)
+            if isinstance(instance, EvaluationScoped):
+                with self._session.setup(name):
+                    instance.bind_evaluation(self._evaluation_cleanup)
+            self._ready.add(name)
+            return instance
+
+    def _initialize(
+        self,
+        name: str,
+        provider: type[BaseIO[Any]],
+        dependencies: Mapping[str, BaseIO[Any]],
+    ) -> BaseIO[Any]:
         settings = self.configuration.get(name, ResourceConfig())
         try:
             config = provider.config_model.model_validate(settings.config)
@@ -123,15 +176,14 @@ class ResourceScope:
         except (ValueError, KeyError, ResourceConfigurationError):
             message = f"Invalid configuration or credentials for resource {name!r}"
             raise ResourceConfigurationError(message) from None
-        instance = provider(config, secrets)
-        self.instances[name] = instance
-        instance.resource_name = name
-        for attribute, dependency in dependencies.items():
-            setattr(instance, attribute, dependency)
-        instance.setup()
-        if isinstance(instance, EvaluationScoped):
-            instance.bind_evaluation(self._evaluation_cleanup)
-        self._ready.add(name)
+        with self._session.setup(name):
+            instance = provider(config, secrets)
+            self.instances[name] = instance
+            self._session.cleanup.callback(name, instance.close)
+            instance.resource_name = name
+            for attribute, dependency in dependencies.items():
+                setattr(instance, attribute, dependency)
+            instance.setup()
         return instance
 
     @contextmanager
@@ -146,27 +198,19 @@ class ResourceScope:
             raise ResourceConfigurationError(message)
         self._active = True
         token = _active_scope.set(self)
-        failed = False
+        primary = None
         try:
             with self._evaluation_cleanup:
                 yield
-        except BaseException:
-            failed = True
+        except BaseException as exc:
+            primary = exc
             raise
         finally:
             self._closed = True
             try:
-                with ExitStack() as cleanup:
-                    for instance in self.instances.values():
-                        cleanup.callback(instance.close)
-                    self.instances.clear()
-                    self._ready.clear()
-                    if failed:
-                        # Even a cleanup interrupt must preserve the primary error.
-                        with suppress(BaseException):
-                            cleanup.close()
+                if self._owns_session:
+                    self._session.close(primary)
             finally:
-                self._active = False
                 _active_scope.reset(token)
 
 

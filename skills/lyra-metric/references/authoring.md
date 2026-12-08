@@ -82,7 +82,7 @@ The Earth Engine client shares state across a process. Use one configuration per
 
 Keep imports, plugin factories, and project inspection free of initialization, credential reads, and initialization-dependent expressions. Construct images, reducers, and collections during resource acquisition. Lyra initializes resources only when execution requests them, both in workers and through `LocalRunner(resource_config=...)`.
 
-Fake credential creation, initialization, acquisition, and cleanup in offline tests. Verify setup runs once per execution, only when requested. Check that imports and project inspection make no Earth Engine calls.
+Fake credential creation, initialization, acquisition, and cleanup in offline tests. Verify setup runs once per session, only when requested. Check that imports and project inspection make no Earth Engine calls.
 
 Set up the resource explicitly before calling a calculation directly. Ask about real credentials only when authorized live execution needs them. Ordinary authoring and offline validation require no real credentials.
 
@@ -509,9 +509,9 @@ Define an input/output (I/O) resource to share file or service access across nod
 - Register the class in `PluginDefinition` through a mapping such as `resources={"shared_files": FileIO}`.
 - Declare a node argument such as `files: Annotated[FileIO, Resource("shared_files")]` to request the resource.
 
-If plugins share a resource name, register the same class under that name. Within each execution scope, Lyra shares one instance per registration across direct requests and dependencies. Different names create separate instances.
+If plugins share a resource name, register the same class under that name. Within each session, Lyra shares one instance per registration across direct requests and dependencies. Different names create separate instances.
 
-During managed execution, providers and metrics share these resource instances. Lyra initializes and closes resources within each run; separate runs use fresh instances.
+Lyra calls `setup()` on first use and reuses the instance across evaluations until session close. A setup failure closes the session. The resource may retain a connection or an index over fixed data. Keep transactions and request-specific state within the evaluation.
 
 Declare dependencies through annotated attributes, such as `files: Annotated[FileIO, Resource("shared_files")]`, on resources or providers. Subclasses inherit these attributes and may override their bindings. Register every dependency in `PluginDefinition.resources`.
 
@@ -525,7 +525,7 @@ Constructors receive configuration and secrets only. Lyra initializes dependenci
 
 Lyra closes each resource before its dependencies, including after partial setup failures. Don’t close injected dependencies yourself; they remain available throughout your resource’s `close()` method. If one resource fails to close, Lyra continues closing the others.
 
-A cleanup error preserves any earlier setup or execution error; otherwise, it fails the run. Resources coordinate concurrent operations on the backends they own. Resource sharing doesn’t promise a transaction spanning the run.
+Each cleanup failure adds a note to an existing setup or evaluation error. With no earlier error, session close raises the cleanup exception or an `ExceptionGroup` for multiple failures. Resources coordinate concurrent operations on the backends they own.
 
 Create clients in `setup()` and release them in `close()`. Cleanup must also release clients created before a setup failure. Wrap each complete synchronous read or download in `with self.operation("read"):`; methods may return Python objects, including DataFrames.
 
@@ -955,7 +955,7 @@ Empty groups complete successfully with no matches. For an empty source selectio
 
 ### Share resources and declare data sources
 
-Providers, metrics, and target acquisition share one resource scope for each execution. Consumers of the same registration receive the same instance, which stays open until they finish. Separate runs receive separate instances.
+Providers, metrics, and target acquisition share the same named resource instance until the session closes. Separate sessions receive separate instances.
 
 Declare direct origins on the acquiring provider or metric. Operation callbacks don’t acquire external data; target providers acquire their candidate records. You remain responsible for these properties, which structural validation cannot prove:
 

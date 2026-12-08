@@ -131,13 +131,13 @@ Before constructing resources or reading credentials, Lyra checks dependency dec
 
 Constructors receive only configuration and secrets. Lyra initializes dependencies and injects them into the declared attributes before calling `setup()`.
 
-If plugins share a resource name, register the same class under that name. Within each execution scope, Lyra shares one instance per registration across direct requests and dependencies. Register the class under different names when you need separate instances.
+If plugins share a resource name, register the same class under that name. Within each session, Lyra shares one instance per registration across direct requests and dependencies. Register the class under different names when you need separate instances.
 
-During managed execution, providers and metrics share these resource instances. Lyra initializes and closes resources within each run; separate runs use fresh instances. Sharing resources doesn’t create a transaction across the run.
+Lyra calls `setup()` on first use and reuses the instance across evaluations until session close. A setup failure closes the session. The resource may retain a connection or an index over fixed data. Keep transactions and request-specific state within the evaluation.
 
-Lyra initializes only needed resources and their dependencies. During cleanup, Lyra closes each resource before its dependencies, including after partial setup failures. Don’t close injected dependencies yourself; they remain available throughout your resource’s `close()` method.
+Lyra closes resources in reverse acquisition order, including after partial setup failures. Injected dependencies remain available during your resource’s `close()` method. Lyra closes them afterward.
 
-If one resource fails to close, Lyra continues closing the others. A cleanup error preserves any earlier setup or execution error. If execution otherwise succeeds, a cleanup error fails the run.
+Lyra attempts every close. If setup or evaluation failed, Lyra adds a note to that exception for each resource that failed to close. Otherwise, session close raises the original cleanup exception or an `ExceptionGroup` for multiple failures. Each exception names its resource in a note.
 
 ## Manage resource clients and credentials
 

@@ -67,7 +67,7 @@ from lyra.runtime.planning.parameters import (
 from lyra.runtime.planning.provider_registry import capture_provider
 from lyra.runtime.provider_records import ProviderRecords
 from lyra.runtime.report_collection import ReportCollection
-from lyra.runtime.resources import ResourceScope
+from lyra.runtime.resources import ResourceScope, SessionResources
 from lyra.runtime.result_descriptions import (
     ComputationSelection,
     ResultDescription,
@@ -360,6 +360,7 @@ class GraphExecutor:
     resource_config: Mapping[str, ResourceConfig] | None = None
     resource_overrides: Mapping[str, type[BaseIO[Any]]] | None = None
 
+    session_resources: SessionResources | None = field(default=None, kw_only=True)
     store: SQLiteStore | None = field(default=None, kw_only=True)
     provider_records: ProviderRecords | None = field(default=None, kw_only=True)
 
@@ -406,7 +407,10 @@ class GraphExecutor:
         self._validate_root(prepared.node)
         self._validate_scopes(prepared)
         scope = ResourceScope(
-            self.catalog.resources, self.resource_config, self.resource_overrides
+            self.catalog.resources,
+            self.resource_config,
+            self.resource_overrides,
+            session=self.session_resources,
         )
         self._validate_providers(prepared, scope)
         return bound, scope
@@ -1242,7 +1246,10 @@ class GraphExecutor:
             parameters.routes,
         )
         return ResourceScope(
-            self.catalog.resources, self.resource_config, self.resource_overrides
+            self.catalog.resources,
+            self.resource_config,
+            self.resource_overrides,
+            session=self.session_resources,
         )
 
     def _validate_root(self, node: str) -> None:

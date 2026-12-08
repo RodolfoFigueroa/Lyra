@@ -1,4 +1,4 @@
-"""Execution-owned native PostgreSQL access for resources and metrics."""
+"""Session-owned native PostgreSQL access for resources and metrics."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class PostgresConfig(IOConfig):
 
 
 class PostgresIO(BaseIO[PostgresConfig], EvaluationScoped):
-    """Own one lazily connected Ibis backend within an execution scope.
+    """Own one lazily connected Ibis backend within a session.
 
     Use borrow() for the whole operation, including result consumption.
     Nested calls on the same thread share the current connection.

@@ -103,7 +103,7 @@ Create clients in `setup()` and release them in `close()`, including clients cre
 
 Declare [resource dependencies](../resources/#compose-resources) as annotated attributes, such as `database: Annotated[DatabaseIO, Resource("city_db")]`. Register each dependency in `PluginDefinition.resources`. Subclasses inherit these attributes and may override their bindings.
 
-Lyra initializes dependencies before the provider and shares one instance per registration within an execution scope. During cleanup, Lyra closes the provider before its dependencies. Don’t close injected resources in the provider’s `close()` method.
+Lyra initializes dependencies before the provider and shares one instance per registration within a session. During cleanup, Lyra closes the provider before its dependencies. Don’t close injected resources in the provider’s `close()` method.
 
 Keep acquisition in managed resources and provider resolution. Location operations map source IDs to existing IDs under a fixed target provider. Their handlers don’t acquire data or consume table dependencies. Provider preparation must not invoke a graph. Metrics may acquire supporting tables through ordinary metric dependencies.
 

@@ -50,7 +50,7 @@ class Resource:
 
 
 class BaseIO(Generic[ConfigT]):
-    """Base for synchronous resource implementations owned by an execution.
+    """Base for synchronous resource implementations owned by a session.
 
     Plain subclasses use IOConfig. For custom configuration, specify both the
     generic argument to type self.config and config_model for runtime validation.

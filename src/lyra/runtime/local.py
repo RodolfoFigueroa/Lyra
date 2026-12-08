@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Protocol, Self
 
 from lyra.contracts.config import normalize_distribution_name
@@ -21,11 +22,15 @@ from lyra.runtime.planning.catalog import compile_live_catalog
 from lyra.runtime.planning.preparation import PreparationError, prepare_execution
 from lyra.runtime.provider_records import ProviderRecords
 from lyra.runtime.report_collection import ReportCollection
+from lyra.runtime.resources import SessionResources
 from lyra.runtime.results import EvaluationResult, RunMetadata, RunResult
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk.loading import load_installed_plugin_definition
 
 if TYPE_CHECKING:
+    from collections.abc import Generator, Mapping, Sequence
+    from types import TracebackType
+
     from lyra.contracts.accepted import PreparedExecution
     from lyra.contracts.provenance import ExecutionProvenance
     from lyra.contracts.resources import ResourceConfig
@@ -34,8 +39,6 @@ if TYPE_CHECKING:
     from lyra.sdk.context import RunContext
     from lyra.sdk.plugin import PluginDefinition
     from lyra.sdk.resources import BaseIO
-
-ContextFactory = Callable[[str], "RunContext"]
 
 
 class _Evaluate(Protocol):
@@ -175,22 +178,25 @@ class LocalRunner:
 
     def session(self) -> EvaluationSession:
         """Return a new session using this runner's catalog and configuration."""
-        return EvaluationSession(self._evaluate)
+        resources = SessionResources()
 
-    def _evaluate(
-        self,
-        metric: str,
-        inputs: Mapping[str, object] | None,
-        parameters: Mapping[str, object] | None,
-        interventions: Sequence[Intervention] | None,
-        *,
-        reuse: bool,
-    ) -> EvaluationResult:
-        invocation = self._prepare(
-            metric, inputs, parameters, interventions, allow_private=False
-        )
-        outcome = self._execute(invocation, reuse=reuse, transient=True)
-        return EvaluationResult.from_outcome(outcome)
+        def evaluate(
+            metric: str,
+            inputs: Mapping[str, object] | None,
+            parameters: Mapping[str, object] | None,
+            interventions: Sequence[Intervention] | None,
+            *,
+            reuse: bool,
+        ) -> EvaluationResult:
+            invocation = self._prepare(
+                metric, inputs, parameters, interventions, allow_private=False
+            )
+            outcome = self._execute(
+                invocation, reuse=reuse, transient=True, resources=resources
+            )
+            return EvaluationResult.from_outcome(outcome)
+
+        return EvaluationSession(evaluate, resources)
 
     def run_development(
         self,
@@ -280,7 +286,12 @@ class LocalRunner:
         )
 
     def _execute(
-        self, invocation: PreparedExecution, *, reuse: bool, transient: bool
+        self,
+        invocation: PreparedExecution,
+        *,
+        reuse: bool,
+        transient: bool,
+        resources: SessionResources | None = None,
     ) -> ExecutionOutcome:
         job_id = new_job_id()
         with TemporaryDirectory(prefix="lyra-local-") as directory:
@@ -300,32 +311,28 @@ class LocalRunner:
             with persistence_boundary(job_id):
                 store = SQLiteStore(self._store_path, read_only=transient)
             with store:
-                return self._execute_in_store(
-                    invocation,
+                executor = GraphExecutor(
+                    self.catalog,
                     context_factory,
-                    store,
-                    report,
-                    reuse=reuse,
+                    self._resource_config,
+                    self._resource_overrides,
+                    session_resources=resources,
+                    provider_records=ProviderRecords(store),
+                    retain_result=not transient,
+                )
+                return self._execute_graph(
+                    invocation, executor, report, reuse=reuse, transient=transient
                 )
 
-    def _execute_in_store(
+    def _execute_graph(
         self,
         invocation: PreparedExecution,
-        context_factory: ContextFactory,
-        store: SQLiteStore,
+        executor: GraphExecutor,
         report: ReportCollection,
         *,
         reuse: bool,
+        transient: bool,
     ) -> ExecutionOutcome:
-        transient = store.read_only
-        executor = GraphExecutor(
-            self.catalog,
-            context_factory,
-            self._resource_config,
-            self._resource_overrides,
-            provider_records=ProviderRecords(store),
-            retain_result=not transient,
-        )
         try:
             return executor.execute(
                 invocation, report=report, reuse=reuse, transient=transient
@@ -345,8 +352,10 @@ class LocalRunner:
 class EvaluationSession:
     """Evaluate public metrics against one runner's configuration."""
 
-    def __init__(self, evaluate: _Evaluate) -> None:
+    def __init__(self, evaluate: _Evaluate, resources: SessionResources) -> None:
         """Open the session."""
+        self._resources = resources
+        self._lock = Lock()
         self._evaluate = evaluate
         self._closed = False
 
@@ -354,13 +363,33 @@ class EvaluationSession:
         """Return this session."""
         return self
 
-    def __exit__(self, *_exc: object) -> None:
+    def __exit__(
+        self,
+        _kind: type[BaseException] | None,
+        primary: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
         """Close the session on context exit."""
-        self.close()
+        self._close(primary)
 
     def close(self) -> None:
         """End this session's evaluation lifetime."""
-        self._closed = True
+        self._close(None)
+
+    def _close(self, primary: BaseException | None) -> None:
+        with self._exclusive():
+            self._closed = True
+            self._resources.close(primary)
+
+    @contextmanager
+    def _exclusive(self) -> Generator[None]:
+        if not self._lock.acquire(blocking=False):
+            msg = "Evaluation session is active"
+            raise RuntimeError(msg)
+        try:
+            yield
+        finally:
+            self._lock.release()
 
     def evaluate(
         self,
@@ -377,9 +406,21 @@ class EvaluationSession:
             Owned named tables and the finalized report.
 
         Raises:
-            RuntimeError: If the session has closed.
+            RuntimeError: If the session is active or closed.
         """
-        if self._closed:
-            msg = "Evaluation session is closed"
-            raise RuntimeError(msg)
-        return self._evaluate(metric, inputs, parameters, interventions, reuse=reuse)
+        with self._exclusive():
+            if self._closed:
+                msg = "Evaluation session is closed"
+                raise RuntimeError(msg)
+            primary = None
+            try:
+                return self._evaluate(
+                    metric, inputs, parameters, interventions, reuse=reuse
+                )
+            except BaseException as exc:
+                primary = exc
+                raise
+            finally:
+                if self._resources.failed_resource is not None:
+                    self._closed = True
+                    self._resources.close(primary)

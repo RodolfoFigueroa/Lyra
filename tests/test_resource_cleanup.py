@@ -93,16 +93,29 @@ def test_failure_precedence_and_complete_cleanup(
             if failure == "execution":
                 raise original
 
-    expected = SetupError if failure is not None else cleanup_error_type
+    expected = SetupError if failure is not None else BaseExceptionGroup
     with pytest.raises(expected) as caught:
         execute()
     if failure is not None:
         assert caught.value is original
     else:
-        assert caught.value in cleanup_errors.values()
+        assert isinstance(caught.value, BaseExceptionGroup)
+        assert caught.value.exceptions == tuple(
+            cleanup_errors[name] for name in ("dependant", "dependency", "unrelated")
+        )
+        assert isinstance(caught.value, ExceptionGroup) == (
+            cleanup_error_type is CleanupError
+        )
+        for name, error in cleanup_errors.items():
+            assert error.__notes__ == [f"During cleanup of {name}"]
     initialized = {"dependency", "unrelated"}
     if failure != "dependency":
         initialized.add("dependant")
+    if failure is not None:
+        assert set(original.__notes__) == {
+            f"Cleanup of {name} failed: {cleanup_errors[name]!r}"
+            for name in initialized
+        }
     for name in initialized:
         assert LifecycleIO.events.count(("setup", name)) == 1
         assert LifecycleIO.events.count(("close", name)) == 1
@@ -184,6 +197,7 @@ def test_cleanup_failure_restores_scope_and_reporting(scope: ResourceScope) -> N
         with pytest.raises(CleanupError) as caught:
             execute()
         assert caught.value is failure
+        assert failure.__notes__ == ["During cleanup of dependant"]
         with resource_invocation(parent) as restored:
             assert restored is outer
         with resource.operation("parent"):
