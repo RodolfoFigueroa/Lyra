@@ -9,20 +9,19 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Protocol, Self
 
 from lyra.contracts.config import normalize_distribution_name
 from lyra.contracts.errors import ExecutionPersistenceError
 from lyra.contracts.jobs import JobCreateRequest, JobProgress
 from lyra.contracts.references import new_job_id
 from lyra.runtime.execution import GraphExecutionError, GraphExecutor
-from lyra.runtime.native_inputs import copy_frame
 from lyra.runtime.persistence import persistence_boundary
 from lyra.runtime.planning.catalog import compile_live_catalog
 from lyra.runtime.planning.preparation import PreparationError, prepare_execution
 from lyra.runtime.provider_records import ProviderRecords
 from lyra.runtime.report_collection import ReportCollection
-from lyra.runtime.results import RunMetadata, RunResult
+from lyra.runtime.results import EvaluationResult, RunMetadata, RunResult
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk.loading import load_installed_plugin_definition
 
@@ -31,11 +30,24 @@ if TYPE_CHECKING:
     from lyra.contracts.provenance import ExecutionProvenance
     from lyra.contracts.resources import ResourceConfig
     from lyra.data.interventions import Intervention
+    from lyra.runtime.execution import ExecutionOutcome
     from lyra.sdk.context import RunContext
     from lyra.sdk.plugin import PluginDefinition
     from lyra.sdk.resources import BaseIO
 
 ContextFactory = Callable[[str], "RunContext"]
+
+
+class _Evaluate(Protocol):
+    def __call__(
+        self,
+        metric: str,
+        inputs: Mapping[str, object] | None,
+        parameters: Mapping[str, object] | None,
+        interventions: Sequence[Intervention] | None,
+        *,
+        reuse: bool,
+    ) -> EvaluationResult: ...
 
 
 @dataclass(frozen=True)
@@ -161,6 +173,25 @@ class LocalRunner:
         """Return the latest run's observations and accepted bound metadata."""
         return deepcopy(self._provenance)
 
+    def session(self) -> EvaluationSession:
+        """Return a new session using this runner's catalog and configuration."""
+        return EvaluationSession(self._evaluate)
+
+    def _evaluate(
+        self,
+        metric: str,
+        inputs: Mapping[str, object] | None,
+        parameters: Mapping[str, object] | None,
+        interventions: Sequence[Intervention] | None,
+        *,
+        reuse: bool,
+    ) -> EvaluationResult:
+        invocation = self._prepare(
+            metric, inputs, parameters, interventions, allow_private=False
+        )
+        outcome = self._execute(invocation, reuse=reuse, transient=True)
+        return EvaluationResult.from_outcome(outcome)
+
     def run_development(
         self,
         metric: str,
@@ -176,7 +207,11 @@ class LocalRunner:
         Returns:
             Native tables, detached metadata, and the eager complete report.
         """
-        return self._run(metric, inputs, parameters, interventions, allow_private=True)
+        self._provenance = None
+        invocation = self._prepare(
+            metric, inputs, parameters, interventions, allow_private=True
+        )
+        return self._run(invocation, reuse=True)
 
     def run(
         self,
@@ -185,6 +220,7 @@ class LocalRunner:
         inputs: Mapping[str, object] | None = None,
         parameters: Mapping[str, object] | None = None,
         interventions: Sequence[Intervention] | None = None,
+        reuse: bool = True,
     ) -> RunResult:
         """Execute a public metric using JSON selections and parameter values.
 
@@ -196,9 +232,28 @@ class LocalRunner:
             Native frames, detached metadata, and the eager complete report,
             after required values and final result/report publication are durable.
         """
-        return self._run(metric, inputs, parameters, interventions, allow_private=False)
+        self._provenance = None
+        invocation = self._prepare(
+            metric, inputs, parameters, interventions, allow_private=False
+        )
+        return self._run(invocation, reuse=reuse)
 
-    def _run(
+    def _run(self, invocation: PreparedExecution, *, reuse: bool) -> RunResult:
+        outcome = self._execute(invocation, reuse=reuse, transient=False)
+        if outcome.committed_report is None:
+            msg = "Local execution requires a committed report"
+            raise RuntimeError(msg)
+        metadata = RunMetadata.model_validate(
+            outcome.metadata.model_dump()
+            | {"store_path": self._store_path, "job_id": outcome.job_id}
+        )
+        return RunResult(
+            tables=outcome.copy_outputs(),
+            metadata=metadata,
+            report=outcome.committed_report.model_copy(deep=True),
+        )
+
+    def _prepare(
         self,
         metric: str,
         inputs: Mapping[str, object] | None,
@@ -206,9 +261,7 @@ class LocalRunner:
         interventions: Sequence[Intervention] | None,
         *,
         allow_private: bool,
-    ) -> RunResult:
-        job_id = new_job_id()
-        self._provenance = None
+    ) -> PreparedExecution:
         try:
             request = JobCreateRequest.model_validate(
                 {
@@ -219,15 +272,17 @@ class LocalRunner:
             )
         except (ValueError, TypeError) as exc:
             raise PreparationError(metric, "request", str(exc)) from exc
-        invocation = prepare_execution(
+        return prepare_execution(
             self.catalog,
             request,
             allow_private=allow_private,
             native_interventions=interventions,
         )
-        return self._execute(invocation, job_id)
 
-    def _execute(self, invocation: PreparedExecution, job_id: str) -> RunResult:
+    def _execute(
+        self, invocation: PreparedExecution, *, reuse: bool, transient: bool
+    ) -> ExecutionOutcome:
+        job_id = new_job_id()
         with TemporaryDirectory(prefix="lyra-local-") as directory:
 
             def context_factory(node: str) -> RunContext:
@@ -243,10 +298,14 @@ class LocalRunner:
 
             report = ReportCollection(job_id)
             with persistence_boundary(job_id):
-                store = SQLiteStore(self._store_path)
+                store = SQLiteStore(self._store_path, read_only=transient)
             with store:
                 return self._execute_in_store(
-                    invocation, context_factory, store, report
+                    invocation,
+                    context_factory,
+                    store,
+                    report,
+                    reuse=reuse,
                 )
 
     def _execute_in_store(
@@ -255,33 +314,21 @@ class LocalRunner:
         context_factory: ContextFactory,
         store: SQLiteStore,
         report: ReportCollection,
-    ) -> RunResult:
+        *,
+        reuse: bool,
+    ) -> ExecutionOutcome:
+        transient = store.read_only
         executor = GraphExecutor(
             self.catalog,
             context_factory,
             self._resource_config,
             self._resource_overrides,
             provider_records=ProviderRecords(store),
-            retain_result=True,
+            retain_result=not transient,
         )
         try:
-            outcome = executor.execute(invocation, report=report)
-            if outcome.committed_report is None:
-                msg = "Local execution requires a committed report"
-                raise RuntimeError(msg)
-            metadata = RunMetadata.model_validate(
-                outcome.metadata.model_dump()
-                | {
-                    "store_path": self._store_path,
-                    "job_id": report.job_id,
-                }
-            )
-            return RunResult(
-                tables={
-                    name: copy_frame(frame) for name, frame in outcome.outputs.items()
-                },
-                metadata=metadata,
-                report=outcome.committed_report.model_copy(deep=True),
+            return executor.execute(
+                invocation, report=report, reuse=reuse, transient=transient
             )
         except GraphExecutionError as error:
             cause = error.__cause__
@@ -291,4 +338,48 @@ class LocalRunner:
                 raise cause from cause.__cause__
             raise
         finally:
-            self._provenance = executor.provenance
+            if not transient:
+                self._provenance = executor.provenance
+
+
+class EvaluationSession:
+    """Evaluate public metrics against one runner's configuration."""
+
+    def __init__(self, evaluate: _Evaluate) -> None:
+        """Open the session."""
+        self._evaluate = evaluate
+        self._closed = False
+
+    def __enter__(self) -> Self:
+        """Return this session."""
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        """Close the session on context exit."""
+        self.close()
+
+    def close(self) -> None:
+        """End this session's evaluation lifetime."""
+        self._closed = True
+
+    def evaluate(
+        self,
+        metric: str,
+        *,
+        inputs: Mapping[str, object] | None = None,
+        parameters: Mapping[str, object] | None = None,
+        interventions: Sequence[Intervention] | None = None,
+        reuse: bool = True,
+    ) -> EvaluationResult:
+        """Evaluate a public metric and capture its outputs and publication evidence.
+
+        Returns:
+            Owned named tables and the finalized report.
+
+        Raises:
+            RuntimeError: If the session has closed.
+        """
+        if self._closed:
+            msg = "Evaluation session is closed"
+            raise RuntimeError(msg)
+        return self._evaluate(metric, inputs, parameters, interventions, reuse=reuse)

@@ -241,7 +241,7 @@ def test_canonical_parameters_must_be_satisfiable(*, required: bool) -> None:
             assert prepare_execution(catalog, request).node == "score"
 
 
-def test_python_omission_and_private_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_python_omission_and_private_selection() -> None:
     @metric(
         name="private_score",
         code_revision="1",
@@ -250,27 +250,23 @@ def test_python_omission_and_private_selection(monkeypatch: pytest.MonkeyPatch) 
         outputs={"value": value_schema()},
     )
     def private_score(*, parameters: Options) -> pd.DataFrame:
-        del parameters
-        pytest.fail("Preparation invoked a metric")
+        return pd.DataFrame({"value": parameters.weights})
 
     runner = LocalRunner.from_definitions(
         {"private": PluginDefinition(metrics=[private_score])}
     )
-    execute = Mock()
-    monkeypatch.setattr(runner, "_execute", execute)
-    for options in (
-        {},
-        {"inputs": None, "parameters": None},
-        {"inputs": {}, "parameters": {}},
+    for result in (
+        runner.run_development("private_score"),
+        runner.run_development("private_score", inputs=None, parameters=None),
+        runner.run_development("private_score", inputs={}, parameters={}),
     ):
-        runner.run_development(
-            "private_score",
-            inputs=options.get("inputs"),
-            parameters=options.get("parameters"),
-        )
-        prepared = execute.call_args.args[0]
-        assert prepared.request.parameters == {"weights": [1]}
-        assert prepared.inputs == ()
+        assert result.tables["value"].value.tolist() == [1]
+        assert result.report.request.parameters == {"weights": [1]}
+        assert result.report.request.inputs == {}
     with pytest.raises(ValueError, match="Unknown public metric"):
         runner.run("private_score")
-    assert execute.call_count == 3
+    with (
+        runner.session() as session,
+        pytest.raises(ValueError, match="Unknown public metric"),
+    ):
+        session.evaluate("private_score")

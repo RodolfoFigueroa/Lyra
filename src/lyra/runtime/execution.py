@@ -40,6 +40,7 @@ from lyra.runtime.intervention_validation import validate_interventions
 from lyra.runtime.location_inputs import InputBindings
 from lyra.runtime.locations import LocationResolver, ProviderCapture
 from lyra.runtime.metric_tables import MetricTables
+from lyra.runtime.native_inputs import copy_frame
 from lyra.runtime.operation_pairs import OperationPairs
 from lyra.runtime.operations import (
     OperationResult,
@@ -227,6 +228,34 @@ class _MetricDecision:
         )
 
 
+@dataclass
+class EvaluationCapture:
+    """Completed work held by a transient result for subsequent publication."""
+
+    # Misses retain the original batch and its input inventory. A computation
+    # key addresses either the full batch or one owner within that batch.
+    metrics: dict[str, tuple[CapturedInputs, NativeOutputs, str | None]] = field(
+        default_factory=dict
+    )
+    operations: dict[str, tuple[Header, dict[str, tuple[str, ...]]]] = field(
+        default_factory=dict
+    )
+    root: BoundInvocation | None = None
+
+    def metric(self, key: str) -> NativeOutputs | None:
+        """Return an already computed unit for another demand in this evaluation."""
+        batch = self.metrics.get(key)
+        if batch is None:
+            return None
+        _, outputs, group = batch
+        if group is None:
+            return outputs
+        return {
+            name: frame.loc[frame.location_id == group].reset_index(drop=True)
+            for name, frame in outputs.items()
+        }
+
+
 @dataclass(frozen=True)
 class ExecutionOutcome:
     """Root tables, publication metadata, and execution observations."""
@@ -239,6 +268,11 @@ class ExecutionOutcome:
     completions: tuple[MetricCompletion, ...] = ()
     provider_inputs: ProviderCapture = field(default_factory=ProviderCapture)
     metric_inputs: tuple[CapturedInputs, ...] = ()
+    capture: EvaluationCapture | None = None
+
+    def copy_outputs(self) -> NativeOutputs:
+        """Return detached named tables for the caller."""
+        return {name: copy_frame(frame) for name, frame in self.outputs.items()}
 
     @property
     def job_id(self) -> str:
@@ -249,10 +283,18 @@ class ExecutionOutcome:
 class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationResult"]):
     """Own completed outputs and successful preparation for one execution."""
 
-    def __init__(self, report: ReportCollection | None = None) -> None:
+    def __init__(
+        self,
+        report: ReportCollection | None = None,
+        *,
+        reuse: bool = True,
+        capture: EvaluationCapture | None = None,
+    ) -> None:
         """Start an empty run."""
         super().__init__()
         self.report = report if report is not None else ReportCollection(new_job_id())
+        self.reuse = reuse
+        self.capture = capture
         self.provider_inputs = ProviderCapture()
         self.resolver: LocationResolver | None = None
         self.observations: list[InvocationObservation] = []
@@ -264,6 +306,18 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         self.metric_inputs: list[CapturedInputs] = []
         self.input_selections: dict[str, tuple[str, ...]] = {}
         self.completions: dict[tuple[str, str], MetricCompletion] = {}
+
+    def operation_groups(
+        self, header: Header, ids: tuple[str, ...], pairs: OperationPairs | None
+    ) -> dict[str, tuple[str, ...]] | None:
+        """Return complete groups from this evaluation or its lookup store."""
+        key = header.value_key
+        if self.capture is not None and key in self.capture.operations:
+            return self.capture.operations[key][1]
+        saved = pairs.lookup(header, ids) if pairs is not None else None
+        if self.capture is not None and saved is not None:
+            self.capture.operations[key] = (header, saved)
+        return saved
 
     def observe_partial_reuse(
         self, node: str, identity: str, path: tuple[str, ...], *, mixed: bool
@@ -280,6 +334,7 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         """Release every run-owned lookup."""
         super().clear()
         self.resolver = None
+        self.capture = None
         self.provider_inputs = ProviderCapture()
         self.metric_inputs.clear()
         self.memberships.clear()
@@ -455,8 +510,7 @@ class GraphExecutor:
         with self._acquisition_scope(
             scope,
             prepared.request.interventions,
-            ReportCollection(new_job_id()),
-            ProviderCapture(),
+            RunState(),
         ) as resolver:
             return resolver.resolve_prepared(prepared)
 
@@ -465,6 +519,8 @@ class GraphExecutor:
         root: PreparedResolvedInvocation | PreparedExecution,
         *,
         report: ReportCollection | None = None,
+        reuse: bool = True,
+        transient: bool = False,
     ) -> ExecutionOutcome:
         """Run one prepared public metric and return all its native outputs.
 
@@ -478,14 +534,15 @@ class GraphExecutor:
         root = (
             root.model_copy(deep=True) if isinstance(root, PreparedExecution) else root
         )
-        completed = RunState(report)
+        completed = RunState(
+            report, reuse=reuse, capture=EvaluationCapture() if transient else None
+        )
         succeeded = False
         failure: GraphExecutionError | None = None
         try:
             scope = self._preflight(root, completed)
             result, metadata = self._run_scoped(root, completed, scope)
-            completed.report.finalize()
-            if self.retain_result:
+            if self.retain_result and not transient:
                 self._retain_result(metadata, completed)
         except Exception as exc:
             _clear_exception_frames(exc)
@@ -520,6 +577,8 @@ class GraphExecutor:
         else:
             provider_inputs = completed.provider_inputs
             metric_inputs = tuple(completed.metric_inputs)
+            capture = completed.capture
+            completions = tuple(completed.completions.values())
             succeeded = True
         finally:
             if failure is not None:
@@ -535,7 +594,6 @@ class GraphExecutor:
             if failure is not None:
                 failure.provenance = self.provenance
             # Discard the lookup even when a retained traceback outlives the job.
-            completions = tuple(completed.completions.values())
             completed.clear()
         return ExecutionOutcome(
             result,
@@ -546,6 +604,7 @@ class GraphExecutor:
             completions,
             provider_inputs,
             metric_inputs,
+            capture,
         )
 
     @contextmanager
@@ -553,8 +612,7 @@ class GraphExecutor:
         self,
         scope: ResourceScope,
         interventions: Sequence[AcceptedIntervention],
-        report: ReportCollection,
-        captured: ProviderCapture,
+        completed: RunState,
     ) -> Generator[LocationResolver]:
         """Share validation resources with all subsequent acquisition.
 
@@ -562,19 +620,23 @@ class GraphExecutor:
             The shared location resolver after every intervention is valid.
         """
         store = self.provider_records.store if self.provider_records else self.store
+        records = self.provider_records or (ProviderRecords(store) if store else None)
         with scope.activate():
             if interventions:
                 validate_interventions(
-                    interventions, self.catalog.provider_registry, scope, store, report
+                    interventions,
+                    self.catalog.provider_registry,
+                    scope,
+                    store if completed.reuse else None,
+                    completed.report,
                 )
             yield LocationResolver(
                 scope,
                 providers=self.catalog.provider_registry,
                 interventions=interventions,
-                captured=captured,
-                provider_records=self.provider_records
-                or (ProviderRecords(store) if store is not None else None),
-                report=report,
+                captured=completed.provider_inputs,
+                provider_records=records if completed.reuse else None,
+                report=completed.report,
             )
 
     def _run_scoped(
@@ -587,23 +649,32 @@ class GraphExecutor:
             root.request.interventions if isinstance(root, PreparedExecution) else ()
         )
         with self._acquisition_scope(
-            scope, interventions, completed.report, completed.provider_inputs
+            scope,
+            interventions,
+            completed,
         ) as resolver:
             completed.resolver = resolver
             bound = completed.bound_root
             if bound is None:
                 msg = "Preflight must bind the root before execution"
                 raise RuntimeError(msg)
+            groups = None
             if isinstance(root, PreparedExecution):
                 for name, selection in root.request.inputs.items():
                     resolver.check_removals(name, selection)
-                return self._run_bound_metric(bound, completed)
-            for value in (root.original_locations or root.locations).values():
-                resolver.retain(value)
-            groups = None
-            if root.original_locations is not None and bound.primary_input is not None:
-                groups = frozenset(root.locations[bound.primary_input].ids)
-            return self._run_bound_metric(bound, completed, groups=groups)
+            else:
+                for value in (root.original_locations or root.locations).values():
+                    resolver.retain(value)
+                if (
+                    root.original_locations is not None
+                    and bound.primary_input is not None
+                ):
+                    groups = frozenset(root.locations[bound.primary_input].ids)
+            result = self._run_bound_metric(bound, completed, groups=groups)
+            completed.report.finalize()
+            if completed.capture is not None:
+                completed.capture.root = completed.bound_root
+            return result
 
     def _resolve_bound(
         self,
@@ -712,7 +783,7 @@ class GraphExecutor:
             raise RuntimeError(msg)
         keys = demand.computation_keys or {}
         store = self.provider_records.store if self.provider_records else self.store
-        pairs = OperationPairs(store) if store is not None else None
+        pairs = OperationPairs(store) if completed.reuse and store is not None else None
         groups = {}
         missing = {}
         if selected is not None and bound.per_location:
@@ -733,7 +804,7 @@ class GraphExecutor:
                 target_scope=bound.descriptor.target,
             )
             ids = tuple(dict.fromkeys(source.ids)) if group is None else (group,)
-            saved = pairs.lookup(header, ids) if pairs is not None else None
+            saved = completed.operation_groups(header, ids, pairs)
             if saved is None:
                 missing[group] = (header, ids)
             else:
@@ -925,6 +996,7 @@ class GraphExecutor:
             )
             return cast("NativeOutputs", completed[key])
         decision = self._lookup_metric(
+            completed,
             node,
             keys,
             primary.provider if primary else None,
@@ -1024,6 +1096,7 @@ class GraphExecutor:
 
     def _lookup_metric(
         self,
+        completed: RunState,
         node: MetricManifest,
         keys: Mapping[str | None, str],
         owner: LocationContractReference | None,
@@ -1038,7 +1111,7 @@ class GraphExecutor:
             DamagedDataError: If stored outputs differ from the declared inventory.
         """
         store = self.provider_records.store if self.provider_records else self.store
-        tables = MetricTables(store) if store is not None else None
+        tables = MetricTables(store) if completed.reuse and store is not None else None
         decision = _MetricDecision()
         for group, key in keys.items():
             header = Header(
@@ -1050,11 +1123,9 @@ class GraphExecutor:
             partitions = (
                 (group,) if group is not None else tuple(sorted(set(primary_ids or ())))
             )
-            outputs = (
-                tables.lookup(header, expected_partitions=partitions)
-                if tables is not None
-                else None
-            )
+            outputs = completed.capture.metric(key) if completed.capture else None
+            if outputs is None and tables is not None:
+                outputs = tables.lookup(header, expected_partitions=partitions)
             if outputs is None:
                 decision.missing[group] = header, partitions
             elif outputs.keys() != node.outputs.keys():
@@ -1311,7 +1382,13 @@ class GraphExecutor:
         inputs = capture_inputs(invocation, selections)
         completed.metric_inputs.append(inputs)
         outputs = plugin.invoke(invocation, dependencies, context_factory)
-        if store is not None:
+        if completed.capture is not None:
+            for header, partitions in selections:
+                group = (
+                    partitions[0] if entry.node.granularity == "per_location" else None
+                )
+                completed.capture.metrics[header.value_key] = (inputs, outputs, group)
+        elif store is not None:
             with (
                 persistence_boundary(completed.report.job_id),
                 store.transaction() as writer,
@@ -1373,7 +1450,13 @@ class GraphExecutor:
             target_use_id=completed.report.target_use_id(invocation.bound_use),
         )
         store = self.provider_records.store if self.provider_records else self.store
-        if store is not None:
+        if completed.capture is not None:
+            for header, ids in selections:
+                completed.capture.operations[header.value_key] = (
+                    header,
+                    {source: result.groups[source] for source in ids},
+                )
+        elif store is not None:
             with persistence_boundary(completed.report.job_id):
                 OperationPairs(store).publish(selections, dict(result.groups))
         if next(iter(invocation.locations.values())).ids:

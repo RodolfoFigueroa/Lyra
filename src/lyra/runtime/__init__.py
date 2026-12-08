@@ -1,5 +1,5 @@
 """Plugin runtime services."""
 
-from lyra.runtime.results import RunResult
+from lyra.runtime.results import EvaluationResult, RunResult
 
-__all__ = ["RunResult"]
+__all__ = ["EvaluationResult", "RunResult"]

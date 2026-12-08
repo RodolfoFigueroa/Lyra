@@ -88,9 +88,8 @@ def test_diamond_multi_output_identity_and_job_local_reuse(
         assert table.crs == spatial.crs
         assert table.index.equals(pd.RangeIndex(len(spatial)))
         trace.append("left")
-        copied = table.copy()
-        copied["value"] = 100
-        return copied
+        table["value"] = 100
+        return table
 
     @metric(
         granularity="full",
@@ -140,9 +139,13 @@ def test_diamond_multi_output_identity_and_job_local_reuse(
         pytest.fail("unreachable handler executed")
 
     runner, plugin = executor(root, left, right, source, leaf, unused)
-    for _ in range(2):
+    for reuse in (True, False):
         trace.clear()
-        result = runner.execute(plugin.prepare_resolved_invocation("root", {})).outputs
+        result = runner.execute(
+            plugin.prepare_resolved_invocation("root", {}),
+            reuse=reuse,
+            transient=not reuse,
+        ).outputs
         assert set(result) == {"summary", "details"}
         pd.testing.assert_frame_equal(result["details"], plain.reset_index(drop=True))
         assert trace == ["leaf", "source", "left", "right", "root"]
