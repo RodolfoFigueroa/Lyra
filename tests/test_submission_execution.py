@@ -249,3 +249,42 @@ def test_worker_failure_lifecycle(
         assert error["dependency_path"] == ["hybrid", "measure"]
         assert events[-1][0] == "close"
         assert not events[-1][1].open
+
+
+def test_http_publication_supplies_a_later_python_metric(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = []
+    plugins = definitions(events)
+    _, runtime = install_definitions(tmp_path, monkeypatch, plugins)
+    runtime.jobs.enqueue = Mock()
+    inputs = {"places": {"provider": "source", "ids": ["a", "b"]}}
+    for reuse in (True, False):
+        assert asyncio.run(
+            submit(
+                runtime, "http", {"metric": "hybrid", "inputs": inputs, "reuse": reuse}
+            )
+        )
+        envelope = runtime.jobs.enqueue.call_args.args[0]
+        native_job(monkeypatch, job_id=envelope.job_id)
+        events.clear()
+        assert worker.run_metric_task(envelope.model_dump(mode="json")) == {
+            "job_id": envelope.job_id
+        }
+        assert [name for name, _ in events].count("measure") == 1
+        assert read_retained(envelope.job_id).tables["flags"].value.tolist() == [2, 2]
+
+    runner = LocalRunner.from_definitions(
+        plugins, result_store_path=runtime.config.result_store_path
+    )
+    events.clear()
+    reused = runner.run("receiving", inputs=inputs)
+    assert reused.report.root_node.outcome == "executed"
+    assert any(
+        node.node_id == "measure" and node.outcome == "reused"
+        for node in reused.report.nodes
+    )
+    assert "measure" not in [name for name, _ in events]
+    fresh = runner.run("receiving", inputs=inputs, reuse=False)
+    assert [name for name, _ in events].count("measure") == 1
+    assert_logical_equal(reused.tables["total"], fresh.tables["total"])

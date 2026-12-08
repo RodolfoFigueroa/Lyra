@@ -140,7 +140,9 @@ def assert_public_job_identity(
     )
 
 
-@pytest.mark.parametrize("boundary", ["setup", "values", "publication", "commit"])
+@pytest.mark.parametrize(
+    "boundary", ["setup", "values", "reference", "publication", "commit"]
+)
 def test_worker_persistence_failure_uses_failed_job_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str, database: Database
 ) -> None:
@@ -167,6 +169,8 @@ def test_worker_persistence_failure_uses_failed_job_path(
         database.connection.execute.side_effect = inject
     elif boundary == "publication":
         fail_insert(database, monkeypatch, "final_results", cause)
+    elif boundary == "reference":
+        monkeypatch.setattr(SQLiteStore, "read_registration", Mock(side_effect=cause))
     else:
         writer = {
             "setup": SQLiteStore,
@@ -179,6 +183,9 @@ def test_worker_persistence_failure_uses_failed_job_path(
         )
     with pytest.raises(GraphExecutionError) as caught:
         worker.run_metric_task(envelope.model_dump(mode="json"))
+    assert caught.value.job_id == native.id
+    assert caught.value.provenance is not None
+    assert not caught.value.provenance.execution.succeeded
     assert caught.value.__cause__ is not None
     assert caught.value.__cause__.__cause__ is cause
     failed = FailedJobResult.model_validate(native.meta["failure"])
@@ -187,6 +194,10 @@ def test_worker_persistence_failure_uses_failed_job_path(
         successful_result(failed)
     assert not native.meta["execution"]["succeeded"]
     assert not database.rows.get("final_results")
+    assert not database.rows.get("stored_results")
+    assert all(
+        row["status"] == "failed" for row in database.rows.get("terminal_jobs", [])
+    )
     persistence_error = caught.value.__cause__
     assert persistence_error is not None
     assert isinstance(persistence_error, ExecutionPersistenceError)

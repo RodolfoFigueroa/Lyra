@@ -43,7 +43,7 @@ def prepare_execution(
         PreparationError: If identity, selections, or parameters are invalid.
     """
     raw = (
-        request.model_dump()
+        request.model_dump(exclude={"reuse"})
         if isinstance(request, ExecutionRequest | JobCreateRequest)
         else dict(request)
     )

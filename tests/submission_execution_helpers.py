@@ -9,6 +9,7 @@ from pydantic import Field
 from shapely.geometry import Point
 from typing_extensions import override
 
+from lyra.contracts.origins import Origin
 from lyra.sdk import (
     Dependency,
     Input,
@@ -79,6 +80,7 @@ def resources(
 
     class Source(LocationProvider):
         id = "source"
+        origins = (Origin(id="fixture", revision="1"),)
         code_revision = "1"
         schema = RECORDS
         memory: Annotated[Memory, Resource("memory")]

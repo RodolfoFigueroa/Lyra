@@ -2,7 +2,6 @@
 
 import asyncio
 from pathlib import Path
-from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
@@ -126,20 +125,26 @@ def test_submission_carries_route_defaults_through_worker_preflight(
     accepting = False
     seen: list[BoundInvocation] = []
 
+    class PreflightCompleteError(Exception):
+        pass
+
     def preflight(
-        executor: GraphExecutor, plan: PreparedExecution, *, report: ReportCollection
-    ) -> SimpleNamespace:
+        executor: GraphExecutor,
+        plan: PreparedExecution,
+        *,
+        report: ReportCollection,
+        **_options: bool,
+    ) -> None:
         # This phase verifies the worker acceptance boundary; routing execution is
         # deliberately outside this test's boundary.
         assert len(report.job_id) == 32
         seen.append(executor.validate_plan(plan))
-        return SimpleNamespace(committed_report=SimpleNamespace(job_id=report.job_id))
+        raise PreflightCompleteError
 
     monkeypatch.setattr(GraphExecutor, "execute", preflight)
     native_job(monkeypatch, job_id=envelope.job_id)
-    result = worker.run_metric_task(envelope.model_dump(mode="json"))
-    assert result["job_id"] == envelope.job_id
-    assert len(str(result["job_id"])) == 32
+    with pytest.raises(PreflightCompleteError):
+        worker.run_metric_task(envelope.model_dump(mode="json"))
     assert len(seen) == 1
     route = seen[0].dependencies["left"].locations["places"].upstream
     assert route is not None

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, TypedDict, Unpack
+from typing import TYPE_CHECKING, Any
 
 from redis.exceptions import RedisError
 
@@ -35,12 +35,6 @@ class MetricPayloadValidationError(Exception):
         """Initialize the exception with API-compatible validation errors."""
         self.errors = errors
         super().__init__("metric payload validation failed")
-
-
-class BuildSubmissionOptions(TypedDict):
-    """Identifier for persisted job records."""
-
-    job_id: str
 
 
 class UnknownMetricError(Exception):
@@ -77,12 +71,15 @@ def job_links(job_id: str) -> JobLinks:
 def _build_submission_record(
     catalog: Catalog,
     plan: PreparedExecution,
-    **options: Unpack[BuildSubmissionOptions],
+    *,
+    job_id: str,
+    reuse: bool,
 ) -> JobEnvelope:
     entry = catalog.compiled.graph.nodes[plan.node]
     return JobEnvelope(
-        job_id=options["job_id"],
+        job_id=job_id,
         accepted=AcceptedJob(
+            reuse=reuse,
             plan=WorkerRequest.from_plan(plan),
             catalog_fingerprint=catalog.discovery.fingerprint,
             plugin=catalog.compiled.manifests[entry.distribution].plugin,
@@ -119,7 +116,9 @@ async def submit_job(
         ) from exc
     factory = job_id_factory or new_job_id
     job_id = factory()
-    envelope = _build_submission_record(catalog, plan, job_id=job_id)
+    envelope = _build_submission_record(
+        catalog, plan, job_id=job_id, reuse=request.reuse
+    )
     try:
         await asyncio.to_thread(jobs.enqueue, envelope)
     except RedisError as exc:

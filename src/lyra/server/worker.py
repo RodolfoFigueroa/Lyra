@@ -2,7 +2,7 @@
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,8 +11,10 @@ from redis.exceptions import RedisError
 from rq import get_current_job
 from rq.job import Job
 
+from lyra.contracts.accepted import PreparedExecution, WorkerRequest
 from lyra.contracts.config import JobsConfig, LyraConfig
 from lyra.contracts.errors import (
+    ExecutionPersistenceError,
     LocationAcquisitionError,
     LocationProviderContractError,
     LocationSelectionError,
@@ -34,11 +36,13 @@ from lyra.runtime.execution import (
     GraphExecutor,
     PlanValidationError,
 )
+from lyra.runtime.persistence import persistence_boundary
 from lyra.runtime.planning.computation import executable_contract
 from lyra.runtime.planning.preparation import prepare_execution
 from lyra.runtime.provider_records import ProviderRecords
+from lyra.runtime.publication import commit_evaluation
 from lyra.runtime.report_collection import ReportCollection
-from lyra.runtime.session_memo import SessionMemo
+from lyra.runtime.session_memo import MemoOwner, SessionMemo
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.server.registry import Catalog
 from lyra.server.terminal_jobs import job_outcome
@@ -337,22 +341,18 @@ class BoundPlanError(ValueError):
     """The worker cannot honor an accepted computation binding."""
 
 
-def _execute_bound_job(
-    job: JobEnvelope, native: Job, runtime: WorkerRuntime
-) -> JsonObject:
-    """Prepare normalized values against the compatible live worker catalog.
+def _revalidate_plan(plan: WorkerRequest, catalog: Catalog) -> PreparedExecution:
+    """Prepare the pinned request against the installed catalog.
 
     Returns:
-        The committed job ID in the RQ return payload.
+        The compatible live execution plan.
 
     Raises:
-        BoundPlanError: If this installation cannot honor the accepted computation.
-        RuntimeError: If execution did not publish a terminal result description.
+        BoundPlanError: If the worker cannot honor the accepted bindings.
     """
-    plan = job.accepted.plan
     try:
         live = prepare_execution(
-            runtime.catalog.compiled,
+            catalog.compiled,
             plan.request.submission_payload(),
             normalized_uses=plan.parameter_uses,
         )
@@ -380,29 +380,59 @@ def _execute_bound_job(
     ):
         msg = "Selected computation differs from acceptance"
         raise BoundPlanError(msg)
+    return live
+
+
+def _execute_bound_job(
+    job: JobEnvelope, native: Job, runtime: WorkerRuntime
+) -> JsonObject:
+    live = _revalidate_plan(job.accepted.plan, runtime.catalog)
     report = ReportCollection(native.id)
     progress = WorkerProgress(native.id, runtime.config.jobs)
     with SQLiteStore(runtime.config.result_store_path) as store:
+        memo = SessionMemo(runtime.config.worker.session_cache_bytes)
         executor = GraphExecutor(
             runtime.catalog.compiled,
             lambda node: build_run_context(native.id, node=node, progress=progress),
             runtime.config.resources,
             provider_records=ProviderRecords(store),
-            retain_result=True,
-            memo=SessionMemo(runtime.config.worker.session_cache_bytes),
-            on_publish=lambda conn, observations: job_outcome(
-                native, JobRunProvenance(accepted=job.accepted, execution=observations)
-            ).publish(conn, store.layout.terminal_jobs),
+            memo=memo,
         )
+        committed = False
         try:
-            outcome = executor.execute(live, report=report)
-            if outcome.committed_report is None:
-                message = "Executor did not retain the terminal result"
-                raise RuntimeError(message)
-            return {"job_id": outcome.committed_report.job_id}
+            with memo.evaluating(MemoOwner(), store):
+                outcome = executor.execute(
+                    live, report=report, reuse=job.accepted.reuse, transient=True
+                )
+            terminal_provenance = JobRunProvenance(
+                accepted=job.accepted, execution=outcome.provenance.execution
+            )
+            with persistence_boundary(native.id):
+                commit_evaluation(
+                    store,
+                    runtime.catalog.compiled,
+                    outcome,
+                    report.complete(),
+                    lambda connection: job_outcome(native, terminal_provenance).publish(
+                        connection, store.layout.terminal_jobs
+                    ),
+                )
+        except ExecutionPersistenceError as cause:
+            error = GraphExecutionError(live.node, (live.node,), cause)
+            error.job_id = native.id
+            provenance = executor.provenance
+            if provenance is not None:
+                error.provenance = replace(
+                    provenance, execution=replace(provenance.execution, succeeded=False)
+                )
+            raise error from cause
+        else:
+            committed = True
+            return {"job_id": native.id}
         finally:
+            memo.clear()
             progress.flush_progress()
-            _capture_observations(native, executor)
+            _capture_observations(native, executor, committed=committed)
             try:
                 native.save_meta()
             except RedisError:
@@ -411,11 +441,14 @@ def _execute_bound_job(
                 )
 
 
-def _capture_observations(native: Job, executor: GraphExecutor) -> None:
-    if executor.provenance is not None:
-        native.meta["execution"] = TypeAdapter(
-            type(executor.provenance.execution)
-        ).dump_python(executor.provenance.execution, mode="json")
+def _capture_observations(
+    native: Job, executor: GraphExecutor, *, committed: bool
+) -> None:
+    if (provenance := executor.provenance) is not None:
+        execution = replace(provenance.execution, succeeded=committed)
+        native.meta["execution"] = TypeAdapter(type(execution)).dump_python(
+            execution, mode="json"
+        )
 
 
 def persist_failed_job(native: Job, payload: JsonObject | None = None) -> bool:

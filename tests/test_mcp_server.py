@@ -2112,6 +2112,7 @@ def test_mcp_discovery_and_result_preserve_canonical_or_null_units(
             "parameters": {},
         },
         {"metric": "report", "inputs": {}, "parameters": {}, "extra": True},
+        {"metric": "report", "reuse": "false"},
     ],
 )
 def test_submission_envelope_validation(arguments: dict[str, Any]) -> None:
@@ -2119,7 +2120,7 @@ def test_submission_envelope_validation(arguments: dict[str, Any]) -> None:
     assert (
         set(schema["properties"])
         == set(JobCreateRequest.model_fields)
-        == {"metric", "inputs", "parameters", "interventions"}
+        == {"metric", "inputs", "parameters", "interventions", "reuse"}
     )
     assert schema["required"] == ["metric"]
     backend = FakeMCPBackend([])

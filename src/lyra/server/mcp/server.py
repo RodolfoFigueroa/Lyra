@@ -338,6 +338,8 @@ def create_mcp_app(
         interventions: Annotated[
             list[InterventionSpec], JobCreateRequest.model_fields["interventions"]
         ] = _EMPTY_ARRAY,
+        *,
+        reuse: Annotated[bool, JobCreateRequest.model_fields["reuse"]] = True,
     ) -> RunMetricOutput:
         """Submit once with optional inputs, parameters, and inline interventions.
 
@@ -350,7 +352,7 @@ def create_mcp_app(
         Returns:
             The requested domain response.
         """
-        del metric, inputs, parameters, interventions
+        del metric, inputs, parameters, interventions, reuse
         return await tools.run_metric(_arguments(JobCreateRequest), backend)
 
     @server.tool(annotations=read_only)

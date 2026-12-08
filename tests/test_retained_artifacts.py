@@ -114,6 +114,7 @@ def test_required_publication_failure_fails_job_and_closes_store(
     assert native.meta["failure"]["error"]["type"] == "worker"
     assert not native.meta["execution"]["succeeded"]
     assert not database.rows.get("final_results")
+    assert not database.rows.get("stored_results")
     assert [row["status"] for row in database.rows["terminal_jobs"]] == ["failed"]
     # Both the executor store and the independent failure transaction closed.
     assert database.engine.dispose.call_count == 2

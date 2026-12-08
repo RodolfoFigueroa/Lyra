@@ -145,6 +145,26 @@ def publish_evaluation(
 
     Returns:
         The committed result and its durable address.
+    """
+    report = outcome.report_state.complete()
+    projection = commit_evaluation(store, catalog, outcome, report)
+    return RunResult(
+        outcome.copy_outputs(),
+        RunMetadata.model_validate(
+            projection.model_dump() | {"store_path": store.path}
+        ),
+        report.model_copy(deep=True),
+    )
+
+
+def commit_evaluation(
+    store: SQLiteStore,
+    catalog: CompiledCatalog,
+    outcome: ExecutionOutcome,
+    report: ExecutionReport,
+    on_publish: Callable[[sa.Connection], None] | None = None,
+) -> PublicDescription:
+    """Return verified metadata after committing the evaluation and terminal callback.
 
     Raises:
         ValueError: If the outcome lacks transient evaluation evidence.
@@ -153,10 +173,9 @@ def publish_evaluation(
     if capture is None or capture.root is None or capture.memo is None:
         msg = "Missing evaluation evidence"
         raise ValueError(msg)
-    report = outcome.report_state.complete()
     with store.transaction() as connection:
         matching = _publish_backing(store, connection, catalog, outcome, report)
-        projection = FinalSelection(
+        return FinalSelection(
             outcome.metadata,
             report.request,
             capture.root,
@@ -166,14 +185,7 @@ def publish_evaluation(
                 if item.invocation == capture.root_identity
             },
             matching,
-        ).write(store, connection, catalog, report)
-    return RunResult(
-        outcome.copy_outputs(),
-        RunMetadata.model_validate(
-            projection.model_dump() | {"store_path": store.path}
-        ),
-        report.model_copy(deep=True),
-    )
+        ).write(store, connection, catalog, report, on_publish)
 
 
 def publish_named_evaluation(

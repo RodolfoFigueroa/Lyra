@@ -55,6 +55,7 @@ class AcceptedJob(BaseModel):
         """Return independent values captured at construction."""
         return deepcopy(value)
 
+    reuse: bool = Field(default=True, strict=True)
     plan: WorkerRequest
     catalog_fingerprint: str = Field(min_length=1)
     plugin: PluginInfo
@@ -241,6 +242,9 @@ class ResultOutputMetadata(ResultOutputStatistics):
 class JobCreateRequest(StrictBaseModel):
     """Shared request for submitting a job through REST or MCP."""
 
+    reuse: bool = Field(
+        default=True, strict=True, description="Reuse matching computations."
+    )
     metric: str = Field(min_length=1, description="Metric name to execute.")
     inputs: dict[str, JsonValue] = Field(
         default_factory=dict, description="Named input selections."

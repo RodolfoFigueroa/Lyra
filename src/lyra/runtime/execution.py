@@ -464,9 +464,6 @@ class GraphExecutor:
     provider_records: ProviderRecords | None = field(default=None, kw_only=True)
 
     retain_result: bool = field(default=False, kw_only=True)
-    on_publish: Callable[[sa.Connection, ExecutionObservations], None] | None = field(
-        default=None, kw_only=True
-    )
 
     def _memo_for(
         self, completed: RunState, bound: BoundInvocation | None
@@ -1544,15 +1541,6 @@ class GraphExecutor:
                         store.publish_intervention_validation(
                             validation.scope.validation_key, connection=connection
                         )
-                if self.on_publish is not None:
-                    self.on_publish(
-                        connection,
-                        ExecutionObservations(
-                            tuple(completed.native_inputs),
-                            tuple(completed.observations),
-                            succeeded=True,
-                        ),
-                    )
 
             projection = FinalSelection(
                 metadata,
