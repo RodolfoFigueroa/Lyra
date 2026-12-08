@@ -5,13 +5,16 @@ Lyra evaluates graphs of spatial metrics for different scenarios. In interventio
 ## Language
 
 **Intervention**:
-A change to a location provider's baseline data, consisting of additions with their required attributes, removals, or both.
+A change to a location provider's baseline data, consisting of additions with their required attributes, removals, or both. Equivalent changes to the same catalog can carry different IDs and revisions in their evaluation reports.
 
 **Scenario**:
 The baseline with a particular set of **interventions** applied. Two scenarios can share inputs or computed values.
 
 **Forward evaluation**:
-The computation of requested metric outputs for a given **scenario**, input selection, and parameters.
+The computation of the outputs of one or more **evaluation targets** for a given **scenario**.
+
+**Evaluation target**:
+A request for a metric with its input selection and parameters. In a multi-target **forward evaluation**, the caller gives each target a unique name for identifying its outputs and failures.
 
 **Evaluation session**:
 The scope in which successive **forward evaluations** can share resources and matching computation values. Each evaluation sees only its own **scenario**.
@@ -20,7 +23,10 @@ The scope in which successive **forward evaluations** can share resources and ma
 The description of a computation and the effective inputs that determine its logical value, including relevant dependencies and source context.
 
 **Origin**:
-A declaration of an external data source read by a metric or provider. A supplied revision identifies fixed contents for that source, while an omitted revision leaves the observed version unknown.
+A declaration of an external data source read by a metric or provider. A supplied revision identifies fixed contents for that source.
+
+**Unversioned read**:
+A read of an **origin** for which the **forward evaluation** has neither a declared revision nor equivalent evidence identifying the version actually read.
 
 **Mutable source**:
 A source whose records or membership can change between reads at the same path, table name, or other reference. A read of a particular immutable version or snapshot of that source can still supply a stable input to a **forward evaluation**.

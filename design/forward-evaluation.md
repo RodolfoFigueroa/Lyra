@@ -62,7 +62,7 @@ The default RAM budget is **256 MiB (268,435,456 bytes) per session**. Set `sess
 
 Estimate size once per RAM admission decision, including key and entry overhead, column data, indexes, string contents and geometry coordinates. Store the estimate. Use `collections.OrderedDict` and a byte counter. Move memory hits to the most-recently-used end and evict oldest entries first. A newly computed reusable unit larger than the entire RAM budget goes directly to a session spill file without displacing existing entries. Later evaluations in the same session can reuse that file before publication. Before eviction, secure the value for live owners as specified below. Subtract its stored size only when released. On spill failure keep the memory entry and its charge. Release remaining memo entries at session close.
 
-Successful intervention membership checks can use the same budget. Check that additions are absent and removals present in the base dataset. With reuse enabled, skip the lookup only for the same provider, source revision and intervention. An uncertain baseline requires a fresh lookup. Report whether the check ran.
+Successful intervention membership checks can use the same budget. Check that additions are absent and removals present in the base dataset. With reuse enabled, a prior successful check covers the same provider, verified baseline and equivalent intervention contents (1.4). An uncertain baseline requires a fresh lookup. Report whether the check ran.
 
 ### C. Transient evaluation and explicit publication
 
@@ -70,8 +70,8 @@ Open a session with `runner.session()`, which takes no arguments and inherits th
 
 | Operation | Result and lifetime |
 | --- | --- |
-| `session.evaluate(...)` | Returns an `EvaluationResult` with inspectable `.tables` and `.report` and no required store path. Both remain readable after close while the caller holds the result. |
-| `session.publish(result)` | Accepts one `EvaluationResult` from this open session and returns a committed `RunResult` with tables, report and `.metadata.store_path`. Retrieval survives session close. |
+| `session.evaluate(...)` | Returns an `EvaluationResult` with an inspectable report and outputs. A single-metric result exposes `.tables`. A multi-target result exposes tables by target name (1.6). Outputs and report remain readable after close while the caller holds the result. |
+| `session.publish(result)` | Accepts one `EvaluationResult` from this open session and returns a committed `RunResult` with outputs, report and `.metadata.store_path`. Retrieval survives session close. |
 | `runner.run(...)` | Opens a session, evaluates, publishes, and closes. Returns the published `RunResult` only on success. |
 
 An open session raises `ValueError` for another session's result, even on the same runner. A closed session raises `RuntimeError` for evaluate or publish. Closing the originating session ends the result's publication opportunity.
@@ -117,21 +117,39 @@ Phase 1 retains published results and their backing values for the lifetime of t
 
 ## 1.4 — Scenario and computation identity
 
-**Assessed baseline, proposed refinements.** Use conservative identities and the canonical key in 1.1. Determine whether identical intervention contents under different labels can share work. Decide how to encode the baseline, additions, removals, attributes, parameters and dependencies. Keep provenance and result ownership separate from value identity. Finer invalidation must preserve dependence on shared inputs and scale to many neighboring scenarios over large intervention universes. The equivalence representation and invalidation algorithm are open.
+**Accepted intervention equivalence.** For the same verified baseline and target catalog, two interventions are equivalent when they remove the same location IDs and add the same location IDs with identical validated geometries and attributes. Submission order is immaterial. Each report retains the submitted intervention ID and revision. With the other effective inputs fixed, a computation can reuse a matching value across differently named interventions. [Intervention equivalence decision](adr/0006-intervention-content-for-reuse.md)
+
+For example, `parks-draft` and `parks-final` can share an accessibility computation when both make the same changes. Changing an added site's capacity makes the interventions different. Reuse of any individual computation then depends on which inputs determine its value, including shared inputs.
+
+**Accepted geometry rule.** Choosing a different starting vertex for the same polygon ring preserves intervention equivalence. Prefer Shapely or GeoPandas operations for geometry normalization, comparison and encoding, and the existing Lyra computation key for hashing.
+
+**Proposed.** Use Shapely's normalized polygon for validation, execution and encoding in the identity. This gives a metric that inspects the first coordinate the same input for either ring start. Normalization also gives reversed rings a consistent order and preserves extra vertices along an edge. The proposed scope is polygonal additions. [Shapely normalization](https://shapely.readthedocs.io/en/stable/reference/shapely.normalize.html)
+
+**Open.** Choose the canonical encoding of the baseline and validated changes and settle which other geometry differences preserve equivalence. Specify how effective parameters and dependencies contribute to each computation's identity and how to identify affected computations across neighboring scenarios over large intervention universes.
 
 ## 1.5 — Source revisions and snapshots
 
+Production pipelines are expected to use versioned inputs. Development and small scratch pipelines are the main workloads for unversioned inputs.
+
 **Accepted for cross-evaluation reuse.** An origin names a direct external source of a metric or provider. With an explicit revision, Lyra trusts the author's promise that the ID and revision identify fixed contents. Omitting the revision (`revision=None`) supplies no guarantee across reads. A provider may separately establish the version actually read, for example by binding its reads to an identified immutable snapshot. [Source revision decision](adr/0005-origin-revision-for-reuse.md)
 
-Evaluation can proceed without version evidence and share a computed dependency among its consumers in that evaluation. On the next evaluation, repeat affected membership checks and recompute records and downstream values that depend on the unversioned read. The rule applies to session memory, spill files and durable storage.
+For example, a provider could read a publisher's manifest that points to the current schools release. The release ID in that manifest and access to that immutable release could supply evidence about the rows the provider reads. A provider configured directly for a fixed release already has the author's revision declaration.
 
-**Open.** Specify how providers bind evidence to reads, when a session refreshes it, and how publication represents reads whose source version is unknown. Snapshot mechanisms, change detection and consistency across multiple reads or providers remain open. Sections 1.1 and 1.4 also need a reuse policy for omitted implementation revisions on metrics, location operations and providers.
+**Accepted for unversioned reads.** An evaluation can share one read among its consumers. Independent reads remain distinct even within that evaluation. On the next evaluation, repeat affected membership checks and recompute records and downstream values that depend on the unversioned read. The rule applies to session memory, spill files and durable storage.
+
+Publication preserves the exact captured inputs and outputs and reports the source version as unknown. If two evaluations read school capacities of 400 and 450, reopening each publication must recover its own capacity and score, whichever evaluation was published first. Phase 1 accepts duplicate storage across publications of unversioned reads. Cross-publication deduplication for these reads is deferred.
+
+**Open.** Specify how providers bind version evidence to reads and when a session refreshes it. Snapshot mechanisms, change detection and consistency across multiple reads or providers remain open. Today's provider records, operation correspondences and metric outputs all treat omitted implementation revisions as stable. Phase 1 still needs to decide what an omission guarantees across evaluations for all three, at both full and per-location granularity where applicable. [Current cache identity contract](../docs/src/content/docs/concepts/caching.md)
 
 ## 1.6 — Multi-target evaluation
 
-**Accepted failure behavior.** A multi-target request returns one publishable result only when every requested target succeeds. If accessibility finishes and cost fails, the caller receives an error identifying the failed target and, for a dependency failure, the failing dependency. There is no partial result to publish. Callers who want independent outcomes can issue separate evaluations in the same session.
+**Accepted target names.** In a multi-target request the caller gives each target a unique name. For example, `walk_15` and `walk_30` can request the registered metric `accessibility` with different cutoffs. Both expose the metric's declared table `scores`, accessible as `result.targets["walk_15"].tables["scores"]` and `result.targets["walk_30"].tables["scores"]`. If two names resolve to the same computation identity, the evaluator can compute the value once and expose it under both names.
 
-**Open.** Define the request and result shapes, binding and deduplication for targets with different parameters or input selections, and the representation of multiple targets in one publication. A shared dependency closure could serve both ordinary analyses and optimizer requests for objective and constraint metrics.
+**Accepted failure behavior.** A multi-target request returns one publishable result only when every requested target succeeds. An error identifies the failing target by its caller-chosen name and, for a dependency failure, identifies the failing dependency. Callers who want independent outcomes can issue separate evaluations in the same session.
+
+**Proposed request shape.** The single-metric form in 1.3.E returns tables by their declared output names. A caller may instead pass a `targets` mapping with the metric, inputs and parameters for each name. Interventions and the reuse flag apply to the whole request. With one entry in the mapping, the caller still looks up the result by its target name. This lets a program build requests from a variable-length list and use the same lookup for one or several entries.
+
+**Open.** Confirm the request shape and specify how published reports and retrieval represent the targets. Define how to plan shared dependencies across different target bindings.
 
 ## 1.7 — Semantic safeguards and optional acceleration
 
@@ -152,12 +170,14 @@ Evaluation can proceed without version evidence and share a computed dependency 
 | Result ownership | Publish after eviction and retrieve after close. Drop A while B shares a value, evict it and publish B. Check spill-directory cleanup on normal and exceptional close. Read a transient result after close and check that another session from the same runner rejects publication. |
 | Atomicity and retry | Exercise cleanup on evaluation failure. Fail a report write after writing a new intermediate. Check that neither the result nor the intermediate became visible, prior values remain readable, and retry succeeds in the same session. |
 | Source validity | Use an in-process provider with an explicit fixed revision, then omit the revision and supply no snapshot evidence. Across evaluations, verify matching values can be reused for the fixed release and that membership and dependent values are recomputed when the version is unknown. Exercise a metric that reads an unversioned origin directly as well as one that consumes the provider. |
-| Multi-target failure | Let accessibility succeed and a dependency of cost raise. Verify the error identifies cost and its dependency and the caller receives no publishable result. |
+| Unversioned publication | Read 400 and 450 in separate evaluations of an in-process provider, publish in reverse order, close the session, and reopen both. Each publication must recover its captured inputs and outputs and report an unknown source version. |
+| Intervention equivalence | Rename an intervention, reorder its actions, or rotate a polygon ring's starting vertex against the same verified baseline. Verify reuse, each report's submitted identity and agreement with fresh evaluation. Change a capacity that affects a target and verify its result reflects the change. |
+| Named targets | Request two cutoffs of accessibility and retrieve each score by target name. Give identical requests two names and check that both expose the result. If a dependency of one target raises, the error identifies that target by name and its failing dependency, and the caller receives no publishable result. |
 | Session memory and spill | Measure RAM growth over many evaluations. Compare time and peak memory for repeated small per-location hits and eviction of a large full-invocation table, once with a verified durable copy and once with a required spill. With a fixed source and an oversized table, check that a second evaluation in the session can reuse the spill before publication, and that a fresh session must compute the unpublished value again. |
 
 ## Where to resume the design interview
 
-How should a publication identify a read from a mutable source whose version is unknown (1.3, 1.5)? When may two differently named interventions share computed values (1.4)? How should a caller distinguish two requests for the same metric with different parameters in one evaluation (1.6)?
+When a provider can resolve a changing source to an immutable release, how long should the evaluation use that release (1.5)? Which rule for omitted implementation revisions should apply across all kinds of stored values (1.1, 1.5)? Should polygonal additions use Shapely's normalized form during execution and identity construction (1.4)? Should the named-target request and result shapes apply to a single entry as well (1.6)?
 
 Source validity constrains equivalence and safe invalidation in 1.4. Use concrete provider and target contracts when deciding which selector or acceleration changes are safe in 1.7. Choose benchmark thresholds and the completion gate in 1.8 once the behaviors and representative workloads are defined.
 
