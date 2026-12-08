@@ -11,6 +11,7 @@ from typing_extensions import override
 from lyra.contracts.errors import (
     ExecutionPersistenceError,
     LocationInputUnavailableError,
+    ResultNotFoundError,
 )
 from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.provider_scope import RecordReferences
@@ -523,3 +524,67 @@ def test_effective_input_capture_preserves_base_selection(tmp_path: Path) -> Non
         assert inputs.frame(connection, selected.selections["right"]).empty
         assert ProviderRecords(reopened).lookup(provider, ["new"]).empty
     assert not events
+
+
+def test_target_location_input_selections(tmp_path: Path) -> None:
+    @metric(
+        name="walk",
+        description="Walk scores",
+        granularity="per_location",
+        inputs={
+            "blocks": LocationDependency(provider="places", primary=True),
+            "schools": LocationDependency(provider="places"),
+        },
+        outputs={"scores": schema()},
+    )
+    def walk(blocks: gpd.GeoDataFrame, schools: gpd.GeoDataFrame) -> pd.DataFrame:
+        return pd.DataFrame(
+            {"location_id": blocks.location_id, "row_key": "one", "value": len(schools)}
+        )
+
+    path = tmp_path / "store"
+    runner = LocalRunner.from_definitions(
+        definitions([]) | {"walk": PluginDefinition(metrics=[walk])},
+        result_store_path=path,
+    )
+    selections = {
+        name: {
+            "blocks": {"provider": "places", "ids": blocks},
+            "schools": {"provider": "places", "ids": [name]},
+        }
+        for name, blocks in (("north", ["a"]), ("south", ["b"]), ("empty", []))
+    }
+    saved = runner.run(
+        targets={
+            name: {"metric": "walk", "inputs": inputs}
+            for name, inputs in selections.items()
+        }
+    )
+    job = saved.metadata.job_id
+    positional = runner.run("walk", inputs=selections["north"])
+    path.touch()
+    with ResultStore.open(path) as store:
+        for name, ids in (("north", ["a"]), ("south", ["b"]), ("empty", [])):
+            assert (
+                store.read_table(job, "scores", target=name).location_id.tolist() == ids
+            )
+            assert (
+                store.read_location_input(
+                    job, "blocks", target=name
+                ).location_id.tolist()
+                == ids
+            )
+            inputs = store.describe(job, target=name).location_inputs
+            assert inputs["blocks"].availability == "available"
+            assert inputs["schools"].availability == (
+                "available" if ids else "not_materialized"
+            )
+        with pytest.raises(LocationInputUnavailableError):
+            store.read_location_input(job, "schools", target="empty")
+        with pytest.raises(ResultNotFoundError):
+            store.read_location_input(job, "blocks")
+        job = positional.metadata.job_id
+        assert store.read_table(job, "scores").location_id.tolist() == ["a"]
+        assert store.read_location_input(job, "blocks").location_id.tolist() == ["a"]
+        with pytest.raises(ResultNotFoundError):
+            store.read_table(job, "scores", target="north")

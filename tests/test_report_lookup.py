@@ -71,6 +71,7 @@ def test_report_is_independent_of_jobs_values_and_plugins(
         report = reader.read_report(expected.job_id)
         assert report == expected
         assert report.nodes is report.nodes
+        assert isinstance(report, ExecutionReport)
         report.request.parameters.clear()
         report.nodes[0].parameters.clear()
         report.nodes[0].outputs["a"].table_schema.columns.clear()

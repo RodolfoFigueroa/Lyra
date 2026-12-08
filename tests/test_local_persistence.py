@@ -12,6 +12,7 @@ from sqlalchemy.sql.dml import Insert
 from lyra.contracts.errors import ExecutionPersistenceError, ReportNotFoundError
 from lyra.contracts.inspection import MAX_INSPECTION_BYTES
 from lyra.contracts.references import validate_job_id
+from lyra.contracts.reports import ExecutionReport
 from lyra.runtime import local
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.metric_tables import MetricTables
@@ -317,5 +318,6 @@ def test_large_reports_and_many_executions_share_immutable_values(
             report = reader.read_report(result.metadata.job_id)
             restored = reader.read_result(result.metadata.job_id)
         assert report == result.report == restored.report
+        assert isinstance(report, ExecutionReport)
         assert report.request.parameters["items"] == items
         assert restored.tables["answer"].value.tolist() == [1]

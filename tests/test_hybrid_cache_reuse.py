@@ -11,6 +11,7 @@ import pytest
 
 from lyra.contracts.accepted import PreparedExecution
 from lyra.contracts.metric_scope import Granularity
+from lyra.contracts.reports import ExecutionReport
 from lyra.runtime import locations
 from lyra.runtime.execution import ExecutionOutcome, GraphExecutor
 from lyra.runtime.local import LocalRunner
@@ -401,6 +402,7 @@ def test_distinct_uses_report_overlapping_computation_reuse(
     assert_logical_equal(restored.tables["data"], result.outputs["data"])
     assert set(restored.tables["data"].location_id) == {"a", "b"}
     nodes = {node.use_id: node for node in report.nodes}
+    assert isinstance(report, ExecutionReport)
     root = nodes[report.root_use_id]
     main = nodes[root.inputs["area"].source_use_id]
     reference = nodes[root.inputs["reference_areas"].source_use_id]

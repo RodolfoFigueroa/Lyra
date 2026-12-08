@@ -5,7 +5,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 from shapely.errors import GEOSException
 from sqlalchemy import exc
 
@@ -17,7 +17,7 @@ from lyra.contracts.provider_scope import (
     ProviderScope,
 )
 from lyra.contracts.references import validate_job_id
-from lyra.contracts.reports import ExecutionReport, ReportOutput
+from lyra.contracts.reports import ExecutionReport, NamedExecutionReport, ReportOutput
 from lyra.contracts.results import LocationInputDescription
 from lyra.contracts.results import ResultDescription as PublicResultDescription
 from lyra.contracts.types import JsonObject
@@ -127,12 +127,23 @@ class ResultDescription(BaseModel):
         return names
 
 
+class NamedResultDescription(BaseModel):
+    """Caller names and the retained selections for each distinct report root."""
+
+    targets: dict[str, str] = Field(min_length=1)
+    roots: dict[str, ResultDescription]
+
+
+_DESCRIPTION = TypeAdapter(ResultDescription | NamedResultDescription)
+
+
 class ResultDescriptions:
     """Publish and reopen final selections using the shared value store."""
 
-    def __init__(self, store: "SQLiteStore") -> None:
+    def __init__(self, store: "SQLiteStore", *, target: str | None = None) -> None:
         """Borrow a store without acquiring resources."""
         self.store = store
+        self.target = target
 
     def publish(
         self,
@@ -153,10 +164,7 @@ class ResultDescriptions:
         )
 
     @staticmethod
-    def _check_pair(
-        description: ResultDescription, report: ExecutionReport
-    ) -> "ReportNode":
-        root = next(node for node in report.nodes if node.use_id == report.root_use_id)
+    def _check_pair(description: ResultDescription, root: "ReportNode") -> None:
         if description.outputs.keys() != set(description.output_names):
             msg = "Incomplete final output selections"
             raise DamagedDataError(msg)
@@ -173,25 +181,54 @@ class ResultDescriptions:
             msg = "Final description and report disagree"
             raise DamagedDataError(msg)
 
-        return root
+    def _target_description(
+        self, description: ResultDescription | NamedResultDescription
+    ) -> ResultDescription:
+        if isinstance(description, NamedResultDescription):
+            if self.target is None or self.target not in description.targets:
+                raise MissingValueError(self.target)
+            return description.roots[description.targets[self.target]]
+        if self.target is not None:
+            raise MissingValueError(self.target)
+        return description
 
-    @classmethod
-    def decode(cls, row: sa.RowMapping) -> tuple[ResultDescription, ExecutionReport]:
-        """Decode a retained pair and check its required execution relationships.
+    def _description(self, row: sa.RowMapping) -> ResultDescription:
+        return self._target_description(_DESCRIPTION.validate_json(row["description"]))
 
-        Returns:
-            Independent description and complete report values.
-
-        Raises:
-            DamagedDataError: If the pair's identities or descriptions disagree.
-        """
-        description = ResultDescription.model_validate_json(row["description"])
-        report = ExecutionReport.model_validate_json(row["report"])
+    def _report(
+        self,
+        row: sa.RowMapping,
+        description: ResultDescription | NamedResultDescription,
+    ) -> ExecutionReport | NamedExecutionReport:
+        if isinstance(description, NamedResultDescription):
+            report = NamedExecutionReport.model_validate_json(row["report"])
+            if (
+                description.targets != report.targets
+                or set(report.targets.values()) != description.roots.keys()
+            ):
+                msg = "Named result and report disagree"
+                raise DamagedDataError(msg)
+            nodes = {node.use_id: node for node in report.nodes}
+            for root, selection in description.roots.items():
+                self._check_pair(selection, nodes[root])
+        else:
+            report = ExecutionReport.model_validate_json(row["report"])
+            self._check_pair(description, report.root_node)
         if report.job_id != row["job_id"]:
             msg = "Final report identity differs from its record"
             raise DamagedDataError(msg)
-        cls._check_pair(description, report)
-        return description, report
+        return report
+
+    def _target_pair(
+        self, row: sa.RowMapping
+    ) -> tuple[ResultDescription, ExecutionReport]:
+        retained = _DESCRIPTION.validate_json(row["description"])
+        report = self._report(row, retained)
+        if isinstance(report, NamedExecutionReport):
+            if self.target not in report.targets or self.target is None:
+                raise MissingValueError(self.target)
+            report = report.for_target(self.target)
+        return self._target_description(retained), report
 
     def job_outputs(
         self, job_id: str, metric: str
@@ -203,7 +240,7 @@ class ResultDescriptions:
         """
         with self.store.engine.connect() as connection:
             row = self._result_record(connection, job_id)
-            description = ResultDescription.model_validate_json(row["description"])
+            description = self._description(row)
             if row["job_id"] != job_id or description.metric_name != metric:
                 msg = "Retained result differs from the accepted job"
                 raise DamagedDataError(msg)
@@ -218,12 +255,11 @@ class ResultDescriptions:
                 tables[name] = selected.frame()
             return tables, declarations
 
-    def read_report(self, job_id: str) -> ExecutionReport:
+    def read_report(self, job_id: str) -> ExecutionReport | NamedExecutionReport:
         """Return the retained report without reading output values."""
         with self.store.engine.connect() as connection:
             row = self._result_record(connection, job_id, include_report=True)
-        _, report = self.decode(row)
-        return report
+        return self._report(row, _DESCRIPTION.validate_json(row["description"]))
 
     def read(
         self, job_id: str, output_name: str | None = None
@@ -231,7 +267,7 @@ class ResultDescriptions:
         """Return selected native tables without decoding the complete report."""
         with self.store.engine.connect() as connection:
             row = self._result_record(connection, job_id)
-            description = ResultDescription.model_validate_json(row["description"])
+            description = self._description(row)
             return description, self._read_outputs(connection, description, output_name)
 
     @contextmanager
@@ -246,7 +282,7 @@ class ResultDescriptions:
         """
         with self.store.engine.connect() as connection:
             row = self._result_record(connection, job_id)
-            description = ResultDescription.model_validate_json(row["description"])
+            description = self._description(row)
             self._load_outputs(description, output_name)
             yield self._selection(connection, description, output_name)
 
@@ -364,7 +400,7 @@ class ResultDescriptions:
             _input_traversal(self.store, connection) as inputs,
         ):
             row = self._result_record(connection, job_id)
-            description = ResultDescription.model_validate_json(row["description"])
+            description = self._description(row)
             return self._inputs(connection, description, inputs)
 
     def input_selections(
@@ -376,7 +412,7 @@ class ResultDescriptions:
             MissingValueError: If the job has no input of this name.
         """
         row = self._result_record(connection, job_id)
-        description = ResultDescription.model_validate_json(row["description"])
+        description = self._description(row)
         bindings = self._inputs(connection, description, inputs)
         if name not in bindings.names:
             raise MissingValueError(name)
@@ -387,7 +423,7 @@ class ResultDescriptions:
         """Resolve a named output using only its retained metadata."""
         with self.store.engine.connect() as connection:
             row = self._result_record(connection, job_id)
-            description = ResultDescription.model_validate_json(row["description"])
+            description = self._description(row)
             self._load_outputs(description, name)
             self._check_output_metadata(connection, description, name)
 
@@ -417,7 +453,7 @@ class ResultDescriptions:
         """Return complete retained metadata without reading reports or value rows."""
         with self.store.engine.connect() as connection:
             row = self._result_record(connection, job_id)
-            description = ResultDescription.model_validate_json(row["description"])
+            description = self._description(row)
             self._load_outputs(description, None)
             for name in description.outputs:
                 self._check_output_metadata(connection, description, name)
@@ -486,7 +522,7 @@ class ResultDescriptions:
         with self.store.engine.connect() as connection:
             try:
                 row = self._result_record(connection, job_id, include_report=True)
-                description, report = self.decode(row)
+                description, report = self._target_pair(row)
                 return (
                     description,
                     report,
@@ -599,41 +635,12 @@ class _ResultPublication(ResultDescriptions):
 
         Returns:
             The independently owned public description.
-
-        Raises:
-            DamagedDataError: If registered and reported output schemas differ.
         """
         job_id = report.job_id
-        root = self._check_pair(description, report)
         with self.store.schema_transaction(connection) as writer:
-            self.store.register(writer, registrations)
-            for name, output in description.outputs.items():
-                self.store.read_registration(writer, output.registration_key)
-                self._selection(writer, description, name, check_overlap=True)
-            with _input_traversal(self.store, writer) as inputs:
-                projection = self._metadata(
-                    writer, inputs, description, job_id, verify_inputs=True
-                )
-            if any(
-                output.scope != root.outputs[name].scope
-                or not same_json(
-                    output.table_schema.model_dump(mode="json"),
-                    root.outputs[name].table_schema.model_dump(mode="json"),
-                )
-                for name, output in projection.outputs.items()
-            ):
-                msg = "Final output schema and report disagree"
-                raise DamagedDataError(msg)
-            if {
-                name: binding.provider_scope
-                for name, binding in root.inputs.items()
-                if binding.provider_scope is not None
-            } != {
-                name: retained.provider_scope
-                for name, retained in projection.location_inputs.items()
-            }:
-                msg = "Final location inputs and report disagree"
-                raise DamagedDataError(msg)
+            projection = self.verify_target(
+                writer, description, report.root_node, job_id, registrations
+            )
             writer.execute(
                 self.store.layout.final_results.insert(),
                 {
@@ -644,4 +651,51 @@ class _ResultPublication(ResultDescriptions):
             )
             if on_publish is not None:
                 on_publish(writer)
+        return projection
+
+    def verify_target(
+        self,
+        writer: sa.Connection,
+        description: ResultDescription,
+        root: "ReportNode",
+        job_id: str,
+        registrations: tuple["Registration", ...],
+    ) -> PublicResultDescription:
+        """Register and check a root's references before committing the job.
+
+        Returns:
+            Verified public metadata for this root.
+
+        Raises:
+            DamagedDataError: If the retained backing and report disagree.
+        """
+        self._check_pair(description, root)
+        self.store.register(writer, registrations)
+        for name, output in description.outputs.items():
+            self.store.read_registration(writer, output.registration_key)
+            self._selection(writer, description, name, check_overlap=True)
+        with _input_traversal(self.store, writer) as inputs:
+            projection = self._metadata(
+                writer, inputs, description, job_id, verify_inputs=True
+            )
+        if any(
+            output.scope != root.outputs[name].scope
+            or not same_json(
+                output.table_schema.model_dump(mode="json"),
+                root.outputs[name].table_schema.model_dump(mode="json"),
+            )
+            for name, output in projection.outputs.items()
+        ):
+            msg = "Final output schema and report disagree"
+            raise DamagedDataError(msg)
+        if {
+            name: binding.provider_scope
+            for name, binding in root.inputs.items()
+            if binding.provider_scope is not None
+        } != {
+            name: retained.provider_scope
+            for name, retained in projection.location_inputs.items()
+        }:
+            msg = "Final location inputs and report disagree"
+            raise DamagedDataError(msg)
         return projection

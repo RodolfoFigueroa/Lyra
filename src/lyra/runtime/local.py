@@ -34,12 +34,13 @@ from lyra.runtime.planning.preparation import (
     prepare_targets,
 )
 from lyra.runtime.provider_records import ProviderRecords
-from lyra.runtime.publication import publish_evaluation
+from lyra.runtime.publication import publish_evaluation, publish_named_evaluation
 from lyra.runtime.report_collection import ReportCollection
 from lyra.runtime.resources import SessionResources
 from lyra.runtime.results import (
     EvaluationResult,
     NamedEvaluationResult,
+    NamedRunResult,
     RunMetadata,
     RunResult,
 )
@@ -231,7 +232,16 @@ class LocalRunner:
         resources = SessionResources()
         memo = SessionMemo(self._session_cache_bytes)
 
-        def publish(outcome: ExecutionOutcome) -> RunResult:
+        def publish(
+            outcome: ExecutionOutcome | NamedExecutionOutcome,
+        ) -> RunResult | NamedRunResult:
+            if isinstance(outcome, NamedExecutionOutcome):
+                self._provenance = None
+                with (
+                    persistence_boundary(outcome.report.job_id),
+                    SQLiteStore(self._store_path) as store,
+                ):
+                    return publish_named_evaluation(store, self.catalog, outcome)
             try:
                 with (
                     persistence_boundary(outcome.job_id),
@@ -276,6 +286,7 @@ class LocalRunner:
         )
         return self._run(invocation, reuse=True)
 
+    @overload
     def run(
         self,
         metric: str,
@@ -284,7 +295,26 @@ class LocalRunner:
         parameters: Mapping[str, object] | None = None,
         interventions: Sequence[Intervention] | None = None,
         reuse: bool = True,
-    ) -> RunResult:
+    ) -> RunResult: ...
+
+    @overload
+    def run(
+        self,
+        *,
+        targets: Mapping[str, Mapping[str, object]],
+        interventions: Sequence[Intervention] | None = None,
+        reuse: bool = True,
+    ) -> NamedRunResult: ...
+
+    def run(
+        self,
+        metric: str | None = None,
+        *,
+        targets: Mapping[str, Mapping[str, object]] | None = None,
+        interventions: Sequence[Intervention] | None = None,
+        reuse: bool = True,
+        **bindings: Unpack[_MetricBindings],
+    ) -> RunResult | NamedRunResult:
         """Execute a public metric using JSON selections and parameter values.
 
         Omitted mappings and Python None use empty mappings. Provider resolution
@@ -297,17 +327,33 @@ class LocalRunner:
 
         Raises:
             GraphExecutionError: If metric evaluation fails.
+            ValueError: If the request forms are mixed or missing.
         """
         self._provenance = None
+        if targets is not None and (metric is not None or bindings):
+            msg = "Supply metric, inputs and parameters inside each named target"
+            raise ValueError(msg)
         with self.session() as session:
-            try:
-                result = session.evaluate(
+            if metric is not None:
+                evaluate = partial(
+                    session.evaluate,
                     metric,
-                    inputs=inputs,
-                    parameters=parameters,
+                    **bindings,
                     interventions=interventions,
                     reuse=reuse,
                 )
+            elif targets is not None:
+                evaluate = partial(
+                    session.evaluate,
+                    targets=targets,
+                    interventions=interventions,
+                    reuse=reuse,
+                )
+            else:
+                msg = "Supply a metric or named targets"
+                raise ValueError(msg)
+            try:
+                result = evaluate()
             except GraphExecutionError as error:
                 self._provenance = error.provenance
                 raise
@@ -396,7 +442,9 @@ class EvaluationSession:
         scope: Callable[
             [], AbstractContextManager[tuple[GraphExecutor, ReportCollection]]
         ],
-        publish: Callable[[ExecutionOutcome], RunResult],
+        publish: Callable[
+            [ExecutionOutcome | NamedExecutionOutcome], RunResult | NamedRunResult
+        ],
         resources: SessionResources,
         memo: SessionMemo,
     ) -> None:
@@ -542,7 +590,15 @@ class EvaluationSession:
         self._outcomes[result] = outcome
         return result
 
-    def publish(self, result: EvaluationResult | NamedEvaluationResult) -> RunResult:
+    @overload
+    def publish(self, result: EvaluationResult) -> RunResult: ...
+
+    @overload
+    def publish(self, result: NamedEvaluationResult) -> NamedRunResult: ...
+
+    def publish(
+        self, result: EvaluationResult | NamedEvaluationResult
+    ) -> RunResult | NamedRunResult:
         """Commit one evaluation and return its retained result.
 
         Returns:
@@ -560,7 +616,4 @@ class EvaluationSession:
             if outcome is None:
                 msg = "Result belongs to a different evaluation session"
                 raise ValueError(msg)
-            if isinstance(outcome, NamedExecutionOutcome):
-                msg = "Publication of named evaluations is not supported yet"
-                raise NotImplementedError(msg)
             return self._publish(outcome)

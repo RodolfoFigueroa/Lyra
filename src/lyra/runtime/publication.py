@@ -16,11 +16,18 @@ from lyra.runtime.operation_pairs import OperationPairs
 from lyra.runtime.provider_records import ProviderRecords
 from lyra.runtime.result_descriptions import (
     ComputationSelection,
+    NamedResultDescription,
     ResultDescription,
     ResultOutput,
     _ResultPublication,
 )
-from lyra.runtime.results import RunMetadata, RunResult
+from lyra.runtime.results import (
+    NamedEvaluationResult,
+    NamedRunMetadata,
+    NamedRunResult,
+    RunMetadata,
+    RunResult,
+)
 from lyra.runtime.sqlite_schema import Registration
 from lyra.runtime.sqlite_store import DamagedDataError
 
@@ -29,13 +36,15 @@ if TYPE_CHECKING:
 
     import sqlalchemy as sa
 
-    from lyra.contracts.reports import ExecutionReport
+    from lyra.contracts.accepted import SubmittedRequest
+    from lyra.contracts.reports import ExecutionReport, NamedExecutionReport
     from lyra.contracts.results import ExecutionMetadata
     from lyra.contracts.results import ResultDescription as PublicDescription
     from lyra.runtime.execution import (
         EvaluationCapture,
         ExecutionOutcome,
         MetricCompletion,
+        NamedExecutionOutcome,
     )
     from lyra.runtime.planning.bindings import BoundInvocation
     from lyra.runtime.planning.catalog import CompiledCatalog
@@ -47,7 +56,7 @@ class FinalSelection:
     """Root selections and observations needed to retain a completed result."""
 
     metadata: ExecutionMetadata
-    report: ExecutionReport
+    request: SubmittedRequest
     root: BoundInvocation | None
     completions: dict[str, MetricCompletion]
     matching: dict[str, tuple[str, ...]]
@@ -57,9 +66,19 @@ class FinalSelection:
         store: SQLiteStore,
         connection: sa.Connection,
         catalog: CompiledCatalog,
+        report: ExecutionReport,
         on_publish: Callable[[sa.Connection], None] | None = None,
     ) -> PublicDescription:
         """Return verified metadata for the published report and selections."""
+        description, registrations = self.prepare(store, connection, catalog)
+        return _ResultPublication(store).publish_metadata(
+            description, report, registrations, on_publish, connection=connection
+        )
+
+    def prepare(
+        self, store: SQLiteStore, connection: sa.Connection, catalog: CompiledCatalog
+    ) -> tuple[ResultDescription, tuple[Registration, ...]]:
+        """Return retained selections and registrations for this root."""
         entry = catalog.graph.nodes[self.metadata.metric_name]
         plugin = catalog.implementations[entry.distribution]
         registrations = tuple(
@@ -94,10 +113,10 @@ class FinalSelection:
             )
         description = ResultDescription(
             intervention_keys={
-                v.catalog: v.content_key for v in self.report.request.interventions
+                v.catalog: v.content_key for v in self.request.interventions
             },
             intervention_labels={
-                v.catalog: v.identity for v in self.report.request.interventions
+                v.catalog: v.identity for v in self.request.interventions
             },
             metric_name=self.metadata.metric_name,
             code_revision=entry.node.code_revision,
@@ -116,9 +135,7 @@ class FinalSelection:
             else InputBindings(),
         )
 
-        return _ResultPublication(store).publish_metadata(
-            description, self.report, registrations, on_publish, connection=connection
-        )
+        return description, registrations
 
 
 def publish_evaluation(
@@ -138,25 +155,10 @@ def publish_evaluation(
         raise ValueError(msg)
     report = outcome.report_state.complete()
     with store.transaction() as connection:
-        outcome.provider_inputs.publish(
-            ProviderRecords(store), catalog.provider_registry, connection, capture.memo
-        )
-        for validation in report.intervention_validations:
-            if validation.scope.base.versioned:
-                store.publish_intervention_validation(
-                    validation.scope.validation_key, connection=connection
-                )
-        pairs = OperationPairs(store)
-        for key, (header, ids) in capture.pair_refs.items():
-            groups = capture.memo.get(key, dict)
-            if groups is None:
-                pairs.lookup(header, ids, required=True, connection=connection)
-            else:
-                pairs.publish(((header, ids),), groups, connection=connection)
-        matching = _publish_metrics(store, connection, catalog, capture)
+        matching = _publish_backing(store, connection, catalog, outcome, report)
         projection = FinalSelection(
             outcome.metadata,
-            report,
+            report.request,
             capture.root,
             {
                 item.output: item
@@ -164,7 +166,7 @@ def publish_evaluation(
                 if item.invocation == capture.root_identity
             },
             matching,
-        ).write(store, connection, catalog)
+        ).write(store, connection, catalog, report)
     return RunResult(
         outcome.copy_outputs(),
         RunMetadata.model_validate(
@@ -172,6 +174,90 @@ def publish_evaluation(
         ),
         report.model_copy(deep=True),
     )
+
+
+def publish_named_evaluation(
+    store: SQLiteStore, catalog: CompiledCatalog, outcome: NamedExecutionOutcome
+) -> NamedRunResult:
+    """Return the committed named targets after retaining their shared backing."""
+    report = outcome.report
+    roots: dict[str, ResultDescription] = {}
+    projections = {}
+    nodes = {node.use_id: node for node in report.nodes}
+    completions: dict[str, dict[str, MetricCompletion]] = {}
+    for item in outcome.completions:
+        completions.setdefault(item.invocation, {})[item.output] = item
+    writer = _ResultPublication(store)
+    with store.transaction() as connection:
+        matching = _publish_backing(store, connection, catalog, outcome, report)
+        for name, target in outcome.targets.items():
+            root_id = report.targets[name]
+            if root_id in roots:
+                continue
+            selection = FinalSelection(
+                target.metadata,
+                report.requests[name],
+                target.root,
+                completions[target.identity],
+                matching,
+            )
+            description, registrations = selection.prepare(store, connection, catalog)
+            projections[root_id] = writer.verify_target(
+                connection, description, nodes[root_id], report.job_id, registrations
+            )
+            roots[root_id] = description
+        connection.execute(
+            store.layout.final_results.insert(),
+            {
+                "job_id": report.job_id,
+                "report": report.model_dump_json(),
+                "description": NamedResultDescription(
+                    targets=report.targets, roots=roots
+                ).model_dump_json(),
+            },
+        )
+    saved = NamedEvaluationResult.from_outcome(outcome)
+    return NamedRunResult(
+        saved.targets,
+        saved.report,
+        NamedRunMetadata(
+            job_id=report.job_id,
+            store_path=store.path,
+            targets={
+                name: projections[root].model_copy(deep=True)
+                for name, root in report.targets.items()
+            },
+        ),
+    )
+
+
+def _publish_backing(
+    store: SQLiteStore,
+    connection: sa.Connection,
+    catalog: CompiledCatalog,
+    outcome: ExecutionOutcome | NamedExecutionOutcome,
+    report: ExecutionReport | NamedExecutionReport,
+) -> dict[str, tuple[str, ...]]:
+    capture = outcome.capture
+    if capture is None or capture.memo is None:
+        msg = "Missing evaluation evidence"
+        raise ValueError(msg)
+    outcome.provider_inputs.publish(
+        ProviderRecords(store), catalog.provider_registry, connection, capture.memo
+    )
+    for validation in report.intervention_validations:
+        if validation.scope.base.versioned:
+            store.publish_intervention_validation(
+                validation.scope.validation_key, connection=connection
+            )
+    pairs = OperationPairs(store)
+    for key, (header, ids) in capture.pair_refs.items():
+        groups = capture.memo.get(key, dict)
+        if groups is None:
+            pairs.lookup(header, ids, required=True, connection=connection)
+        else:
+            pairs.publish(((header, ids),), groups, connection=connection)
+    return _publish_metrics(store, connection, catalog, capture)
 
 
 def _publish_metrics(

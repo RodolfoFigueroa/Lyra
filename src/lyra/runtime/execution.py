@@ -1556,14 +1556,14 @@ class GraphExecutor:
 
             projection = FinalSelection(
                 metadata,
-                report,
+                report.request,
                 completed.bound_root,
                 {
                     name: completed.completions[completed.root_identity or "", name]
                     for name in metadata.outputs
                 },
                 completed.input_selections,
-            ).write(store, writer, self.catalog, publish_job)
+            ).write(store, writer, self.catalog, report, publish_job)
         metadata.location_inputs = projection.location_inputs
         completed.committed_report = report
 

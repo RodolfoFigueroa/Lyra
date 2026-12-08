@@ -161,6 +161,35 @@ class NamedExecutionReport(StrictBaseModel):
     parameter_bindings: list[ParameterBinding]
     intervention_validations: list[InterventionValidation]
 
+    @model_validator(mode="after")
+    def validate_links(self) -> Self:
+        """Return a graph whose requests match their named roots.
+
+        Raises:
+            ValueError: If the target and request inventories disagree.
+        """
+        if not self.targets or self.targets.keys() != self.requests.keys():
+            msg = "Named report requires a request for each target"
+            raise ValueError(msg)
+        uses = _validate_graph(self.nodes, self.parameter_bindings)
+        for name, use_id in self.targets.items():
+            _validate_root(
+                uses, use_id, self.requests[name], self.intervention_validations
+            )
+        return self
+
+    def for_target(self, name: str) -> "ExecutionReport":
+        """Return a validated view of the graph rooted at one named request."""
+        return ExecutionReport(
+            job_id=self.job_id,
+            status=self.status,
+            request=self.requests[name],
+            root_use_id=self.targets[name],
+            nodes=self.nodes,
+            parameter_bindings=self.parameter_bindings,
+            intervention_validations=self.intervention_validations,
+        )
+
 
 class ExecutionReport(BaseModel):
     """A complete successful execution captured as ordinary descriptive values.
@@ -179,6 +208,11 @@ class ExecutionReport(BaseModel):
     parameter_bindings: list[ParameterBinding]
     intervention_validations: list[InterventionValidation] = Field(default_factory=list)
 
+    @property
+    def root_node(self) -> ReportNode:
+        """The validated metric node for the submitted request."""
+        return next(node for node in self.nodes if node.use_id == self.root_use_id)
+
     @field_validator(
         "request",
         "nodes",
@@ -193,50 +227,64 @@ class ExecutionReport(BaseModel):
 
     @model_validator(mode="after")
     def validate_links(self) -> Self:
-        """Return a complete report with valid local graph links.
-
-        Raises:
-            ValueError: If identities, named links, or root descriptions disagree.
-        """
-        uses = {node.use_id: node for node in self.nodes}
-        if len(uses) != len(self.nodes) or self.root_use_id not in uses:
-            msg = "Report requires unique use IDs and an existing root"
-            raise ValueError(msg)
-        root = uses[self.root_use_id]
-        if (
-            root.kind != "metric"
-            or root.node_id != self.request.metric
-            or not same_json(root.parameters, self.request.parameters)
-        ):
-            msg = "Request must match the root metric and effective parameters"
-            raise ValueError(msg)
-        accepted = {change.identity for change in self.request.interventions}
-        observed = [
-            validation.scope.intervention
-            for validation in self.intervention_validations
-        ]
-        if set(observed) != accepted or len(observed) != len(accepted):
-            msg = "Report requires a validation outcome for each accepted intervention"
-            raise ValueError(msg)
-        for node in self.nodes:
-            for binding in node.inputs.values():
-                source = uses.get(binding.source_use_id)
-                if source is None:
-                    msg = "Data binding must identify an existing use"
-                    raise ValueError(msg)
-                _validate_data_binding(binding, source)
-        for binding in self.parameter_bindings:
-            source = uses.get(binding.source_use_id)
-            target = uses.get(binding.target_use_id)
-            if (
-                source is None
-                or target is None
-                or binding.source_parameter not in source.parameters
-                or binding.target_parameter not in target.parameters
-            ):
-                msg = "Parameter binding must identify existing uses and parameters"
-                raise ValueError(msg)
+        """Return a complete report with valid local graph links."""
+        uses = _validate_graph(self.nodes, self.parameter_bindings)
+        _validate_root(
+            uses, self.root_use_id, self.request, self.intervention_validations
+        )
         return self
+
+
+def _validate_root(
+    uses: dict[str, ReportNode],
+    use_id: str,
+    request: SubmittedRequest,
+    validations: list[InterventionValidation],
+) -> None:
+    if use_id not in uses:
+        msg = "Report requires an existing root"
+        raise ValueError(msg)
+    root = uses[use_id]
+    if (
+        root.kind != "metric"
+        or root.node_id != request.metric
+        or not same_json(root.parameters, request.parameters)
+    ):
+        msg = "Request must match the root metric and effective parameters"
+        raise ValueError(msg)
+    accepted = {change.identity for change in request.interventions}
+    observed = [validation.scope.intervention for validation in validations]
+    if set(observed) != accepted or len(observed) != len(accepted):
+        msg = "Report requires a validation outcome for each accepted intervention"
+        raise ValueError(msg)
+
+
+def _validate_graph(
+    nodes: list[ReportNode], parameter_bindings: list[ParameterBinding]
+) -> dict[str, ReportNode]:
+    uses = {node.use_id: node for node in nodes}
+    if len(uses) != len(nodes):
+        msg = "Report requires unique use IDs"
+        raise ValueError(msg)
+    for node in nodes:
+        for binding in node.inputs.values():
+            source = uses.get(binding.source_use_id)
+            if source is None:
+                msg = "Data binding must identify an existing use"
+                raise ValueError(msg)
+            _validate_data_binding(binding, source)
+    for binding in parameter_bindings:
+        source = uses.get(binding.source_use_id)
+        target = uses.get(binding.target_use_id)
+        if (
+            source is None
+            or target is None
+            or binding.source_parameter not in source.parameters
+            or binding.target_parameter not in target.parameters
+        ):
+            msg = "Parameter binding must identify existing uses and parameters"
+            raise ValueError(msg)
+    return uses
 
 
 def _validate_data_binding(binding: DataBinding, source: ReportNode) -> None:

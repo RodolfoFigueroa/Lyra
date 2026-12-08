@@ -20,7 +20,7 @@ from lyra.contracts.references import (
     validate_job_id,
     validate_retrieval_name,
 )
-from lyra.contracts.reports import ExecutionReport
+from lyra.contracts.reports import ExecutionReport, NamedExecutionReport
 from lyra.contracts.results import ResultDescription
 from lyra.data.arrow_tables import table_batch, table_schema
 from lyra.data.geoparquet import export_retained_geoparquet
@@ -85,14 +85,19 @@ class ResultStore:
 
     @contextmanager
     def _lookup(
-        self, job_id: str, output_name: str | None, *, input_name: str | None = None
+        self,
+        job_id: str,
+        output_name: str | None,
+        *,
+        input_name: str | None = None,
+        target: str | None = None,
     ) -> "Generator[ResultDescriptions]":
         if self._closed:
             msg = "Result store is closed"
             raise RuntimeError(msg)
         validate_job_id(job_id)
         try:
-            yield ResultDescriptions(self._store)
+            yield ResultDescriptions(self._store, target=target)
         except MissingValueError as error:
             raise ResultNotFoundError(
                 job_id, output_name, input_name=input_name
@@ -109,21 +114,23 @@ class ResultStore:
                 job_id, output_name, input_name=input_name
             ) from error
 
-    def describe_result(self, job_id: str) -> ResultDescription:
+    def describe_result(
+        self, job_id: str, *, target: str | None = None
+    ) -> ResultDescription:
         """Return complete public metadata without reading tables or report bodies."""
-        with self._lookup(job_id, None) as lookup:
+        with self._lookup(job_id, None, target=target) as lookup:
             return lookup.describe(job_id)
 
-    def describe(self, job_id: str) -> ResultDescription:
+    def describe(self, job_id: str, *, target: str | None = None) -> ResultDescription:
         """Return the complete description through the description-only reader."""
-        return self.describe_result(job_id)
+        return self.describe_result(job_id, target=target)
 
-    def read_result(self, job_id: str) -> RunResult:
+    def read_result(self, job_id: str, *, target: str | None = None) -> RunResult:
         """Return native outputs, detached metadata, and an eager complete report.
 
         The attached metadata retains the local store path for reopening.
         """
-        with self._lookup(job_id, None) as lookup:
+        with self._lookup(job_id, None, target=target) as lookup:
             description, report, tables = lookup.read_complete(job_id)
             metadata = lookup.metadata(description, job_id)
             return RunResult(
@@ -141,7 +148,7 @@ class ResultStore:
         with self._lookup(job_id, None) as lookup:
             return lookup.job_outputs(job_id, metric)
 
-    def read_report(self, job_id: str) -> ExecutionReport:
+    def read_report(self, job_id: str) -> ExecutionReport | NamedExecutionReport:
         """Return a detached complete report without loading stored output tables.
 
         Raises:
@@ -166,50 +173,67 @@ class ResultStore:
         ) as error:
             raise ReportIntegrityError(job_id) from error
 
-    def read_table(self, job_id: str, output_name: str) -> "pd.DataFrame":
+    def read_table(
+        self, job_id: str, output_name: str, *, target: str | None = None
+    ) -> "pd.DataFrame":
         """Return one independent native output, including typed empty tables."""
         validate_retrieval_name(output_name)
-        with self._lookup(job_id, output_name) as lookup:
+        with self._lookup(job_id, output_name, target=target) as lookup:
             return lookup.read(job_id, output_name)[1][output_name]
 
     def export_geoparquet(
-        self, job_id: str, output_name: str, path: str | Path
+        self,
+        job_id: str,
+        output_name: str,
+        path: str | Path,
+        *,
+        target: str | None = None,
     ) -> None:
         """Export one retained spatial output and its description to a local file.
 
         Requires an existing parent directory and replaces the destination only
         after a successful write. No handlers, providers, or reports are loaded.
         """
-        frame = self.read_table(job_id, output_name)
-        description = self.describe(job_id)
+        frame = self.read_table(job_id, output_name, target=target)
+        description = self.describe(job_id, target=target)
         export_retained_geoparquet(
             frame, description, "metric_output", output_name, path
         )
 
     def export_location_input_geoparquet(
-        self, job_id: str, input_name: str, path: str | Path
+        self,
+        job_id: str,
+        input_name: str,
+        path: str | Path,
+        *,
+        target: str | None = None,
     ) -> None:
         """Export a retained input and its complete description to a local file.
 
         Requires an existing parent directory. Retrieval performs no acquisition;
         the destination is replaced only after the shared writer succeeds.
         """
-        frame = self.read_location_input(job_id, input_name)
-        description = self.describe(job_id)
+        frame = self.read_location_input(job_id, input_name, target=target)
+        description = self.describe(job_id, target=target)
         export_retained_geoparquet(
             frame, description, "location_input", input_name, path
         )
 
-    def read_location_input(self, job_id: str, input_name: str) -> "gpd.GeoDataFrame":
+    def read_location_input(
+        self, job_id: str, input_name: str, *, target: str | None = None
+    ) -> "gpd.GeoDataFrame":
         """Return a detached geographic input using only retained values."""
-        with self._select_location_input(job_id, input_name) as (_, selected):
+        with self._select_location_input(job_id, input_name, target=target) as (
+            _,
+            selected,
+        ):
             return cast("gpd.GeoDataFrame", selected.frame())
 
     @contextmanager
     def _select_location_input(
-        self, job_id: str, input_name: str
+        self, job_id: str, input_name: str, *, target: str | None = None
     ) -> "Generator[tuple[LocationInputDescription, InputRows]]":
-        with self._location_input_metadata(job_id, input_name) as (
+        with self._location_input_metadata(job_id, input_name, target=target) as (
             connection,
             description,
             selections,
@@ -218,11 +242,11 @@ class ResultStore:
 
     @contextmanager
     def _location_input_metadata(
-        self, job_id: str, input_name: str
+        self, job_id: str, input_name: str, *, target: str | None = None
     ) -> "Generator[InputMetadata]":
         validate_retrieval_name(input_name)
         with (
-            self._lookup(job_id, None, input_name=input_name) as lookup,
+            self._lookup(job_id, None, input_name=input_name, target=target) as lookup,
             self._store.engine.connect() as connection,
             _input_traversal(self._store, connection) as inputs,
         ):
@@ -233,12 +257,16 @@ class ResultStore:
                 raise LocationInputUnavailableError(job_id, input_name)
             yield connection, description, selections
 
-    def validate_location_input(self, job_id: str, input_name: str) -> None:
+    def validate_location_input(
+        self, job_id: str, input_name: str, *, target: str | None = None
+    ) -> None:
         """Check the saved metadata to confirm that the location input is available."""
-        with self._location_input_metadata(job_id, input_name):
+        with self._location_input_metadata(job_id, input_name, target=target):
             pass
 
-    def stream_location_input(self, job_id: str, input_name: str) -> "Generator[bytes]":
+    def stream_location_input(
+        self, job_id: str, input_name: str, *, target: str | None = None
+    ) -> "Generator[bytes]":
         """Generate Arrow with lookup/availability preflight before the first chunk.
 
         Close the generator on early exit. The selection, batches, writer and
@@ -247,20 +275,27 @@ class ResultStore:
         Yields:
             Arrow IPC chunks with retained schema and GeoArrow geometry metadata.
         """
-        with self._select_location_input(job_id, input_name) as (description, selected):
+        with self._select_location_input(job_id, input_name, target=target) as (
+            description,
+            selected,
+        ):
             yield from self._stream_selection(
                 selected,
                 provider_scope=description.provider_scope,
                 source_scope=description.source_scope,
             )
 
-    def validate_table(self, job_id: str, output_name: str) -> None:
+    def validate_table(
+        self, job_id: str, output_name: str, *, target: str | None = None
+    ) -> None:
         """Check the saved metadata to confirm that the named output exists."""
         validate_retrieval_name(output_name)
-        with self._lookup(job_id, output_name) as lookup:
+        with self._lookup(job_id, output_name, target=target) as lookup:
             lookup.validate_output_metadata(job_id, output_name)
 
-    def stream_table(self, job_id: str, output_name: str) -> "Generator[bytes]":
+    def stream_table(
+        self, job_id: str, output_name: str, *, target: str | None = None
+    ) -> "Generator[bytes]":
         """Yield a complete Arrow IPC stream, owning resources until closed.
 
         The first chunk validates the lookup and contains the declared schema.
@@ -269,7 +304,7 @@ class ResultStore:
         """
         validate_retrieval_name(output_name)
         with (
-            self._lookup(job_id, output_name) as lookup,
+            self._lookup(job_id, output_name, target=target) as lookup,
             lookup.select(job_id, output_name) as selected,
         ):
             yield from self._stream_selection(

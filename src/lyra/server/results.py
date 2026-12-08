@@ -184,7 +184,10 @@ class ResultService:
         validate_job_id(job_id)
         try:
             with ResultStore.open(self.result_store_path) as store:
-                return store.read_report(job_id)
+                report = store.read_report(job_id)
+                if not isinstance(report, ExecutionReport):
+                    raise ReportNotFoundError(job_id)
+                return report
         except FileNotFoundError as error:
             raise ReportNotFoundError(job_id) from error
 

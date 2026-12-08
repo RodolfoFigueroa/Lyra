@@ -5,9 +5,11 @@ from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
+from lyra.contracts.references import JobId
 from lyra.contracts.reports import ExecutionReport, NamedExecutionReport
 from lyra.contracts.reports import ReportOutput as RunOutputMetadata
 from lyra.contracts.results import ExecutionMetadata, ResultDescription
+from lyra.contracts.strict import StrictBaseModel
 
 if TYPE_CHECKING:
     from lyra.data.results import NativeOutputs
@@ -19,6 +21,7 @@ __all__ = [
     "EvaluationResult",
     "ExecutionMetadata",
     "NamedEvaluationResult",
+    "NamedRunResult",
     "ResultStore",
     "RunMetadata",
     "RunOutputMetadata",
@@ -72,6 +75,23 @@ class NamedEvaluationResult:
             },
             outcome.report.model_copy(deep=True),
         )
+
+
+class NamedRunMetadata(StrictBaseModel):
+    """Store address and verified descriptions of the caller's targets."""
+
+    job_id: JobId
+    store_path: Path
+    targets: dict[str, ResultDescription]
+
+
+@dataclass
+class NamedRunResult:
+    """Committed named outputs and their common store address."""
+
+    targets: dict[str, EvaluationTarget]
+    report: NamedExecutionReport
+    metadata: NamedRunMetadata
 
 
 @dataclass

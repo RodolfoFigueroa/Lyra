@@ -4,11 +4,17 @@ import pandas as pd
 import pytest
 from pydantic import Field
 
+from lyra.contracts.errors import ExecutionPersistenceError, ResultNotFoundError
+from lyra.contracts.reports import NamedExecutionReport
 from lyra.runtime.execution import GraphExecutionError
 from lyra.runtime.local import LocalRunner
+from lyra.runtime.result_store import ResultStore
 from lyra.sdk import Dependency, Input, PluginDefinition, metric
 from lyra.sdk.parameters import MetricParameters
 from tests.cache_helpers import SCHEMA
+from tests.sqlite_helpers import Database, database, fail_insert
+
+__all__ = ["database"]
 
 
 class Cutoff(MetricParameters):
@@ -138,3 +144,58 @@ def test_reject_invalid_request_before_handlers(tmp_path: Path, kwargs: dict) ->
     ):
         session.evaluate(**kwargs)
     assert calls == []
+
+
+def test_publish_named_cutoffs_after_rollback(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "store"
+    runner = accessibility(path, [], forward=False)
+    default = {"metric": "accessibility"}
+    with runner.session() as session:
+        result = session.evaluate(
+            targets={
+                " alias ": default,
+                "walk_15": default | {"parameters": {"cutoff": 15}},
+                "walk_30": default | {"parameters": {"cutoff": 30}},
+            }
+        )
+        with monkeypatch.context() as patch:
+            fail_insert(database, patch, "final_results", OSError("report write"))
+            with pytest.raises(ExecutionPersistenceError):
+                session.publish(result)
+        assert not any(database.rows.values())
+        saved = session.publish(result)
+    single = runner.run(targets={"only": default})
+
+    def no_plugin(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Reopening a named publication attempted to load a plugin")
+
+    monkeypatch.setattr("lyra.sdk.loading.load_installed_plugin_definition", no_plugin)
+    path.touch()  # The in-process database fixture supplies the connections.
+    with ResultStore.open(path) as store:
+        for publication, expected in [
+            (saved, {" alias ": 30, "walk_15": 30, "walk_30": 45}),
+            (single, {"only": 30}),
+        ]:
+            job = publication.metadata.job_id
+            report = store.read_report(job)
+            assert isinstance(report, NamedExecutionReport)
+            assert report == publication.report
+            assert report.targets.keys() == expected.keys()
+            for name, value in expected.items():
+                assert (
+                    store.read_table(job, "scores", target=name).value.item() == value
+                )
+                restored = store.read_result(job, target=name)
+                assert restored.report.root_use_id == report.targets[name]
+                assert restored.tables["scores"].value.item() == value
+                assert (
+                    store.describe(job, target=name)
+                    == publication.metadata.targets[name]
+                )
+            with pytest.raises(ResultNotFoundError):
+                store.read_table(job, "scores")
+            with pytest.raises(ResultNotFoundError):
+                store.read_table(job, "scores", target="alias")
+        assert saved.report.targets[" alias "] == saved.report.targets["walk_15"]
