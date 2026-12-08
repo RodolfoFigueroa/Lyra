@@ -48,5 +48,6 @@ mount_path = "/mcp"
 # enabled = true
 
 [worker]
+# session_cache_bytes = 268435456
 concurrency = 6
 # temp_dir = "/lyra_data/cache/jobs"

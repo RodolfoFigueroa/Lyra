@@ -13,7 +13,10 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, Protocol, Self
 from weakref import WeakKeyDictionary
 
-from lyra.contracts.config import normalize_distribution_name
+from lyra.contracts.config import (
+    DEFAULT_SESSION_CACHE_BYTES,
+    normalize_distribution_name,
+)
 from lyra.contracts.errors import ExecutionPersistenceError
 from lyra.contracts.jobs import JobCreateRequest, JobProgress
 from lyra.contracts.references import new_job_id
@@ -26,6 +29,7 @@ from lyra.runtime.publication import publish_evaluation
 from lyra.runtime.report_collection import ReportCollection
 from lyra.runtime.resources import SessionResources
 from lyra.runtime.results import EvaluationResult, RunMetadata, RunResult
+from lyra.runtime.session_memo import SessionMemo
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk.loading import load_installed_plugin_definition
 
@@ -97,6 +101,7 @@ class LocalRunner:
         resource_config: Mapping[str, ResourceConfig] | None = None,
         resource_overrides: Mapping[str, type[BaseIO[Any]]] | None = None,
         result_store_path: Path | None = None,
+        session_cache_bytes: int = DEFAULT_SESSION_CACHE_BYTES,
     ) -> None:
         """Load explicitly selected installed plugin definitions.
 
@@ -117,6 +122,7 @@ class LocalRunner:
             resource_config,
             resource_overrides,
             result_store_path,
+            session_cache_bytes,
         )
 
     @classmethod
@@ -127,6 +133,7 @@ class LocalRunner:
         resource_config: Mapping[str, ResourceConfig] | None = None,
         resource_overrides: Mapping[str, type[BaseIO[Any]]] | None = None,
         result_store_path: Path | None = None,
+        session_cache_bytes: int = DEFAULT_SESSION_CACHE_BYTES,
     ) -> Self:
         """Build a runner directly from definitions, without installed metadata.
 
@@ -149,6 +156,7 @@ class LocalRunner:
             resource_config,
             resource_overrides,
             result_store_path,
+            session_cache_bytes,
         )
         return runner
 
@@ -158,10 +166,15 @@ class LocalRunner:
         resource_config: Mapping[str, ResourceConfig] | None,
         resource_overrides: Mapping[str, type[BaseIO[Any]]] | None,
         result_store_path: Path | None,
+        session_cache_bytes: int,
     ) -> None:
         if not plugins:
             msg = "Supply at least one plugin with nonblank ownership keys."
             raise ValueError(msg)
+        if type(session_cache_bytes) is not int or session_cache_bytes < 0:
+            msg = "session_cache_bytes must be a nonnegative integer"
+            raise ValueError(msg)
+        self._session_cache_bytes = session_cache_bytes
         self._provenance: ExecutionProvenance | None = None
         self._store_path = (
             result_store_path
@@ -181,6 +194,7 @@ class LocalRunner:
     def session(self) -> EvaluationSession:
         """Return a new session using this runner's catalog and configuration."""
         resources = SessionResources()
+        memo = SessionMemo(self._session_cache_bytes)
 
         def evaluate(
             metric: str,
@@ -194,7 +208,11 @@ class LocalRunner:
                 metric, inputs, parameters, interventions, allow_private=False
             )
             return self._execute(
-                invocation, reuse=reuse, transient=True, resources=resources
+                invocation,
+                reuse=reuse,
+                transient=True,
+                resources=resources,
+                memo=memo if memo.budget else None,
             )
 
         def publish(outcome: ExecutionOutcome) -> RunResult:
@@ -213,7 +231,7 @@ class LocalRunner:
             self._provenance = outcome.provenance
             return saved
 
-        return EvaluationSession(evaluate, publish, resources)
+        return EvaluationSession(evaluate, publish, resources, memo)
 
     def run_development(
         self,
@@ -321,6 +339,7 @@ class LocalRunner:
         reuse: bool,
         transient: bool,
         resources: SessionResources | None = None,
+        memo: SessionMemo | None = None,
     ) -> ExecutionOutcome:
         job_id = new_job_id()
         with TemporaryDirectory(prefix="lyra-local-") as directory:
@@ -346,6 +365,7 @@ class LocalRunner:
                     self._resource_config,
                     self._resource_overrides,
                     session_resources=resources,
+                    memo=memo,
                     provider_records=ProviderRecords(store),
                     retain_result=not transient,
                 )
@@ -386,8 +406,10 @@ class EvaluationSession:
         evaluate: _Evaluate,
         publish: Callable[[ExecutionOutcome], RunResult],
         resources: SessionResources,
+        memo: SessionMemo,
     ) -> None:
         """Open the session."""
+        self._memo = memo
         self._resources = resources
         self._lock = Lock()
         self._publish = publish
@@ -418,6 +440,7 @@ class EvaluationSession:
         with self._exclusive():
             self._closed = True
             self._outcomes.clear()
+            self._memo.clear()
             self._resources.close(primary)
 
     @contextmanager
@@ -467,6 +490,7 @@ class EvaluationSession:
                 if self._resources.failed_resource is not None:
                     self._closed = True
                     self._outcomes.clear()
+                    self._memo.clear()
                     self._resources.close(primary)
 
     def publish(self, result: EvaluationResult) -> RunResult:

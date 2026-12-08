@@ -10,19 +10,17 @@ from lyra.runtime.persistence import persistence_boundary
 from lyra.runtime.provider_acquisition import acquire_provider_membership
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from lyra.contracts.interventions import AcceptedIntervention
-    from lyra.runtime.planning.provider_registry import RegisteredProvider
+    from lyra.runtime.locations import LocationResolver
     from lyra.runtime.report_collection import ReportCollection
-    from lyra.runtime.resources import ResourceScope
     from lyra.runtime.sqlite_store import SQLiteStore
 
 
 def validate_interventions(
     interventions: Sequence[AcceptedIntervention],
-    providers: Mapping[str, RegisteredProvider],
-    resources: ResourceScope,
+    resolver: LocationResolver,
     store: SQLiteStore | None,
     report: ReportCollection,
 ) -> None:
@@ -31,17 +29,19 @@ def validate_interventions(
     Raises:
         LocationSelectionError: If an addition exists or a removal is missing.
     """
+    memo = resolver.memo
     for change in interventions:
-        provider = providers[change.catalog]
+        provider = resolver.providers[change.catalog]
         scope = change.effective_scope(provider.scope)
         key = scope.validation_key
         with persistence_boundary(report.job_id):
-            validated = (
-                store is not None
-                and provider.scope.versioned
-                and store.has_intervention_validation(key)
+            validated = provider.scope.versioned and (
+                (memo is not None and memo.get(key, bool) is True)
+                or (store is not None and store.has_intervention_validation(key))
             )
         if validated:
+            if memo is not None:
+                memo.put(key, value=True)
             report.intervention_validations.append(
                 InterventionValidation(scope=scope, membership_lookup="skipped")
             )
@@ -50,7 +50,7 @@ def validate_interventions(
         added = change.added_ids
         removed = set(change.remove)
         existing = acquire_provider_membership(
-            provider, sorted(added | removed), resources
+            provider, sorted(added | removed), resolver.scope
         )
         if collisions := added & existing:
             raise LocationSelectionError(
@@ -64,6 +64,8 @@ def validate_interventions(
                 "Removed IDs are missing from the base dataset",
                 sorted(missing),
             )
+        if memo is not None and provider.scope.versioned:
+            memo.put(key, value=True)
         report.intervention_validations.append(
             InterventionValidation(scope=scope, membership_lookup="executed")
         )

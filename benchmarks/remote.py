@@ -8,7 +8,7 @@ from typing import ClassVar
 from unittest.mock import Mock, patch
 
 from lyra.contracts.accepted import WorkerRequest
-from lyra.contracts.config import JobsConfig, LyraConfig
+from lyra.contracts.config import JobsConfig, LyraConfig, WorkerConfig
 from lyra.contracts.jobs import AcceptedJob, JobEnvelope
 from lyra.contracts.references import new_job_id
 from lyra.server import worker
@@ -41,6 +41,7 @@ class BoundWorkerSuite:
         self.scratch = TemporaryDirectory()
         self.config = Mock(
             spec=LyraConfig,
+            worker=WorkerConfig(),
             jobs=JobsConfig(),
             result_store_path=Path(self.scratch.name) / "results.sqlite3",
             resources={},

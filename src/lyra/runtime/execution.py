@@ -90,6 +90,7 @@ if TYPE_CHECKING:
     from lyra.runtime.planning.catalog import CompiledCatalog
     from lyra.runtime.planning.graph import PluginGraph
     from lyra.runtime.planning.providers import SelectedLocationProvider
+    from lyra.runtime.session_memo import SessionMemo
     from lyra.sdk.context import RunContext
     from lyra.sdk.resources import BaseIO
 
@@ -221,6 +222,30 @@ class _MetricDecision:
         )
 
 
+@dataclass(frozen=True)
+class _MetricUnit:
+    """One complete output unit and the inputs needed to publish a RAM hit."""
+
+    header: Header
+    partitions: tuple[str, ...]
+    outputs: NativeOutputs
+    inputs: CapturedInputs | None
+    dependencies: tuple[_MetricUnit, ...] = ()
+
+    def restore(self, completed: RunState, capture: EvaluationCapture) -> None:
+        key = self.header.value_key
+        if key in capture.units:
+            return
+        capture.units[key] = self
+        for dependency in self.dependencies:
+            dependency.restore(completed, capture)
+        if self.inputs is None:
+            capture.retained_metrics[key] = self.header, self.partitions
+        else:
+            capture.metrics[key] = self.inputs, self.outputs, None
+            completed.metric_inputs.append(self.inputs)
+
+
 @dataclass
 class EvaluationCapture:
     """Completed work held by a transient result for subsequent publication."""
@@ -236,6 +261,7 @@ class EvaluationCapture:
     retained_metrics: dict[str, tuple[Header, tuple[str, ...]]] = field(
         default_factory=dict
     )
+    units: dict[str, _MetricUnit] = field(default_factory=dict)
     root_identity: str | None = None
     root: BoundInvocation | None = None
 
@@ -305,13 +331,21 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         self.completions: dict[tuple[str, str], MetricCompletion] = {}
 
     def operation_groups(
-        self, header: Header, ids: tuple[str, ...], pairs: OperationPairs | None
+        self,
+        header: Header,
+        ids: tuple[str, ...],
+        pairs: OperationPairs | None,
+        memo: SessionMemo | None,
     ) -> dict[str, tuple[str, ...]] | None:
         """Return complete groups from this evaluation or its lookup store."""
         key = header.value_key
         if self.capture is not None and key in self.capture.operations:
             return self.capture.operations[key][1]
-        saved = pairs.lookup(header, ids) if pairs is not None else None
+        saved = memo.get(key, dict) if memo is not None else None
+        if saved is None and pairs is not None:
+            saved = pairs.lookup(header, ids)
+            if saved is not None and memo is not None:
+                memo.put(key, saved)
         if self.capture is not None and saved is not None:
             self.capture.operations[key] = (header, saved)
         return saved
@@ -331,6 +365,8 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         """Release every run-owned lookup."""
         super().clear()
         self.resolver = None
+        if self.capture is not None:
+            self.capture.units.clear()
         self.capture = None
         self.provider_inputs = ProviderCapture()
         self.metric_inputs.clear()
@@ -357,6 +393,7 @@ class GraphExecutor:
     resource_config: Mapping[str, ResourceConfig] | None = None
     resource_overrides: Mapping[str, type[BaseIO[Any]]] | None = None
 
+    memo: SessionMemo | None = field(default=None, kw_only=True)
     session_resources: SessionResources | None = field(default=None, kw_only=True)
     store: SQLiteStore | None = field(default=None, kw_only=True)
     provider_records: ProviderRecords | None = field(default=None, kw_only=True)
@@ -365,6 +402,17 @@ class GraphExecutor:
     on_publish: Callable[[sa.Connection, ExecutionObservations], None] | None = field(
         default=None, kw_only=True
     )
+
+    def _memo_for(
+        self, completed: RunState, bound: BoundInvocation | None
+    ) -> SessionMemo | None:
+        if (
+            completed.reuse
+            and bound is not None
+            and all(origin.revision is not None for origin in bound.origins)
+        ):
+            return self.memo
+        return None
 
     @property
     def graph(self) -> PluginGraph:
@@ -623,22 +671,23 @@ class GraphExecutor:
         store = self.provider_records.store if self.provider_records else self.store
         records = self.provider_records or (ProviderRecords(store) if store else None)
         with scope.activate():
-            if interventions:
-                validate_interventions(
-                    interventions,
-                    self.catalog.provider_registry,
-                    scope,
-                    store if completed.reuse else None,
-                    completed.report,
-                )
-            yield LocationResolver(
+            resolver = LocationResolver(
                 scope,
                 providers=self.catalog.provider_registry,
                 interventions=interventions,
                 captured=completed.provider_inputs,
+                memo=self.memo if completed.reuse else None,
                 provider_records=records if completed.reuse else None,
                 report=completed.report,
             )
+            if interventions:
+                validate_interventions(
+                    interventions,
+                    resolver,
+                    store if completed.reuse else None,
+                    completed.report,
+                )
+            yield resolver
 
     def _run_scoped(
         self,
@@ -797,6 +846,7 @@ class GraphExecutor:
         if isinstance(complete, OperationResult):
             completed.report.observe_memory_reuse(bound, keys.values())
             return dict(complete.groups)
+        memo = self._memo_for(completed, bound)
         for group, key in keys.items():
             header = Header(
                 value_key=key,
@@ -806,7 +856,7 @@ class GraphExecutor:
                 target_scope=bound.descriptor.target,
             )
             ids = tuple(dict.fromkeys(source.ids)) if group is None else (group,)
-            saved = completed.operation_groups(header, ids, pairs)
+            saved = completed.operation_groups(header, ids, pairs, memo)
             if saved is None:
                 missing[group] = (header, ids)
             else:
@@ -999,7 +1049,7 @@ class GraphExecutor:
             return cast("NativeOutputs", completed[key])
         decision = self._lookup_metric(
             completed,
-            node,
+            bound,
             keys,
             primary.storage_scope if primary else None,
             primary.ids if primary else (),
@@ -1099,7 +1149,7 @@ class GraphExecutor:
     def _lookup_metric(
         self,
         completed: RunState,
-        node: MetricManifest,
+        bound: BoundInvocation,
         keys: Mapping[str | None, str],
         owner: DatasetScope | None,
         primary_ids: tuple[str, ...] | None,
@@ -1112,6 +1162,9 @@ class GraphExecutor:
         Raises:
             DamagedDataError: If stored outputs differ from the declared inventory.
         """
+        node = cast("MetricManifest", self.graph.nodes[bound.node].node)
+        memo = self._memo_for(completed, bound)
+        capture = completed.capture
         store = self.provider_records.store if self.provider_records else self.store
         tables = MetricTables(store) if completed.reuse and store is not None else None
         decision = _MetricDecision()
@@ -1126,10 +1179,19 @@ class GraphExecutor:
                 (group,) if group is not None else tuple(sorted(set(primary_ids or ())))
             )
             outputs = completed.capture.metric(key) if completed.capture else None
+            if outputs is None and memo is not None and capture is not None:
+                unit = memo.get(key, _MetricUnit)
+                if unit is not None:
+                    unit.restore(completed, capture)
+                    outputs = unit.outputs
             if outputs is None and tables is not None:
                 outputs = tables.lookup(header, expected_partitions=partitions)
                 if completed.capture is not None and outputs is not None:
                     completed.capture.retained_metrics[key] = (header, partitions)
+                    if memo is not None:
+                        unit = _MetricUnit(header, partitions, outputs, None)
+                        completed.capture.units[key] = unit
+                        memo.put(key, unit)
             if outputs is None:
                 decision.missing[group] = header, partitions
             elif outputs.keys() != node.outputs.keys():
@@ -1350,6 +1412,13 @@ class GraphExecutor:
                     partitions[0] if entry.node.granularity == "per_location" else None
                 )
                 completed.capture.metrics[header.value_key] = (inputs, outputs, group)
+                memo = self._memo_for(completed, inputs.bound_use)
+                if memo is not None and inputs.bound_use is not None:
+                    unit = _capture_unit(
+                        inputs.bound_use, header, partitions, completed.capture
+                    )
+                    completed.capture.units[header.value_key] = unit
+                    memo.put(header.value_key, unit)
         elif store is not None:
             with (
                 persistence_boundary(completed.report.job_id),
@@ -1414,10 +1483,11 @@ class GraphExecutor:
         store = self.provider_records.store if self.provider_records else self.store
         if completed.capture is not None:
             for header, ids in selections:
-                completed.capture.operations[header.value_key] = (
-                    header,
-                    {source: result.groups[source] for source in ids},
-                )
+                groups = {source: result.groups[source] for source in ids}
+                completed.capture.operations[header.value_key] = (header, groups)
+                memo = self._memo_for(completed, invocation.bound_use)
+                if memo is not None:
+                    memo.put(header.value_key, groups)
         elif store is not None:
             with persistence_boundary(completed.report.job_id):
                 OperationPairs(store).publish(selections, dict(result.groups))
@@ -1449,21 +1519,11 @@ class GraphExecutor:
                 raise RuntimeError(msg)
             dependency = bound.dependencies[name]
             primary = bound.locations.get(bound.primary_input or "")
-            producer_primary = dependency.locations.get(dependency.primary_input or "")
-            selected = (
-                producer_primary.related(
-                    primary.select(
-                        frozenset(invocation.locations[bound.primary_input or ""].ids)
-                    )
+            if primary is not None:
+                primary = primary.select(
+                    frozenset(invocation.locations[bound.primary_input or ""].ids)
                 )
-                if producer_primary is not None and primary is not None
-                else None
-            )
-            groups = (
-                frozenset(selected.ids)
-                if selected is not None and selected.ids is not None
-                else None
-            )
+            groups = _dependency_groups(dependency, primary)
             with invocation_boundary(
                 dependency.node, dependency_path, receiving_input=f"inputs.{name}"
             ):
@@ -1475,3 +1535,48 @@ class GraphExecutor:
                 table = table.loc[table.location_id.isin(groups)]
             dependencies[name] = table
         return dependencies
+
+
+def _dependency_groups(
+    dependency: BoundInvocation, primary: BoundLocation | None
+) -> frozenset[str] | None:
+    """Return the producer groups selected by the consumer's primary binding."""
+    producer = dependency.locations.get(dependency.primary_input or "")
+    selection = producer.related(primary) if producer and primary else None
+    return frozenset(selection.ids) if selection and selection.ids is not None else None
+
+
+def _capture_unit(
+    bound: BoundInvocation,
+    header: Header,
+    partitions: tuple[str, ...],
+    capture: EvaluationCapture,
+) -> _MetricUnit:
+    """Return the partition, its shared inputs and its producer evidence."""
+    inputs, outputs, group = capture.metrics[header.value_key]
+    locations = inputs.locations
+    primary_name = bound.primary_input or ""
+    primary = bound.locations.get(primary_name)
+    if group is not None:
+        selected = frozenset({group})
+        owner = locations[primary_name].select_ids(selected)
+        locations = {
+            name: value.related_selection(owner) or value
+            for name, value in locations.items()
+        }
+        outputs = {
+            name: frame.loc[frame.location_id == group].reset_index(drop=True)
+            for name, frame in outputs.items()
+        }
+        primary = primary.select(selected) if primary is not None else None
+    captured = replace(
+        inputs, computations=((header, partitions),), locations=locations
+    )
+    dependencies = {}
+    for dependency in bound.dependencies.values():
+        groups = _dependency_groups(dependency, primary)
+        for key in (dependency.demand(groups).computation_keys or {}).values():
+            dependencies[key] = capture.units[key]
+    return _MetricUnit(
+        header, partitions, outputs, captured, tuple(dependencies.values())
+    )

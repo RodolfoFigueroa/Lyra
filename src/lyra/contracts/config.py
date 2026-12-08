@@ -19,6 +19,7 @@ DEFAULT_FORWARDED_ALLOW_IPS = ["127.0.0.1"]
 DEFAULT_RQ_RETENTION_SECONDS = 86400
 DEFAULT_PROGRESS_MIN_INTERVAL_MS = 1000
 DEFAULT_LOG_LEVEL = "INFO"
+DEFAULT_SESSION_CACHE_BYTES = 256 * 1024 * 1024
 DEFAULT_WORKER_CONCURRENCY = 1
 DEFAULT_LOG_DIR = LYRA_DATA_DIR / "logs"
 DEFAULT_MCP_MOUNT_PATH = "/mcp"
@@ -372,6 +373,12 @@ class PluginsConfig(StrictConfigModel):
 class WorkerConfig(StrictConfigModel):
     """Configure worker concurrency and scratch storage."""
 
+    session_cache_bytes: int = Field(
+        default=DEFAULT_SESSION_CACHE_BYTES,
+        ge=0,
+        strict=True,
+        description="Bytes available for reusable values in each session.",
+    )
     concurrency: int = Field(
         default=DEFAULT_WORKER_CONCURRENCY,
         gt=0,

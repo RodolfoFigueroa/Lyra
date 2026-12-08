@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from typing import ClassVar
 from unittest.mock import Mock, patch
 
-from lyra.contracts.config import LyraConfig
+from lyra.contracts.config import LyraConfig, WorkerConfig
 from lyra.contracts.references import new_job_id
 from lyra.server import worker
 from lyra.server.result_projection import project_observation
@@ -26,6 +26,7 @@ class ResultSuite:
         )
         config = Mock(
             spec=LyraConfig,
+            worker=WorkerConfig(),
             jobs=Mock(),
             result_store_path=Path(self.temporary.name) / "results.sqlite3",
             resources={},

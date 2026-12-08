@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from lyra.contracts.interventions import AcceptedIntervention
     from lyra.runtime.provider_records import ProviderRecords
     from lyra.runtime.report_collection import ReportCollection
+    from lyra.runtime.session_memo import SessionMemo
 
 
 @dataclass
@@ -76,6 +77,7 @@ class LocationResolver:
     providers: Mapping[str, RegisteredProvider]
     provider_records: "ProviderRecords | None" = None
     report: "ReportCollection | None" = None
+    memo: "SessionMemo | None" = None
     interventions: InitVar[Sequence["AcceptedIntervention"]] = ()
     captured: ProviderCapture = field(default_factory=ProviderCapture)
     _changes: dict[str, CatalogChanges] = field(init=False)
@@ -124,6 +126,7 @@ class LocationResolver:
             acquired.frame, contract, added_ids=acquired.added_ids
         )
         self.retain(candidates)
+        self._remember_records(registered, candidates.frame)
         self.captured.queries[key] = candidates.ids
         if self.report is not None:
             self.report.observe_provider(
@@ -271,6 +274,32 @@ class LocationResolver:
             for selection, ordered in prepared
         }
 
+    def _record_keys(
+        self, provider: RegisteredProvider, ids: Sequence[str]
+    ) -> dict[str, str]:
+        if self.memo is None or not provider.scope.versioned:
+            return {}
+        change = self._changes.get(provider.scope.provider_id)
+        references = RecordReferences(
+            provider.scope,
+            addition_keys=change.accepted.record_keys if change else {},
+        )
+        return {
+            record.location_id: key for key, record in references.by_key(ids).items()
+        }
+
+    def _remember_records(
+        self, provider: RegisteredProvider, frame: gpd.GeoDataFrame
+    ) -> None:
+        if self.memo is None:
+            return
+        keys = self._record_keys(provider, frame.location_id.tolist())
+        if keys:
+            for position, location in enumerate(frame.location_id):
+                self.memo.put(
+                    keys[location], frame.iloc[[position]].reset_index(drop=True)
+                )
+
     def _resolve_ids(
         self,
         selection: PreparedProviderInput,
@@ -280,7 +309,6 @@ class LocationResolver:
         contract: LocationContractReference,
     ) -> NativeLocationInput:
         provider = selection.provider
-        provider_id = provider.scope.provider_id
         retained = self.captured.records.get(contract)
         if not order and retained is None:
             return NativeLocationInput(
@@ -295,20 +323,9 @@ class LocationResolver:
             )
 
         if retained is None or missing:
-            change = self._changes.get(provider_id)
-            added = (
-                frozenset(key for key in missing if key in change.additions)
-                if change
-                else frozenset()
-            )
-            frames = [retained.frame] if retained else []
-            frames.extend(self._resolve_base(selection, missing - added, use_id))
-            if change and added:
-                additions = decode_additions(
-                    [change.additions[key] for key in sorted(added)],
-                    provider.schema.metadata,
-                )
-                frames.append(additions)
+            frames, added = self._missing_records(selection, missing, use_id)
+            if retained is not None:
+                frames.insert(0, retained.frame)
             frame = (
                 pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
             )
@@ -325,6 +342,38 @@ class LocationResolver:
         return NativeLocationInput(
             ordered, contract, added_ids=retained.added_ids, lineage=lineage
         )
+
+    def _missing_records(
+        self,
+        selection: PreparedProviderInput,
+        missing: frozenset[str],
+        use_id: str | None,
+    ) -> tuple[list[gpd.GeoDataFrame], frozenset[str]]:
+        provider = selection.provider
+        change = self._changes.get(provider.scope.provider_id)
+        added = missing.intersection(change.additions) if change else frozenset()
+        frames = []
+        hits = set()
+        if self.memo is not None:
+            for location, key in self._record_keys(provider, sorted(missing)).items():
+                frame = self.memo.get(key, gpd.GeoDataFrame)
+                if frame is not None:
+                    frames.append(frame)
+                    hits.add(location)
+        if hits and self.report is not None:
+            self.report.observe_provider(use_id, hits - added, executed=False)
+        needed = missing - hits
+        fresh = self._resolve_base(selection, needed - added, use_id)
+        if change and (new_additions := needed & added):
+            fresh.append(
+                decode_additions(
+                    [change.additions[key] for key in sorted(new_additions)],
+                    provider.schema.metadata,
+                )
+            )
+        for frame in fresh:
+            self._remember_records(provider, frame)
+        return frames + fresh, added
 
     def _resolve_base(
         self,

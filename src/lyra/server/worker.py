@@ -38,6 +38,7 @@ from lyra.runtime.planning.computation import executable_contract
 from lyra.runtime.planning.preparation import prepare_execution
 from lyra.runtime.provider_records import ProviderRecords
 from lyra.runtime.report_collection import ReportCollection
+from lyra.runtime.session_memo import SessionMemo
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.server.registry import Catalog
 from lyra.server.terminal_jobs import job_outcome
@@ -388,6 +389,7 @@ def _execute_bound_job(
             runtime.config.resources,
             provider_records=ProviderRecords(store),
             retain_result=True,
+            memo=SessionMemo(runtime.config.worker.session_cache_bytes),
             on_publish=lambda conn, observations: job_outcome(
                 native, JobRunProvenance(accepted=job.accepted, execution=observations)
             ).publish(conn, store.layout.terminal_jobs),
