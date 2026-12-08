@@ -160,31 +160,40 @@ class LocationInputs:
         """Borrow the relational store."""
         self.store = store
 
-    def publish(self, selection: InputSelection) -> str:
+    def publish(
+        self, selection: InputSelection, *, connection: sa.Connection | None = None
+    ) -> str:
         """Validate required values and retain one deduplicated selection.
 
         Returns:
             The private reconstruction reference.
+
+        Raises:
+            DamagedDataError: If the retained correspondence schema differs.
         """
         selection = InputSelection.model_validate_json(selection.model_dump_json())
-        if (
-            selection.description.kind == "provider"
-            and selection.registration.key not in self.store.layout.descriptions
-        ):
-            self.store.initialize((selection.registration,))
-
-        with self.store.transaction() as connection:
-            InputRows.prepare(self.store, connection, (selection,)).validate_records()
+        with self.store.schema_transaction(connection) as writer:
+            if selection.description.kind == "provider":
+                self.store.register(writer, (selection.registration,))
+            elif (
+                self.store.read_registration(
+                    writer, selection.registration.key
+                ).forwarded
+                != selection.registration
+            ):
+                msg = "Retained correspondence input schema differs"
+                raise DamagedDataError(msg)
+            InputRows.prepare(self.store, writer, (selection,)).validate_records()
             table = self.store.layout.input_selections
             if (
-                connection.execute(
+                writer.execute(
                     sa.select(table).where(table.c.selection_key == selection.key)
                 )
                 .mappings()
                 .one_or_none()
                 is None
             ):
-                connection.execute(
+                writer.execute(
                     table.insert(),
                     {
                         "selection_key": selection.key,

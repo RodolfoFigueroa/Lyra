@@ -126,16 +126,22 @@ class OperationPairs:
         self.store = store
 
     def lookup(
-        self, header: Header, sources: tuple[str, ...], *, required: bool = False
+        self,
+        header: Header,
+        sources: tuple[str, ...],
+        *,
+        required: bool = False,
+        connection: sa.Connection | None = None,
     ) -> dict[str, tuple[str, ...]] | None:
         """Read a complete mapping, distinguishing absence from damaged completion.
 
         Returns:
             Detached completed groups, or None for an optional absent computation.
         """
-        self.store.load_registrations()
-        with self.store.engine.connect() as connection:
-            return self.read_connection(connection, header, sources, required=required)
+        with self.store.lookup_connection(connection, required=required) as reader:
+            if reader is None:
+                return None
+            return self.read_connection(reader, header, sources, required=required)
 
     def read_connection(
         self,
@@ -231,6 +237,8 @@ class OperationPairs:
         self,
         selections: tuple[tuple[Header, tuple[str, ...]], ...],
         groups: Mapping[str, tuple[str, ...]],
+        *,
+        connection: sa.Connection | None = None,
     ) -> None:
         """Atomically publish successful groups across complete or partition keys.
 
@@ -247,16 +255,10 @@ class OperationPairs:
         if any(h.target_scope is None or h.owner_scope is None for h, _ in selections):
             msg = "Operations require source and target scopes"
             raise ValueError(msg)
-        if self.store.path.exists():
-            self.store.load_registrations()
-        if any(r.key not in self.store.layout.descriptions for r in registrations):
-            self.store.initialize(registrations)
-        else:
-            for registration in registrations:
-                self.store.layout.register(registration)
-        with self.store.transaction() as connection:
+        with self.store.schema_transaction(connection) as writer:
+            self.store.register(writer, registrations)
             for header, ids in selections:
-                if self._already_published(connection, header, ids):
+                if self._already_published(writer, header, ids):
                     continue
                 publication = header.model_copy(
                     update={
@@ -265,11 +267,9 @@ class OperationPairs:
                         }
                     }
                 )
-                connection.execute(
-                    self.store.layout.results.insert(), publication.record()
-                )
+                writer.execute(self.store.layout.results.insert(), publication.record())
                 if ids:
-                    connection.execute(
+                    writer.execute(
                         self.store.layout.partitions.insert(),
                         [
                             {"value_key": header.value_key, "location_id": source}
@@ -289,4 +289,4 @@ class OperationPairs:
                     for target in normalized[source]
                 ]
                 if rows:
-                    connection.execute(data.table.insert(), rows)
+                    writer.execute(data.table.insert(), rows)

@@ -43,26 +43,22 @@ class ProviderRecords:
         frame: gpd.GeoDataFrame,
         *,
         references: RecordReferences | None = None,
+        connection: sa.Connection | None = None,
     ) -> None:
         """Atomically retain a validated batch, keeping previously published values."""
         if frame.empty:
             return
         registration = provider_registration(provider)
-        if registration.key not in self.store.layout.descriptions:
-            self.store.initialize((registration,))
-        else:
-            self.store.layout.register(registration)
-        data = self.store.layout.tables[registration.key]
         rows = rows_from_validated(frame, provider.schema.storage)
         by_id = {}
         for row in rows:
             record = dict(zip(provider.schema.storage.columns, row, strict=True))
             by_id[record["location_id"]] = record
         keys = self._keys(provider, frame["location_id"], references)
-        with self.store.transaction() as connection:
-            existing = self._read_records(
-                connection, provider, keys, identities_only=True
-            )
+        with self.store.schema_transaction(connection) as writer:
+            self.store.register(writer, (registration,))
+            data = self.store.layout.tables[registration.key]
+            existing = self._read_records(writer, provider, keys, identities_only=True)
             pending = {
                 key: by_id[record.location_id]
                 for key, record in keys.items()
@@ -70,18 +66,18 @@ class ProviderRecords:
             }
             if not pending:
                 return
-            connection.execute(
+            writer.execute(
                 self.store.layout.results.insert(),
                 [Header.for_record(key, keys[key]).record() for key in pending],
             )
-            connection.execute(
+            writer.execute(
                 self.store.layout.partitions.insert(),
                 [
                     {"value_key": key, "location_id": row["location_id"]}
                     for key, row in pending.items()
                 ],
             )
-            connection.execute(
+            writer.execute(
                 data.table.insert(),
                 [{data.value_column: key, **row} for key, row in pending.items()],
             )
@@ -105,6 +101,7 @@ class ProviderRecords:
         *,
         required: bool = False,
         references: RecordReferences | None = None,
+        connection: sa.Connection | None = None,
     ) -> gpd.GeoDataFrame:
         """Return retained records in one grouped read, with absent IDs omitted.
 
@@ -114,10 +111,11 @@ class ProviderRecords:
         keys = self._keys(provider, ids, references)
         if not keys:
             return provider.schema.empty_frame()
-        self.store.load_registrations()
         try:
-            with self.store.engine.connect() as connection:
-                records = self._read_records(connection, provider, keys)
+            with self.store.lookup_connection(connection, required=required) as reader:
+                if reader is None:
+                    return provider.schema.empty_frame()
+                records = self._read_records(reader, provider, keys)
             frame = self._frame(provider, list(records.values()))
         except (
             exc.DatabaseError,
@@ -163,10 +161,10 @@ class ProviderRecords:
         if not headers:
             return {}
         registration = provider_registration(provider)
-        data = layout.tables[registration.key]
-        if layout.descriptions[registration.key] != registration:
+        if self.store.read_registration(connection, registration.key) != registration:
             msg = "Provider schema differs from retained registration"
             raise DamagedDataError(msg)
+        data = layout.tables[registration.key]
         found = {row["value_key"] for row in headers}
         for row in headers:
             if Header.from_record(row) != Header.for_record(

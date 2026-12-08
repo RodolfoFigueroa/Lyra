@@ -16,6 +16,8 @@ from lyra.runtime.provider_records import ProviderRecords, provider_registration
 from lyra.runtime.sqlite_store import DamagedDataError
 
 if TYPE_CHECKING:
+    import sqlalchemy as sa
+
     from lyra.runtime.arguments import PreparedResolvedInvocation
     from lyra.runtime.native_inputs import NativeLocationInput
     from lyra.runtime.planning.bindings import BoundInvocation
@@ -35,12 +37,30 @@ def capture_inputs(
 
     Returns:
         Input inventories keyed by the existing metric computation addresses.
+    """
+    if not enabled or store is None:
+        return {}
+    with store.transaction() as writer:
+        return capture_inputs_on_connection(
+            store, writer, catalog, invocation, computations
+        )
+
+
+def capture_inputs_on_connection(
+    store: "SQLiteStore",
+    connection: "sa.Connection",
+    catalog: "CompiledCatalog",
+    invocation: "PreparedResolvedInvocation",
+    computations: tuple[tuple["Header", tuple[str, ...]], ...],
+) -> dict[str, InputBindings]:
+    """Retain the invocation's resolved inputs on the publication connection.
+
+    Returns:
+        Input inventories keyed by metric computation.
 
     Raises:
         DamagedDataError: If forwarding metadata is absent.
     """
-    if not enabled or store is None:
-        return {}
     locations = invocation.locations
     primary_name = catalog.graph.nodes[invocation.node].node.primary_input
     primary = locations.get(primary_name or "")
@@ -57,6 +77,7 @@ def capture_inputs(
             value.frame.drop(
                 columns=["source_location_id"], errors="ignore"
             ).drop_duplicates("location_id"),
+            connection=connection,
             references=RecordReferences(value.contract.provider_scope, value.added_ids),
         )
         registration = provider_registration(provider)
@@ -68,8 +89,7 @@ def capture_inputs(
         )
 
         if value.source_scope is not None:
-            if registration.key not in store.layout.descriptions:
-                store.initialize((registration,))
+            store.register(connection, (registration,))
             if value.description is None:
                 msg = "Missing forwarding description"
                 raise DamagedDataError(msg)
@@ -95,10 +115,10 @@ def capture_inputs(
                     primary.membership, owners=frozenset({group})
                 )
                 grouped.setdefault(group, {})[name] = (
-                    _capture(retained, selection, value, membership),
+                    _capture(retained, connection, selection, value, membership),
                 )
         else:
-            shared[name] = (_capture(retained, selection, value, None),)
+            shared[name] = (_capture(retained, connection, selection, value, None),)
     return {
         header.value_key: InputBindings(
             names=tuple(names),
@@ -111,6 +131,7 @@ def capture_inputs(
 
 def _capture(
     retained: LocationInputs,
+    connection: "sa.Connection",
     selection: InputSelection,
     value: "NativeLocationInput",
     membership: Selection | None,
@@ -126,7 +147,8 @@ def _capture(
                     "records": targets,
                     "added_ids": tuple(sorted(value.added_ids.intersection(targets))),
                 }
-            )
+            ),
+            connection=connection,
         )
     pairs = value.membership.pairs
     positions = None if membership is None else membership.positions
@@ -140,16 +162,18 @@ def _capture(
         selection.model_copy(
             update={
                 "operations": _operation_selections(
-                    retained.store, computations, selected_sources, targets
+                    retained.store, connection, computations, selected_sources, targets
                 ),
                 "added_ids": tuple(sorted(value.added_ids.intersection(targets))),
             }
-        )
+        ),
+        connection=connection,
     )
 
 
 def _operation_selections(
     store: "SQLiteStore",
+    connection: "sa.Connection",
     computations: tuple[tuple[str, str | None], ...],
     selected_sources: set[str],
     targets: tuple[str, ...],
@@ -158,24 +182,23 @@ def _operation_selections(
     for key, source in computations:
         references.setdefault(key, []).append(source)
     operations = []
-    with store.engine.connect() as connection:
-        for key, sources in references.items():
-            header = store.header(connection, key, required=True)
-            counts = header.output_rows["pairs"] if header.output_rows else {}
-            if not isinstance(counts, dict):
-                msg = "Missing operation completion"
-                raise DamagedDataError(msg)
-            operations.append(
-                OperationSelection(
-                    header=header,
-                    sources=(
-                        tuple(source for source in counts if source in selected_sources)
-                        if None in sources and header.output_rows
-                        else tuple(source for source in sources if source is not None)
-                    ),
-                    targets=targets,
-                )
+    for key, sources in references.items():
+        header = store.header(connection, key, required=True)
+        counts = header.output_rows["pairs"] if header.output_rows else {}
+        if not isinstance(counts, dict):
+            msg = "Missing operation completion"
+            raise DamagedDataError(msg)
+        operations.append(
+            OperationSelection(
+                header=header,
+                sources=(
+                    tuple(source for source in counts if source in selected_sources)
+                    if None in sources and header.output_rows
+                    else tuple(source for source in sources if source is not None)
+                ),
+                targets=targets,
             )
+        )
     return tuple(operations)
 
 
@@ -184,12 +207,25 @@ def capture_skipped_inputs(
     catalog: "CompiledCatalog",
     bound: "BoundInvocation",
     matching: dict[str, tuple[str, ...]],
+    *,
+    connection: "sa.Connection | None" = None,
 ) -> InputBindings:
     """Retain declaration-only inputs when no metric computation was produced.
 
     Returns:
         Durable known-empty or explicitly unavailable selections.
     """
+    with store.schema_transaction(connection) as writer:
+        return _capture_skipped_inputs(store, writer, catalog, bound, matching)
+
+
+def _capture_skipped_inputs(
+    store: "SQLiteStore",
+    connection: "sa.Connection",
+    catalog: "CompiledCatalog",
+    bound: "BoundInvocation",
+    matching: dict[str, tuple[str, ...]],
+) -> InputBindings:
     retained = LocationInputs(store)
     references = {}
     for name, value in bound.locations.items():
@@ -209,27 +245,25 @@ def capture_skipped_inputs(
         )
         derived = source_contract is not None
         if derived:
-            if registration.key not in store.layout.descriptions:
-                store.initialize((registration,))
+            store.register(connection, (registration,))
             registration = registration.forwarded
             schema = forwarding_schema(schema)
         operations = []
         if value.computations:
-            with store.engine.connect() as connection:
-                for key, group in value.computations:
-                    header = store.header(connection, key, required=True)
-                    counts = header.output_rows["pairs"] if header.output_rows else {}
-                    operations.append(
-                        OperationSelection(
-                            header=header,
-                            sources=(group,)
-                            if group is not None
-                            else tuple(counts)
-                            if isinstance(counts, dict)
-                            else (),
-                            targets=value.ids,
-                        )
+            for key, group in value.computations:
+                header = store.header(connection, key, required=True)
+                counts = header.output_rows["pairs"] if header.output_rows else {}
+                operations.append(
+                    OperationSelection(
+                        header=header,
+                        sources=(group,)
+                        if group is not None
+                        else tuple(counts)
+                        if isinstance(counts, dict)
+                        else (),
+                        targets=value.ids,
                     )
+                )
         # None is unresolved. A resolved empty membership can have no operation
         # computations when there were zero source partitions.
         available = value.ids == ()
@@ -246,7 +280,8 @@ def capture_skipped_inputs(
                     description=description,
                     registration=registration,
                     operations=tuple(operations) if available else (),
-                )
+                ),
+                connection=connection,
             ),
         )
     return InputBindings(names=tuple(references), selections=references)

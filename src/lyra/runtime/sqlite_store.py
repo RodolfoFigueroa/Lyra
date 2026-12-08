@@ -206,8 +206,12 @@ class SQLiteStore:
         self.path = path.absolute()
         self.read_only = read_only
         self.layout = Layout()
+        self.engine = self._engine(read_only=read_only)
+        self._lookup_engine = self.engine if read_only else self._engine(read_only=True)
+
+    def _engine(self, *, read_only: bool) -> sa.Engine:
         database = self.path.as_uri() if read_only else str(self.path)
-        self.engine = sa.create_engine(
+        engine = sa.create_engine(
             sa.URL.create(
                 "sqlite+pysqlite",
                 database=database,
@@ -215,11 +219,14 @@ class SQLiteStore:
             ),
             connect_args={"timeout": 30},
         )
-        event.listen(self.engine, "connect", _configure_connection)
+        event.listen(engine, "connect", _configure_connection)
+        return engine
 
     def close(self) -> None:
         """Dispose pooled connections, including after failed operations."""
         self.engine.dispose()
+        if self._lookup_engine is not self.engine:
+            self._lookup_engine.dispose()
 
     def __enter__(self) -> Self:
         """Return this explicitly owned store."""
@@ -242,18 +249,73 @@ class SQLiteStore:
         if self.read_only:
             msg = "Store is read-only"
             raise PermissionError(msg)
-        with self.engine.connect() as connection, connection.begin():
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.engine.connect() as connection:
+            previous = self.layout
+            try:
+                with connection.begin():
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+                    self._initialize_layout(connection)
+                    yield connection
+            except BaseException:
+                self.layout = previous
+                raise
+
+    def _initialize_layout(self, connection: sa.Connection) -> None:
+        self.layout = Layout()
+        self.layout.metadata.create_all(connection)
+        self._load_registrations(connection)
+
+    @contextmanager
+    def lookup_connection(
+        self, connection: sa.Connection | None, *, required: bool = False
+    ) -> Generator[sa.Connection | None]:
+        """Yield the caller's connection or open a read-only snapshot of existing data.
+
+        Yields:
+            A readable connection, or None for an absent optional store.
+
+        Raises:
+            DamagedDataError: If a required store is absent.
+            OperationalError: If an existing store cannot be opened.
+        """
+        if connection is not None:
             yield connection
+            return
+        try:
+            reader = self._lookup_engine.connect()
+        except exc.OperationalError as error:
+            if (
+                self.path.exists()
+                or getattr(error.orig, "sqlite_errorcode", None)
+                != sqlite3.SQLITE_CANTOPEN
+            ):
+                raise
+            if required:
+                raise DamagedDataError(str(self.path)) from error
+            yield None
+            return
+        with reader:
+            reader.exec_driver_sql("BEGIN")
+            try:
+                self.load_registrations(
+                    (), connection=reader, allow_uninitialized=not required
+                )
+            except MissingValueError:
+                yield None
+                return
+            yield reader
 
     def initialize(self, registrations: tuple[Registration, ...] = ()) -> None:
         """Initialize runtime tables and retain schemas once under a writer lock."""
-        with self.schema_transaction() as connection:
+        with self.transaction() as connection:
             self.register(connection, registrations)
 
     @contextmanager
-    def schema_transaction(self) -> Generator[sa.Connection, None, None]:
-        """Load the current schema under the writer lock and restore it on rollback.
+    def schema_transaction(
+        self, connection: sa.Connection | None = None
+    ) -> Generator[sa.Connection, None, None]:
+        """Borrow a connection from this store's transaction or open a new one.
 
         Yields:
             A connection for registering tables and publishing their values.
@@ -264,17 +326,11 @@ class SQLiteStore:
         if self.read_only:
             msg = "Store is read-only"
             raise PermissionError(msg)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        previous = self.layout
-        try:
-            with self.transaction() as connection:
-                self.layout = Layout()
-                self.layout.metadata.create_all(connection)
-                self._load_registrations(connection)
-                yield connection
-        except BaseException:
-            self.layout = previous
-            raise
+        if connection is not None:
+            yield connection
+            return
+        with self.transaction() as writer:
+            yield writer
 
     def register(
         self, connection: sa.Connection, registrations: tuple[Registration, ...]
@@ -359,21 +415,27 @@ class SQLiteStore:
             raise DamagedDataError(msg) from error
         return tuple(self.layout.descriptions.values())
 
-    def has_intervention_validation(self, key: str) -> bool:
+    def has_intervention_validation(
+        self, key: str, *, connection: sa.Connection | None = None
+    ) -> bool:
         """Return whether this base scope and intervention passed validation."""
         column = self.layout.intervention_validations.c.validation_key
-        with self.engine.connect() as connection:
+        with self.lookup_connection(connection) as reader:
+            if reader is None:
+                return False
             query = sa.select(column).where(column == key)
-            return connection.execute(query).scalar_one_or_none() is not None
+            return reader.execute(query).scalar_one_or_none() is not None
 
-    def publish_intervention_validation(self, key: str) -> None:
+    def publish_intervention_validation(
+        self, key: str, *, connection: sa.Connection | None = None
+    ) -> None:
         """Commit a successful check, allowing concurrent identical publications."""
         table = self.layout.intervention_validations
         statement = insert(table).on_conflict_do_nothing(
             index_elements=[table.c.validation_key]
         )
-        with self.transaction() as connection:
-            connection.execute(statement, {"validation_key": key})
+        with self.schema_transaction(connection) as writer:
+            writer.execute(statement, {"validation_key": key})
 
     def header(
         self, connection: sa.Connection, key: str, *, required: bool = False

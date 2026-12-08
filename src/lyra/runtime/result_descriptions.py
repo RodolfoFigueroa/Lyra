@@ -120,14 +120,22 @@ class ResultDescriptions:
         """Borrow a store without acquiring resources."""
         self.store = store
 
-    def publish(self, description: ResultDescription, report: ExecutionReport) -> str:
+    def publish(
+        self,
+        description: ResultDescription,
+        report: ExecutionReport,
+        *,
+        connection: sa.Connection | None = None,
+    ) -> str:
         """Validate and publish the report and final selections in one transaction.
 
         Returns:
-            The job ID after the transaction commits.
+            The job ID of the retained report and selections.
         """
         return (
-            _ResultPublication(self.store).publish_metadata(description, report).job_id
+            _ResultPublication(self.store)
+            .publish_metadata(description, report, connection=connection)
+            .job_id
         )
 
     @staticmethod
@@ -430,6 +438,8 @@ class ResultDescriptions:
         retained: _InputTraversal,
         description: ResultDescription,
         job_id: str,
+        *,
+        verify_inputs: bool = False,
     ) -> PublicResultDescription:
         outputs = {}
         for name, output in description.outputs.items():
@@ -441,9 +451,10 @@ class ResultDescriptions:
                 ).model_copy(deep=True),
                 owner_scope=deepcopy(output.owner_scope),
             )
-        inputs = retained.descriptions(
-            connection, self._inputs(connection, description, retained)
-        )
+        bindings = self._inputs(connection, description, retained)
+        if verify_inputs:
+            retained.validate_bindings(connection, (bindings,))
+        inputs = retained.descriptions(connection, bindings)
         return PublicResultDescription(
             metric_name=description.metric_name,
             parameters=deepcopy(description.parameters),
@@ -572,31 +583,28 @@ class _ResultPublication(ResultDescriptions):
         report: ExecutionReport,
         registrations: tuple["Registration", ...] = (),
         on_publish: "Callable[[sa.Connection], None] | None" = None,
+        *,
+        connection: sa.Connection | None = None,
     ) -> PublicResultDescription:
         """Publish the final selections and report under their job ID.
 
         Returns:
-            The independently owned public description after commit.
+            The independently owned public description.
 
         Raises:
             DamagedDataError: If registered and reported output schemas differ.
         """
         job_id = report.job_id
         root = self._check_pair(description, report)
-        missing = tuple(
-            r for r in registrations if r.key not in self.store.layout.descriptions
-        )
-        transaction = (
-            self.store.schema_transaction() if missing else self.store.transaction()
-        )
-        with transaction as connection:
-            if missing:
-                self.store.register(connection, missing)
+        with self.store.schema_transaction(connection) as writer:
+            self.store.register(writer, registrations)
             for name, output in description.outputs.items():
-                self.store.read_registration(connection, output.registration_key)
-                self._selection(connection, description, name, check_overlap=True)
-            with _input_traversal(self.store, connection) as inputs:
-                projection = self._metadata(connection, inputs, description, job_id)
+                self.store.read_registration(writer, output.registration_key)
+                self._selection(writer, description, name, check_overlap=True)
+            with _input_traversal(self.store, writer) as inputs:
+                projection = self._metadata(
+                    writer, inputs, description, job_id, verify_inputs=True
+                )
             if any(
                 output.scope != root.outputs[name].scope
                 or not same_json(
@@ -617,7 +625,7 @@ class _ResultPublication(ResultDescriptions):
             }:
                 msg = "Final location inputs and report disagree"
                 raise DamagedDataError(msg)
-            connection.execute(
+            writer.execute(
                 self.store.layout.final_results.insert(),
                 {
                     "job_id": job_id,
@@ -626,5 +634,5 @@ class _ResultPublication(ResultDescriptions):
                 },
             )
             if on_publish is not None:
-                on_publish(connection)
+                on_publish(writer)
         return projection

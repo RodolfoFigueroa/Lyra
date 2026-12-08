@@ -37,6 +37,7 @@ class MetricTables:
         descriptions: Mapping[str, StorageDescription],
         *,
         location_inputs: Mapping[str, InputBindings],
+        connection: sa.Connection | None = None,
     ) -> None:
         """Publish one invocation atomically, keeping independently reusable keys."""
         if not selections:
@@ -58,25 +59,25 @@ class MetricTables:
                 for registration in registrations
             },
         )
-        with self.store.schema_transaction() as connection:
-            pending = self._pending(connection, publications, registrations)
+        with self.store.schema_transaction(connection) as writer:
+            pending = self._pending(writer, publications, registrations)
             if pending:
-                self.store.register(connection, registrations)
+                self.store.register(writer, registrations)
             LocationInputs(self.store).validate_bindings(
-                connection, tuple(p.bindings for p in pending)
+                writer, tuple(p.bindings for p in pending)
             )
             for publication in pending:
                 header = publication.header
-                connection.execute(self.store.layout.results.insert(), header.record())
+                writer.execute(self.store.layout.results.insert(), header.record())
                 if publication.partitions:
-                    connection.execute(
+                    writer.execute(
                         self.store.layout.partitions.insert(),
                         [
                             {"value_key": header.value_key, "location_id": group}
                             for group in publication.partitions
                         ],
                     )
-                connection.execute(
+                writer.execute(
                     self.store.layout.metric_inputs.insert(),
                     {
                         "value_key": header.value_key,
@@ -88,7 +89,7 @@ class MetricTables:
                     data = self.store.layout.tables[registration.key]
                     rows = publication.rows[name]
                     if rows:
-                        connection.execute(
+                        writer.execute(
                             data.table.insert(),
                             [
                                 {
@@ -114,34 +115,51 @@ class MetricTables:
         publications: list[_MetricPublication],
         registrations: tuple[Registration, ...],
     ) -> list[_MetricPublication]:
-        names = {registration.output_name for registration in registrations}
         pending = []
         for publication in publications:
-            header = publication.header
-            try:
-                saved = self.store.header(connection, header.value_key)
-            except MissingValueError:
+            bindings = self.verify(
+                connection, publication.header, publication.partitions, registrations
+            )
+            if bindings is None:
                 pending.append(publication)
-                continue
-            if (
-                saved.computation_identity() != header.computation_identity()
-                or saved.output_rows is None
-                or saved.output_rows.keys() != names
-            ):
-                msg = "Retained metric header or output registrations differ"
-                raise DamagedDataError(msg)
-            if (
-                LocationInputs(self.store).bindings(connection, header.value_key)
-                != publication.bindings
-            ):
+            elif bindings != publication.bindings:
                 msg = "Retained metric input bindings differ"
                 raise DamagedDataError(msg)
-            _check_partitions(saved, publication.partitions)
-            for registration in registrations:
-                ComputationReader(self.store, connection, registration).prepare(
-                    saved, None
-                )
         return pending
+
+    def verify(
+        self,
+        connection: sa.Connection,
+        header: Header,
+        partitions: tuple[str, ...],
+        registrations: tuple[Registration, ...],
+    ) -> InputBindings | None:
+        """Verify a complete metric value against its expected output schemas.
+
+        Returns:
+            Captured bindings, or None if the computation is absent.
+
+        Raises:
+            DamagedDataError: If the retained identity or output inventory differs.
+        """
+        try:
+            saved = self.store.header(connection, header.value_key)
+        except MissingValueError:
+            return None
+        if (
+            saved.computation_identity() != header.computation_identity()
+            or saved.output_rows is None
+            or saved.output_rows.keys() != {r.output_name for r in registrations}
+        ):
+            msg = "Retained metric header or output registrations differ"
+            raise DamagedDataError(msg)
+        _check_partitions(saved, partitions)
+        for registration in registrations:
+            ComputationReader(self.store, connection, registration).prepare(saved, None)
+        inputs = LocationInputs(self.store)
+        bindings = inputs.bindings(connection, saved.value_key)
+        inputs.validate_bindings(connection, (bindings,))
+        return bindings
 
     def lookup(
         self,
@@ -163,18 +181,11 @@ class MetricTables:
         Raises:
             DamagedDataError: If the computation disagrees with its inventory.
         """
-        with self.store.engine.connect() as connection:
-            # sqlite3 does not begin a read transaction on the first SELECT.
-            # Connection close releases the snapshot before computation or publication.
-            connection.exec_driver_sql("BEGIN")
+        with self.store.lookup_connection(None, required=required) as reader:
+            if reader is None:
+                return None
             try:
-                # Probe schema existence without loading unrelated metric revisions.
-                self.store.load_registrations(
-                    (), allow_uninitialized=not required, connection=connection
-                )
-                saved = self.store.header(
-                    connection, header.value_key, required=required
-                )
+                saved = self.store.header(reader, header.value_key, required=required)
             except MissingValueError:
                 return None
             if saved.computation_identity() != header.computation_identity():
@@ -182,9 +193,9 @@ class MetricTables:
                 raise DamagedDataError(msg)
             if expected_partitions is not None:
                 _check_partitions(saved, expected_partitions)
-            LocationInputs(self.store).bindings(connection, header.value_key)
+            LocationInputs(self.store).bindings(reader, header.value_key)
             try:
-                return self.read_connection(connection, saved, output_name, partitions)
+                return self.read_connection(reader, saved, output_name, partitions)
             except (
                 exc.DatabaseError,
                 ValueError,

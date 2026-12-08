@@ -8,6 +8,7 @@ import geopandas as gpd
 import pandas as pd
 import pandera.pandas as pa
 import pytest
+import sqlalchemy as sa
 from pandera.engines.geopandas_engine import Geometry
 from shapely.geometry import Point
 from sqlalchemy.sql.dml import Insert
@@ -35,10 +36,11 @@ def header(key: str = "whole") -> Header:
     return Header(value_key=key, node_id="summary", output_scope="unpartitioned")
 
 
-def test_first_publication_during_lookup(database: Database, tmp_path: Path) -> None:
+def test_first_publication_during_lookup(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "race.sqlite"
     writer = MetricTables(SQLiteStore(path))
-    reader = MetricTables(SQLiteStore(path))
     writer.store.initialize()
     value, layout = prepare_native(pd.DataFrame({"value": [1]}), value_schema())
     selection = ((header(), ()),)
@@ -71,8 +73,10 @@ def test_first_publication_during_lookup(database: Database, tmp_path: Path) -> 
         view.connection.execute.side_effect = execute
         return view.connection
 
-    reader.store.engine = MagicMock()
-    reader.store.engine.connect.side_effect = connect
+    reader_engine = MagicMock()
+    reader_engine.connect.side_effect = connect
+    monkeypatch.setattr(sa, "create_engine", MagicMock(return_value=reader_engine))
+    reader = MetricTables(SQLiteStore(path, read_only=True))
     assert reader.lookup(header()) is None
     assert published
     publish(value.assign(value=2))

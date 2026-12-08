@@ -708,8 +708,6 @@ class GraphExecutor:
         keys = demand.computation_keys or {}
         store = self.provider_records.store if self.provider_records else self.store
         pairs = OperationPairs(store) if store is not None else None
-        if store is not None and not store.path.exists():
-            store.initialize()
         groups = {}
         missing = {}
         if selected is not None and bound.per_location:
@@ -1036,8 +1034,6 @@ class GraphExecutor:
         """
         store = self.provider_records.store if self.provider_records else self.store
         tables = MetricTables(store) if store is not None else None
-        if keys and tables is not None and not tables.store.path.exists():
-            tables.store.initialize()
         decision = _MetricDecision()
         for group, key in keys.items():
             header = Header(
