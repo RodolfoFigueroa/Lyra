@@ -370,15 +370,26 @@ class PluginsConfig(StrictConfigModel):
         return self
 
 
-class WorkerConfig(StrictConfigModel):
-    """Configure worker concurrency and scratch storage."""
+class SessionConfig(StrictConfigModel):
+    """Configure resources available to an evaluation session."""
 
+    max_parallel_metrics: int = Field(
+        default=1,
+        gt=0,
+        strict=True,
+        description="Maximum simultaneous metric handlers within one evaluation.",
+    )
     session_cache_bytes: int = Field(
         default=DEFAULT_SESSION_CACHE_BYTES,
         ge=0,
         strict=True,
         description="Bytes available for reusable values in each session.",
     )
+
+
+class WorkerConfig(SessionConfig):
+    """Configure deployed evaluations, worker processes and scratch storage."""
+
     concurrency: int = Field(
         default=DEFAULT_WORKER_CONCURRENCY,
         gt=0,

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from lyra.contracts.errors import ResourceConfigurationError
 from lyra.contracts.resources import ResourceConfig, SecretReference
+from lyra.runtime.metric_scheduler import MetricPool
 from lyra.sdk.resource_lifecycle import EvaluationCleanup, EvaluationScoped
 from lyra.sdk.resources import (
     BaseIO,
@@ -56,8 +57,9 @@ def resolve_secret(reference: SecretReference) -> str:
 class SessionResources:
     """Own initialized instances until the session closes."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_parallel_metrics: int = 1) -> None:
         """Start with an empty acquisition registry."""
+        self.pool = MetricPool(max_parallel_metrics)
         self.instances: dict[str, BaseIO[Any]] = {}
         self.lock = RLock()
         self.cleanup = EvaluationCleanup()
@@ -79,6 +81,7 @@ class SessionResources:
     def close(self, primary: BaseException | None = None) -> None:
         """Release all acquired resources in reverse order."""
         try:
+            self.pool.close()
             self.cleanup.close(primary)
         finally:
             self.instances.clear()
@@ -94,6 +97,7 @@ class ResourceScope:
         overrides: Mapping[str, type[BaseIO[Any]]] | None = None,
         *,
         session: SessionResources | None = None,
+        max_parallel_metrics: int = 1,
     ) -> None:
         """Bind providers and deployment configuration without accessing services.
 
@@ -115,7 +119,8 @@ class ResourceScope:
             self.providers[name] = provider
         self.dependencies = validate_resource_graph(self.providers)
         self.configuration = configuration or {}
-        self._session = session or SessionResources()
+        self._session = session or SessionResources(max_parallel_metrics)
+        self.pool = self._session.pool
         self._owns_session = session is None
         self.instances = self._session.instances
         self._evaluation_cleanup = EvaluationCleanup()

@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 
 from pydantic import TypeAdapter
 from redis.exceptions import RedisError
@@ -64,6 +65,8 @@ class WorkerProgress:
 
     job_id: str
     settings: JobsConfig
+    native: Job | None = field(default=None, repr=False)
+    _lock: Lock = field(default_factory=Lock, init=False, repr=False)
     _pending_progress: JobProgress | None = field(default=None, init=False, repr=False)
     _last_progress_emit: float | None = field(default=None, init=False, repr=False)
 
@@ -77,7 +80,7 @@ class WorkerProgress:
         message: str | None = None,
     ) -> None:
         """Validate and coalesce optional progress snapshots."""
-        self._pending_progress = JobProgress(
+        progress = JobProgress(
             timestamp=datetime.now(UTC),
             stage=stage,
             current=current,
@@ -85,14 +88,16 @@ class WorkerProgress:
             unit=unit,
             message=message,
         )
-        if self._last_progress_emit is None or (
-            (time.monotonic() - self._last_progress_emit) * 1000
-            >= self.settings.progress_min_interval_ms
-        ):
-            self.flush_progress()
+        with self._lock:
+            self._pending_progress = progress
+            self._flush_progress()
 
     def flush_progress(self) -> None:
         """Best-effort publish at most once per configured interval."""
+        with self._lock:
+            self._flush_progress()
+
+    def _flush_progress(self) -> None:
         now = time.monotonic()
         if self._last_progress_emit is not None and (
             (now - self._last_progress_emit) * 1000
@@ -102,7 +107,7 @@ class WorkerProgress:
         if self._pending_progress is None:
             return
         self._last_progress_emit = now
-        native = get_current_job()
+        native = self.native or get_current_job()
         if native is not None:
             native.meta["progress"] = self._pending_progress.model_dump(mode="json")
             try:
@@ -388,7 +393,7 @@ def _execute_bound_job(
 ) -> JsonObject:
     live = _revalidate_plan(job.accepted.plan, runtime.catalog)
     report = ReportCollection(native.id)
-    progress = WorkerProgress(native.id, runtime.config.jobs)
+    progress = WorkerProgress(native.id, runtime.config.jobs, native)
     with SQLiteStore(runtime.config.result_store_path) as store:
         memo = SessionMemo(runtime.config.worker.session_cache_bytes)
         executor = GraphExecutor(
@@ -397,6 +402,7 @@ def _execute_bound_job(
             runtime.config.resources,
             provider_records=ProviderRecords(store),
             memo=memo,
+            max_parallel_metrics=runtime.config.worker.max_parallel_metrics,
         )
         committed = False
         try:

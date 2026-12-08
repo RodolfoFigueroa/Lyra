@@ -1,4 +1,4 @@
-"""Sequential, in-process execution of a validated plugin graph."""
+"""In-process execution of a validated plugin graph."""
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ from lyra.runtime.input_capture import (
 )
 from lyra.runtime.intervention_validation import validate_interventions
 from lyra.runtime.locations import LocationResolver, ProviderCapture
+from lyra.runtime.metric_scheduler import Completion, MetricScheduler
 from lyra.runtime.metric_tables import MetricTables
 from lyra.runtime.native_inputs import copy_frame
 from lyra.runtime.operation_pairs import OperationPairs
@@ -383,6 +384,8 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         """Start an empty run."""
         super().__init__()
         self.report = report if report is not None else ReportCollection(new_job_id())
+        self.scheduler: MetricScheduler
+        self.pending: dict[str, Completion[NativeOutputs]] = {}
         self.reuse = reuse
         self.capture = capture
         self.provider_inputs = ProviderCapture()
@@ -434,6 +437,7 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         self.resolver = None
         self.capture = None
         self.provider_inputs = ProviderCapture()
+        self.pending.clear()
         self.metric_inputs.clear()
         self.memberships.clear()
         self.input_selections.clear()
@@ -463,6 +467,7 @@ class GraphExecutor:
     store: SQLiteStore | None = field(default=None, kw_only=True)
     provider_records: ProviderRecords | None = field(default=None, kw_only=True)
 
+    max_parallel_metrics: int = field(default=1, kw_only=True)
     retain_result: bool = field(default=False, kw_only=True)
 
     def _memo_for(
@@ -500,6 +505,7 @@ class GraphExecutor:
             self.resource_config,
             self.resource_overrides,
             session=self.session_resources,
+            max_parallel_metrics=self.max_parallel_metrics,
         )
 
     def _bind_plan(
@@ -652,7 +658,9 @@ class GraphExecutor:
             root.model_copy(deep=True) if isinstance(root, PreparedExecution) else root
         )
         completed = RunState(
-            report, reuse=reuse, capture=EvaluationCapture() if transient else None
+            report,
+            reuse=reuse,
+            capture=EvaluationCapture() if transient else None,
         )
         succeeded = False
         failure: GraphExecutionError | None = None
@@ -794,10 +802,14 @@ class GraphExecutor:
             for plan in plans.values():
                 for input_name, selection in plan.request.inputs.items():
                     resolver.check_removals(input_name, selection)
-            results = {
-                name: self._run_bound_metric(bound, completed)
-                for name, bound in roots.items()
-            }
+            with completed.scheduler.evaluating():
+                targets = {
+                    name: completed.scheduler.start(
+                        self._run_bound_metric(bound, completed)
+                    )
+                    for name, bound in roots.items()
+                }
+            results = {name: result.result() for name, result in targets.items()}
         report.finalize()
         if self.memo is not None and self.memo.owner is not None:
             self._retain_capture(completed, capture, self.memo, self.memo.owner)
@@ -848,6 +860,7 @@ class GraphExecutor:
         store = self.provider_records.store if self.provider_records else self.store
         records = self.provider_records or (ProviderRecords(store) if store else None)
         with scope.activate():
+            completed.scheduler = MetricScheduler(scope.pool)
             resolver = LocationResolver(
                 scope,
                 providers=self.catalog.provider_registry,
@@ -897,7 +910,11 @@ class GraphExecutor:
                     and bound.primary_input is not None
                 ):
                     groups = frozenset(root.locations[bound.primary_input].ids)
-            result = self._run_bound_metric(bound, completed, groups=groups)
+            with completed.scheduler.evaluating():
+                target = completed.scheduler.start(
+                    self._run_bound_metric(bound, completed, groups=groups)
+                )
+            result = target.result()
             completed.bound_root = result.root
             completed.root_identity = result.identity
             completed.report.finalize()
@@ -1126,7 +1143,7 @@ class GraphExecutor:
             ].schema.metadata,
         )
 
-    def _run_bound_metric(
+    async def _run_bound_metric(
         self,
         bound: BoundInvocation,
         completed: RunState,
@@ -1164,7 +1181,9 @@ class GraphExecutor:
             bound.node, (bound.node,), use_id=completed.report.use_id(bound)
         ):
             demand = bound.demand(groups)
-            outputs = self._bound_metric(demand, (bound.node,), completed)
+            pending = self._schedule_metric(demand, (bound.node,), completed)
+            await pending
+            outputs = pending.result()
         identity = demand.identity
         if node.granularity == "full" and groups is not None:
             outputs = {
@@ -1192,7 +1211,36 @@ class GraphExecutor:
 
         return CompletedTarget(outputs, metadata, bound, identity)
 
-    def _bound_metric(
+    def _schedule_metric(
+        self,
+        demand: BoundDemand,
+        path: tuple[str, ...],
+        completed: RunState,
+        receiving_input: str | None = None,
+    ) -> Completion[NativeOutputs]:
+        # A partially overlapping batch must see all units captured by earlier
+        # producers before deciding which of its own partitions are missing.
+        keys = (demand.computation_keys or {}).values()
+        waiting = {completed.pending[key] for key in keys if key in completed.pending}
+
+        async def evaluate() -> NativeOutputs:
+            with invocation_boundary(
+                demand.invocation.node,
+                path,
+                use_id=completed.report.use_id(demand.invocation),
+                receiving_input=receiving_input,
+            ):
+                for previous in waiting:
+                    await previous
+                return await self._bound_metric(demand, path, completed)
+
+        result = completed.scheduler.start(evaluate())
+        if not result.done():
+            for key in keys:
+                completed.pending.setdefault(key, result)
+        return result
+
+    async def _bound_metric(
         self,
         demand: BoundDemand,
         path: tuple[str, ...],
@@ -1247,7 +1295,7 @@ class GraphExecutor:
                     for name, value in invocation.locations.items()
                 )
             fragments.append(
-                self._compute_metric(
+                await self._compute_metric(
                     invocation,
                     path,
                     completed,
@@ -1491,12 +1539,7 @@ class GraphExecutor:
             parameters.uses,
             parameters.routes,
         )
-        return ResourceScope(
-            self.catalog.resources,
-            self.resource_config,
-            self.resource_overrides,
-            session=self.session_resources,
-        )
+        return self._resource_scope()
 
     def _validate_root(self, node: str) -> None:
         """Reject operation roots before acquiring execution resources.
@@ -1555,7 +1598,7 @@ class GraphExecutor:
         metadata.location_inputs = projection.location_inputs
         completed.committed_report = report
 
-    def _compute_metric(
+    async def _compute_metric(
         self,
         invocation: PreparedResolvedInvocation,
         path: tuple[str, ...],
@@ -1568,19 +1611,20 @@ class GraphExecutor:
         plugin = self.catalog.implementations[entry.distribution]
         key = invocation.identity
         store = self.provider_records.store if self.provider_records else self.store
-        dependencies = self._dependencies(invocation, path, completed)
-        if not plugin.has_no_primary_work(invocation):
-            completed.observations.append(
-                InvocationObservation(
-                    invocation.node,
-                    sha256(key.encode()).hexdigest(),
-                    path,
-                    "started",
-                )
-            )
+        dependencies = await self._dependencies(invocation, path, completed)
         inputs = capture_inputs(invocation, selections)
         completed.metric_inputs.append(inputs)
-        outputs = plugin.invoke(invocation, dependencies, context_factory)
+        handler = partial(plugin.invoke, invocation, dependencies, context_factory)
+        has_work = not plugin.has_no_primary_work(invocation)
+        if has_work:
+            started = InvocationObservation(
+                invocation.node, sha256(key.encode()).hexdigest(), path, "started"
+            )
+            outputs = await completed.scheduler.invoke(
+                handler, partial(completed.observations.append, started)
+            )
+        else:
+            outputs = handler()
         if completed.capture is not None:
             memo = self._memo_for(completed, inputs.bound_use)
             for header, partitions in selections:
@@ -1610,7 +1654,7 @@ class GraphExecutor:
                     connection=writer,
                 )
             remember_inputs(inputs, bindings, completed.input_selections)
-        if not plugin.has_no_primary_work(invocation):
+        if has_work:
             completed.report.observe_computation(
                 invocation.bound_use,
                 (header.value_key for header, _ in selections),
@@ -1684,13 +1728,13 @@ class GraphExecutor:
         completed[key] = result
         return result
 
-    def _dependencies(
+    async def _dependencies(
         self,
         invocation: PreparedResolvedInvocation,
         path: tuple[str, ...],
         completed: RunState,
     ) -> dict[str, object]:
-        dependencies: dict[str, object] = {}
+        pending = {}
         for name, edge in self.graph.dependencies[invocation.node].items():
             producer = edge.output.producer
             dependency_path = (*path, producer.node.name)
@@ -1705,17 +1749,21 @@ class GraphExecutor:
                     frozenset(invocation.locations[bound.primary_input or ""].ids)
                 )
             groups = _dependency_groups(dependency, primary)
-            with invocation_boundary(
-                dependency.node,
-                dependency_path,
-                use_id=completed.report.use_id(dependency),
-                receiving_input=f"inputs.{name}",
-            ):
-                outputs = self._bound_metric(
-                    dependency.demand(groups), dependency_path, completed
-                )
-            table = outputs[edge.dependency.output]
-            if groups is not None and not dependency.per_location:
+            pending[name] = (
+                self._schedule_metric(
+                    dependency.demand(groups),
+                    dependency_path,
+                    completed,
+                    f"inputs.{name}",
+                ),
+                edge.dependency.output,
+                groups if not dependency.per_location else None,
+            )
+        dependencies: dict[str, object] = {}
+        for name, (result, output, groups) in pending.items():
+            await result
+            table = result.result()[output]
+            if groups is not None:
                 table = table.loc[table.location_id.isin(groups)]
             dependencies[name] = table
         return dependencies

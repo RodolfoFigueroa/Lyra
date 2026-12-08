@@ -14,7 +14,7 @@ The [configuration reference](../../reference/generated/configuration/) lists ex
 
 ## Place configuration and secrets
 
-Mount `lyra.toml` read-only at `/lyra_data/config/lyra.toml` for the API and workers. Set `jobs.queue` to choose a queue name (default `lyra`). Set `worker.concurrency` to choose how many processes the worker service starts.
+Mount `lyra.toml` read-only at `/lyra_data/config/lyra.toml` for the API and workers. Set `jobs.queue` to choose a queue name (default `lyra`). Set `worker.max_parallel_metrics` to a positive integer to limit simultaneous metric handlers within each job (default `1`). Set `worker.concurrency` to choose how many processes the worker service starts.
 
 Supply secrets through the environment according to each process’s role:
 

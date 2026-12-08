@@ -18,6 +18,8 @@ Return the same logical values and membership for the same identity and effectiv
 
 ## Parameters and handlers
 
+Independent handlers can run concurrently. Treat shared inputs as read-only and leave external state untouched.
+
 Decorate each synchronous metric function with `lyra.sdk.metric`. The runtime calls the function by keyword in both local and worker execution, using the declared parameter, location, context, resource, and dependency arguments:
 
 - `parameters` is a concrete `MetricParameters` subclass. Use this base for nested models as well. Keep its settings for unknown-field rejection, validated defaults, and finite numbers. Omit this argument for a metric without ordinary inputs.

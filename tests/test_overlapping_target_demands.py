@@ -26,10 +26,11 @@ from tests.metric_execution_helpers import schema
 from tests.provider_execution_helpers import provider_execution_definitions
 
 
+@pytest.mark.parametrize("limit", [1, 2])
 @pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_overlapping_producer_bindings(
-    tmp_path: Path, policy: Granularity, *, reverse: bool
+    tmp_path: Path, policy: Granularity, limit: int, *, reverse: bool
 ) -> None:
     visited = []
     mapped = []
@@ -101,6 +102,7 @@ def test_overlapping_producer_bindings(
             ),
         },
         result_store_path=tmp_path / "values",
+        max_parallel_metrics=limit,
     )
 
     def target(ids: str, references: str) -> dict:

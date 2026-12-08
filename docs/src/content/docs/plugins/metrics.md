@@ -8,6 +8,8 @@ sidebar: { label: "Register Concrete Metrics" }
 
 Give each calculation a unique metric name so callers can select it directly. Use a Python factory to share calculation code while fixing different values for each metric. Each metric can declare its own request and output schemas.
 
+Independent handlers can run concurrently. Treat shared inputs as read-only and leave external state untouched.
+
 ## Define a factory for related metrics
 
 Start with the [output schema](../outputs/) that describes the result table. This example returns one floating-point score:

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Self, TypedDict, Unpack, overload
 from weakref import WeakKeyDictionary
 
 from lyra.contracts.config import (
-    DEFAULT_SESSION_CACHE_BYTES,
+    SessionConfig,
     normalize_distribution_name,
 )
 from lyra.contracts.errors import ExecutionPersistenceError
@@ -62,6 +62,11 @@ if TYPE_CHECKING:
     from lyra.sdk.context import RunContext
     from lyra.sdk.plugin import PluginDefinition
     from lyra.sdk.resources import BaseIO
+
+
+class _SessionOptions(TypedDict, total=False):
+    max_parallel_metrics: int
+    session_cache_bytes: int
 
 
 class _MetricBindings(TypedDict, total=False):
@@ -137,7 +142,7 @@ class LocalRunner:
         resource_config: Mapping[str, ResourceConfig] | None = None,
         resource_overrides: Mapping[str, type[BaseIO[Any]]] | None = None,
         result_store_path: Path | None = None,
-        session_cache_bytes: int = DEFAULT_SESSION_CACHE_BYTES,
+        **session_options: Unpack[_SessionOptions],
     ) -> None:
         """Load explicitly selected installed plugin definitions.
 
@@ -158,7 +163,7 @@ class LocalRunner:
             resource_config,
             resource_overrides,
             result_store_path,
-            session_cache_bytes,
+            SessionConfig(**session_options),
         )
 
     @classmethod
@@ -169,7 +174,7 @@ class LocalRunner:
         resource_config: Mapping[str, ResourceConfig] | None = None,
         resource_overrides: Mapping[str, type[BaseIO[Any]]] | None = None,
         result_store_path: Path | None = None,
-        session_cache_bytes: int = DEFAULT_SESSION_CACHE_BYTES,
+        **session_options: Unpack[_SessionOptions],
     ) -> Self:
         """Build a runner directly from definitions, without installed metadata.
 
@@ -192,7 +197,7 @@ class LocalRunner:
             resource_config,
             resource_overrides,
             result_store_path,
-            session_cache_bytes,
+            SessionConfig(**session_options),
         )
         return runner
 
@@ -202,15 +207,12 @@ class LocalRunner:
         resource_config: Mapping[str, ResourceConfig] | None,
         resource_overrides: Mapping[str, type[BaseIO[Any]]] | None,
         result_store_path: Path | None,
-        session_cache_bytes: int,
+        settings: SessionConfig,
     ) -> None:
         if not plugins:
             msg = "Supply at least one plugin with nonblank ownership keys."
             raise ValueError(msg)
-        if type(session_cache_bytes) is not int or session_cache_bytes < 0:
-            msg = "session_cache_bytes must be a nonnegative integer"
-            raise ValueError(msg)
-        self._session_cache_bytes = session_cache_bytes
+        self._settings = settings
         self._provenance: ExecutionProvenance | None = None
         self._store_path = (
             result_store_path
@@ -229,8 +231,8 @@ class LocalRunner:
 
     def session(self) -> EvaluationSession:
         """Return a new session using this runner's catalog and configuration."""
-        resources = SessionResources()
-        memo = SessionMemo(self._session_cache_bytes)
+        resources = SessionResources(self._settings.max_parallel_metrics)
+        memo = SessionMemo(self._settings.session_cache_bytes)
 
         def publish(
             outcome: ExecutionOutcome | NamedExecutionOutcome,
@@ -258,7 +260,10 @@ class LocalRunner:
             return saved
 
         scope = partial(
-            self._execution_scope, transient=True, resources=resources, memo=memo
+            self._execution_scope,
+            transient=True,
+            resources=resources,
+            memo=memo,
         )
         return EvaluationSession(self.catalog, scope, publish, resources, memo)
 
@@ -416,6 +421,7 @@ class LocalRunner:
                     self._resource_overrides,
                     session_resources=resources,
                     memo=memo,
+                    max_parallel_metrics=self._settings.max_parallel_metrics,
                     provider_records=ProviderRecords(store),
                     retain_result=not transient,
                 )

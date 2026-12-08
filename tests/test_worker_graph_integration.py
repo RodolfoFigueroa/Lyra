@@ -52,8 +52,12 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.usefixtures("worker_state")
 
 
+@pytest.mark.parametrize("limit", [1, 2])
 def test_fixed_graph_routes_and_shares_context_services(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    limit: int,
 ) -> None:
     contexts: list[RunContext] = []
 
@@ -113,6 +117,8 @@ def test_fixed_graph_routes_and_shares_context_services(
     _, runtime = install(
         tmp_path, monkeypatch, [root, upstream, source], {"database": resource}
     )
+    runtime.config.worker.max_parallel_metrics = limit
+    worker.initialize_worker(config=runtime.config)
     assert "source" in runtime.catalog.get_loaded_metric_names()
     assert "answer" not in runtime.catalog.get_loaded_metric_names()
     native = native_job(monkeypatch)

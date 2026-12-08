@@ -59,6 +59,8 @@ Include every plugin needed by the dependency graph. The runner loads each selec
 
 For definitions you already have in memory, use `LocalRunner.from_definitions({"example": plugin})`. Each mapping key identifies the plugin that registers those definitions.
 
+Both constructors accept `max_parallel_metrics`, a positive integer that defaults to `1`. For example, set `max_parallel_metrics=2` to let two ready metric handlers run concurrently. A single handler call for a batch of locations occupies one slot.
+
 ## Supply ID selections
 
 For each named location argument, supply a JSON-compatible dictionary with these fields:
