@@ -33,6 +33,7 @@ def test_concrete_metrics_and_shared_origin_revisions(
 ) -> None:
     path = tmp_path / "results.sqlite"
     retained, calls = [], []
+    job_ids = set()
     for code_revision, origin_revision in [
         ("1", "1"),
         ("2", "1"),
@@ -107,7 +108,13 @@ def test_concrete_metrics_and_shared_origin_revisions(
                     assert calls == [
                         tuple(ids) if root.outcome == "executed" else ("b",)
                     ]
-                retained.append(result)
+                assert report.job_id not in job_ids
+                job_ids.add(report.job_id)
+                if (provider.id, code_revision, origin_revision, expected) in {
+                    ("blocks", "1", "1", "executed"),
+                    ("tracts", "2", "2", "reused"),
+                }:
+                    retained.append(result)
         for expected in ("executed", "reused"):
             result = runner.run(
                 "summary",
@@ -116,39 +123,52 @@ def test_concrete_metrics_and_shared_origin_revisions(
                     "tracts": {"provider": "tracts", "ids": ["a"]},
                 },
             )
-            root = next(
-                n for n in result.report.nodes if n.use_id == result.report.root_use_id
+            assert_summary(
+                result, origin, "executed" if origin_revision is None else expected
             )
-            assert root.outcome == ("executed" if origin_revision is None else expected)
-            assert root.origins == [origin]
-            scopes = [binding.provider_scope for binding in root.inputs.values()]
-            assert all(
-                scope is not None and scope.origins == frozenset({origin})
-                for scope in scopes
-            )
-            assert {scope.provider_id for scope in scopes if scope is not None} == {
-                "blocks",
-                "tracts",
-            }
-            assert len({binding.source_use_id for binding in root.inputs.values()}) == 2
-            assert root.outputs["total"].owner_scope is None
-            assert result.tables["total"].value.tolist() == [2]
-            assert_summary_exports(path, result)
-    reports = [result.report for result in retained]
+            if (code_revision, origin_revision, expected) == ("2", "2", "reused"):
+                with ResultStore(SQLiteStore(path, read_only=True)) as reader:
+                    assert_exports(reader, result.metadata.job_id, path.parent)
+    monkeypatch.setattr(
+        LocalRunner, "run", Mock(side_effect=AssertionError("No execution on read"))
+    )
     assert_no_execution_exports(path, retained, monkeypatch)
-    # Later declarations do not rewrite earlier reports' captured descriptions.
-    assert next(
-        n for n in reports[0].nodes if n.use_id == reports[0].root_use_id
-    ).origins == [Origin(id="census", revision="1", description="Census records")]
     assert_both_clients(path, retained, monkeypatch, subtests)
 
 
-def assert_retained_outputs(path: Path, retained: list) -> None:
-    assert len({result.report.job_id for result in retained}) == len(retained)
+def assert_summary(result: RunResult, origin: Origin, expected: str) -> None:
+    root = next(n for n in result.report.nodes if n.use_id == result.report.root_use_id)
+    assert root.outcome == expected
+    assert root.origins == [origin]
+    scopes = [binding.provider_scope for binding in root.inputs.values()]
+    assert all(
+        scope is not None and scope.origins == frozenset({origin}) for scope in scopes
+    )
+    assert {scope.provider_id for scope in scopes if scope is not None} == {
+        "blocks",
+        "tracts",
+    }
+    assert len({binding.source_use_id for binding in root.inputs.values()}) == 2
+    assert root.outputs["total"].owner_scope is None
+    assert result.tables["total"].value.tolist() == [2]
+    assert result.metadata.outputs["map"].owner_scope is None
+
+
+def assert_retained_outputs(path: Path, retained: list[RunResult]) -> None:
     with ResultStore(SQLiteStore(path, read_only=True)) as reader:
-        for result in retained:
+        for result, (provider, revision) in zip(
+            retained, [("blocks", "1"), ("tracts", "2")], strict=True
+        ):
             metadata, tables = result.metadata, result.tables
-            assert reader.describe(metadata.job_id).outputs == metadata.outputs
+            description = reader.describe(metadata.job_id)
+            assert description.job_id == metadata.job_id
+            assert description.outputs == metadata.outputs
+            scope = description.outputs["area"].owner_scope
+            assert scope is not None
+            assert (scope.provider_id, scope.code_revision) == (provider, revision)
+            assert scope.origins == {
+                Origin(id="census", revision=revision, description="Census records")
+            }
             assert_exports(reader, metadata.job_id, path.parent)
             for name, frame in tables.items():
                 pd.testing.assert_frame_equal(
@@ -208,12 +228,6 @@ def shared_origin_summary(origin: Origin) -> Callable:
         }
 
     return summary
-
-
-def assert_summary_exports(path: Path, result: RunResult) -> None:
-    assert result.metadata.outputs["map"].owner_scope is None
-    with ResultStore(SQLiteStore(path, read_only=True)) as reader:
-        assert_exports(reader, result.metadata.job_id, path.parent)
 
 
 def assert_no_execution_exports(

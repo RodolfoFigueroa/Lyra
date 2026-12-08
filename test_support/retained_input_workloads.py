@@ -19,7 +19,11 @@ from test_support.location_schema import column
 
 
 def retained_workload(
-    *, derived: bool, policy: Granularity = "per_location", revision: str = "1"
+    *,
+    derived: bool,
+    policy: Granularity = "per_location",
+    revision: str = "1",
+    target_count: int = 100,
 ) -> CacheWorkload:
     calls: list[tuple[str, frozenset[str]]] = []
 
@@ -33,14 +37,20 @@ def retained_workload(
 
     @location_operation(
         name="related",
-        description="One hundred shared targets for each immediate source",
+        description=(
+            "One hundred shared targets for each immediate source"
+            if target_count == 100
+            else f"{target_count} shared targets for each immediate source"
+        ),
         granularity=policy,
         inputs={"source": LocationDependency(provider=Provider.id)},
         target_provider=Provider.id,
     )
     def related(source: gpd.GeoDataFrame) -> dict[str, tuple[str, ...]]:
         calls.append(("related", frozenset(source.location_id)))
-        return dict.fromkeys(source.location_id, tuple(f"t{i}" for i in range(100)))
+        return dict.fromkeys(
+            source.location_id, tuple(f"t{i}" for i in range(target_count))
+        )
 
     inputs = {
         "main": LocationDependency(provider=Provider.id, primary=True),
@@ -60,7 +70,7 @@ def retained_workload(
     def combined(
         main: gpd.GeoDataFrame, reference: gpd.GeoDataFrame, targets: gpd.GeoDataFrame
     ) -> pd.DataFrame:
-        assert len(targets) == len(main) * 100
+        assert len(targets) == len(main) * target_count
         return values(main, reference)
 
     root = metric(

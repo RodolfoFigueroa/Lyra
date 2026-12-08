@@ -26,19 +26,19 @@ def test_shared_membership_and_dense_pairs(
     subtests: pytest.Subtests,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    work = retained_workload(derived=True, policy=policy)
+    work = retained_workload(derived=True, policy=policy, target_count=4)
     path = tmp_path / "results.sqlite"
     runner = LocalRunner.from_definitions(
         {"bench": work.plugin}, result_store_path=path
     )
-    fresh = runner.run("root", inputs=retained_inputs(9, 20))
+    fresh = runner.run("root", inputs=retained_inputs(2, 3))
     work.calls.clear()
-    mixed = runner.run("root", inputs=retained_inputs(10, 20))
-    expected = {"s9"} if policy == "per_location" else {f"s{i}" for i in range(10)}
+    mixed = runner.run("root", inputs=retained_inputs(3, 3))
+    expected = {"s2"} if policy == "per_location" else {"s0", "s1", "s2"}
     assert [ids for name, ids in work.calls if name == "root"] == [frozenset(expected)]
     before = {name: len(rows) for name, rows in database.rows.items()}
     work.calls.clear()
-    reused = runner.run("root", inputs=retained_inputs(10, 20))
+    reused = runner.run("root", inputs=retained_inputs(3, 3))
     assert work.calls == []
     # Explicit storage requirements: repetitions share values and memberships;
     # only the per-execution final publication may grow.
@@ -60,7 +60,7 @@ def test_shared_membership_and_dense_pairs(
         assert "table_schema" not in selection["description"]
     shared = [selection for selection in selections if "r0" in selection["records"]]
     assert len(shared) == 1
-    assert len(shared[0]["records"]) == 20
+    assert set(shared[0]["records"]) == {"r0", "r1", "r2"}
     registrations = [
         Registration.model_validate_json(row["description"])
         for row in database.rows["storage_registrations"]
@@ -68,7 +68,7 @@ def test_shared_membership_and_dense_pairs(
     for registration in registrations:
         rows = database.rows["data_" + registration.table_key]
         if registration.kind == "provider":
-            assert len(rows) == 130  # Each source, reference and target is stored once.
+            assert len(rows) == 10  # Three sources, three references and four targets.
         if registration.kind == "operation":
             assert all("geometry" not in row for row in rows)
     path.touch()
@@ -78,10 +78,11 @@ def test_shared_membership_and_dense_pairs(
         assert work.calls == []
         assert len({result.metadata.job_id for result in (fresh, mixed, reused)}) == 3
         pairs = reader.read_location_input(mixed.metadata.job_id, "targets")
+        assert len(pairs) == 12
         assert set(zip(pairs.source_location_id, pairs.location_id, strict=True)) == {
-            (f"s{i}", f"t{j}") for i in range(10) for j in range(100)
+            (f"s{i}", f"t{j}") for i in range(3) for j in range(4)
         }
-        assert len(reader.read_location_input(mixed.metadata.job_id, "reference")) == 20
+        assert len(reader.read_location_input(mixed.metadata.job_id, "reference")) == 3
 
     assert_both_clients(
         path, [fresh, mixed, reused], monkeypatch, subtests, exports_only=True
