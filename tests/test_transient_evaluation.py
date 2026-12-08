@@ -103,7 +103,7 @@ def test_result_owns_tables_and_report_apart_from_publication_evidence(
     assert fresh.outputs["root"].value.tolist() == [1]
     assert fresh.report_state.complete().nodes
     assert fresh.capture is not None
-    assert {batch.node for batch, _, _ in fresh.capture.metrics.values()} == {
+    assert {unit.header.node_id for unit in fresh.capture.units.values()} == {
         "root",
         "consume",
         "source",

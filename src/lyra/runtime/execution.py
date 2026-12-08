@@ -88,6 +88,7 @@ if TYPE_CHECKING:
     from lyra.data.results import NativeOutputs
     from lyra.runtime.arguments import PreparedResolvedInvocation
     from lyra.runtime.native_inputs import NativeLocationInput
+    from lyra.runtime.planning.bindings import BoundDemand
     from lyra.runtime.planning.catalog import CompiledCatalog
     from lyra.runtime.planning.graph import PluginGraph
     from lyra.runtime.planning.providers import SelectedLocationProvider
@@ -267,7 +268,6 @@ class _MetricUnit:
         if self.inputs is None:
             capture.retained_metrics[key] = self.header, self.partitions
         else:
-            capture.metrics[key] = self.inputs, self.outputs, None
             completed.metric_inputs.append(self.inputs)
         return True
 
@@ -302,11 +302,6 @@ def _stored_pairs(header: Header, ids: tuple[str, ...], store: SQLiteStore) -> b
 class EvaluationCapture:
     """Completed work held by a transient result for subsequent publication."""
 
-    # Misses retain the original batch and its input inventory. A computation
-    # key addresses either the full batch or one owner within that batch.
-    metrics: dict[str, tuple[CapturedInputs, NativeOutputs, str | None]] = field(
-        default_factory=dict
-    )
     operations: dict[str, tuple[Header, dict[str, tuple[str, ...]]]] = field(
         default_factory=dict
     )
@@ -324,19 +319,6 @@ class EvaluationCapture:
     def load_metric(self, reference: str) -> _MetricUnit | None:
         """Return a result's RAM or spill backing for publication."""
         return self.memo.get(reference, _MetricUnit) if self.memo else None
-
-    def metric(self, key: str) -> NativeOutputs | None:
-        """Return an already computed unit for another demand in this evaluation."""
-        batch = self.metrics.get(key)
-        if batch is None:
-            return None
-        _, outputs, group = batch
-        if group is None:
-            return outputs
-        return {
-            name: frame.loc[frame.location_id == group].reset_index(drop=True)
-            for name, frame in outputs.items()
-        }
 
 
 @dataclass(frozen=True)
@@ -450,8 +432,6 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         """Release every run-owned lookup."""
         super().clear()
         self.resolver = None
-        if self.capture is not None:
-            self.capture.units.clear()
         self.capture = None
         self.provider_inputs = ProviderCapture()
         self.metric_inputs.clear()
@@ -853,7 +833,7 @@ class GraphExecutor:
                 memo.put(reference, groups)
             capture.pair_refs[reference] = header, tuple(groups)
         completed.provider_inputs.retain(memo, owner, reuse=completed.reuse)
-        capture.metrics.clear()
+        capture.units.clear()
         capture.operations.clear()
 
     @contextmanager
@@ -1186,8 +1166,9 @@ class GraphExecutor:
         with invocation_boundary(
             bound.node, (bound.node,), use_id=completed.report.use_id(bound)
         ):
-            outputs = self._bound_metric(bound, groups, (bound.node,), completed)
-        identity = bound.demand(groups if bound.per_location else None).identity
+            demand = bound.demand(groups)
+            outputs = self._bound_metric(demand, (bound.node,), completed)
+        identity = demand.identity
         if node.granularity == "full" and groups is not None:
             outputs = {
                 name: frame.loc[frame.location_id.isin(groups)].reset_index(drop=True)
@@ -1216,8 +1197,7 @@ class GraphExecutor:
 
     def _bound_metric(
         self,
-        bound: BoundInvocation,
-        groups: frozenset[str] | None,
+        demand: BoundDemand,
         path: tuple[str, ...],
         completed: RunState,
     ) -> NativeOutputs:
@@ -1232,7 +1212,7 @@ class GraphExecutor:
             TypeError: If the bound use is not a metric.
             ValueError: If membership is unknown.
         """
-        demand = bound.demand(groups if bound.per_location else None)
+        bound = demand.invocation
         key = demand.identity
         node = self.graph.nodes[bound.node].node
         if node.kind != "metric":
@@ -1382,7 +1362,8 @@ class GraphExecutor:
             partitions = (
                 (group,) if group is not None else tuple(sorted(set(primary_ids or ())))
             )
-            outputs = completed.capture.metric(key) if completed.capture else None
+            unit = capture.units.get(key) if capture is not None else None
+            outputs = unit.outputs if unit is not None else None
             if outputs is None and memo is not None and capture is not None:
                 unit = memo.get(key, _MetricUnit)
                 if unit is not None and unit.restore(
@@ -1393,9 +1374,9 @@ class GraphExecutor:
                 outputs = tables.lookup(header, expected_partitions=partitions)
                 if completed.capture is not None and outputs is not None:
                     completed.capture.retained_metrics[key] = (header, partitions)
+                    unit = _MetricUnit(header, partitions, outputs, None)
+                    completed.capture.units[key] = unit
                     if memo is not None:
-                        unit = _MetricUnit(header, partitions, outputs, None)
-                        completed.capture.units[key] = unit
                         unit.save(memo, key, self.catalog)
             if outputs is None:
                 decision.missing[group] = header, partitions
@@ -1613,21 +1594,13 @@ class GraphExecutor:
         completed.metric_inputs.append(inputs)
         outputs = plugin.invoke(invocation, dependencies, context_factory)
         if completed.capture is not None:
+            memo = self._memo_for(completed, inputs.bound_use)
             for header, partitions in selections:
-                group = (
-                    partitions[0] if entry.node.granularity == "per_location" else None
+                unit = _capture_unit(
+                    inputs, outputs, header, partitions, completed.capture
                 )
-                completed.capture.metrics[header.value_key] = (inputs, outputs, group)
-                memo = self._memo_for(completed, inputs.bound_use)
-                if (
-                    self.memo is not None
-                    and self.memo.owner is not None
-                    and inputs.bound_use is not None
-                ):
-                    unit = _capture_unit(
-                        inputs.bound_use, header, partitions, completed.capture
-                    )
-                    completed.capture.units[header.value_key] = unit
+                completed.capture.units[header.value_key] = unit
+                if self.memo is not None and self.memo.owner is not None:
                     unit.save(
                         self.memo,
                         header.value_key
@@ -1751,10 +1724,10 @@ class GraphExecutor:
                 receiving_input=f"inputs.{name}",
             ):
                 outputs = self._bound_metric(
-                    dependency, groups, dependency_path, completed
+                    dependency.demand(groups), dependency_path, completed
                 )
             table = outputs[edge.dependency.output]
-            if groups is not None:
+            if groups is not None and not dependency.per_location:
                 table = table.loc[table.location_id.isin(groups)]
             dependencies[name] = table
         return dependencies
@@ -1770,13 +1743,25 @@ def _dependency_groups(
 
 
 def _capture_unit(
-    bound: BoundInvocation,
+    inputs: CapturedInputs,
+    outputs: NativeOutputs,
     header: Header,
     partitions: tuple[str, ...],
     capture: EvaluationCapture,
 ) -> _MetricUnit:
-    """Return the partition, its shared inputs and its producer evidence."""
-    inputs, outputs, group = capture.metrics[header.value_key]
+    """Capture the complete logical unit exposed to subsequent consumers.
+
+    Returns:
+        The named outputs, input selections and dependencies for this unit.
+
+    Raises:
+        RuntimeError: If the producing invocation has no binding.
+    """
+    bound = inputs.bound_use
+    if bound is None:
+        msg = "Metric unit capture requires a bound invocation"
+        raise RuntimeError(msg)
+    group = partitions[0] if bound.per_location else None
     locations = inputs.locations
     primary_name = bound.primary_input or ""
     primary = bound.locations.get(primary_name)
