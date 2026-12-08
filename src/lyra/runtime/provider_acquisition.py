@@ -14,7 +14,7 @@ from lyra.contracts.errors import (
     ResourceConfigurationError,
 )
 from lyra.contracts.locations import LocationSelection
-from lyra.contracts.provider_scope import DatasetScope, RecordReferences
+from lyra.contracts.provider_scope import DatasetScope
 from lyra.runtime.planning.provider_preparation import PreparedProviderInput
 from lyra.runtime.planning.provider_registry import RegisteredProvider
 from lyra.runtime.resources import ResourceScope
@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     from lyra.contracts.interventions import AcceptedIntervention
     from lyra.contracts.provider_scope import EffectiveScope
     from lyra.contracts.types import JsonValue
-    from lyra.runtime.provider_records import ProviderRecords
     from lyra.sdk.locations import LocationProvider
     from lyra.sdk.managed_provider import ManagedLocationProvider
 
@@ -119,7 +118,6 @@ def acquire_provider_candidates(
     resources: ResourceScope,
     *,
     changes: CatalogChanges | None = None,
-    records: "ProviderRecords | None" = None,
 ) -> AcquiredProviderInput:
     """Execute a validated selector and validate its complete candidate batch once.
 
@@ -156,8 +154,6 @@ def acquire_provider_candidates(
         if changes
         else frozenset()
     )
-    if records is not None:
-        records.publish(registered, frame, references=RecordReferences(scope, added))
     return AcquiredProviderInput(frame, scope, added)
 
 
@@ -178,12 +174,10 @@ def acquire_provider_input(
     resources: ResourceScope,
     *,
     needed_ids: Sequence[str] | None = None,
-    records: "ProviderRecords | None" = None,
 ) -> AcquiredProviderInput:
     """Resolve a prepared selection or a needed subset in the caller's scope.
 
-    The caller owns resource cleanup. No cache or cross-call content comparison
-    participates in acquisition. Public providers and every execution entry point
+    The caller owns resource cleanup. Public providers and every execution entry point
     use this boundary.
 
     Returns:
@@ -235,6 +229,4 @@ def acquire_provider_input(
             "Provider IDs must match requested IDs exactly",
             sorted(requested ^ returned),
         )
-    if records is not None:
-        records.publish(registered, frame, references=RecordReferences(scope))
     return AcquiredProviderInput(frame, scope)

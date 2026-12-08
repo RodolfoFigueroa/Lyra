@@ -24,13 +24,12 @@ def callbacks(events: list) -> list:
     return [event for event in events if event[0] in {"selector", "query", "mapping"}]
 
 
-@pytest.mark.parametrize("target_cache", [False, True])
 @pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("ids", [("a", "b"), ("empty",), ()])
 def test_complete_hits_skip_selection(
-    tmp_path: Path, *, target_cache: bool, policy: Granularity, ids: tuple[str, ...]
+    tmp_path: Path, policy: Granularity, ids: tuple[str, ...]
 ) -> None:
-    run, events, seen = workload(tmp_path, policy=policy, target_cache=target_cache)
+    run, events, seen = workload(tmp_path, policy=policy)
     run(ids)
     assert bool(callbacks(events)) == bool(ids)
     assert not any(event[0] == "exact" for event in events)
@@ -39,18 +38,13 @@ def test_complete_hits_skip_selection(
     run(tuple(reversed(ids)), parameters={"metric_count": 3})
     assert callbacks(events) == []
     assert seen[-1] == expected
-    assert [event for event in events if event[0] == "exact"] == (
-        [("exact", frozenset({"a-2", "b-2"}))]
-        if not target_cache and ids == ("a", "b")
-        else []
-    )
+    assert [event for event in events if event[0] == "exact"] == []
 
 
-@pytest.mark.parametrize("target_cache", [False, True])
 def test_partial_hit_selects_missing_sources_and_keeps_retained_groups(
-    tmp_path: Path, *, target_cache: bool
+    tmp_path: Path,
 ) -> None:
-    run, events, seen = workload(tmp_path, target_cache=target_cache)
+    run, events, seen = workload(tmp_path)
     run()
     events.clear()
     run(("b", "c"))
@@ -60,9 +54,7 @@ def test_partial_hit_selects_missing_sources_and_keeps_retained_groups(
         ("mapping", frozenset({"c"})),
     ]
     assert seen[-1] == {("b", "b-2"), ("c", "c-2")}
-    assert [event for event in events if event[0] == "exact"] == (
-        [] if target_cache else [("exact", frozenset({"b-2"}))]
-    )
+    assert [event for event in events if event[0] == "exact"] == ([])
 
 
 def test_miss_queries_complete_batch_even_with_retained_records(tmp_path: Path) -> None:
@@ -79,13 +71,8 @@ def test_miss_queries_complete_batch_even_with_retained_records(tmp_path: Path) 
     assert seen[-1] == {("a", "a-2")}
 
 
-@pytest.mark.parametrize("target_cache", [False, True])
-def test_downstream_hit_bypasses_all_acquisition(
-    tmp_path: Path, *, target_cache: bool
-) -> None:
-    run, events, _ = workload(
-        tmp_path, metric_granularity="full", target_cache=target_cache
-    )
+def test_downstream_hit_bypasses_all_acquisition(tmp_path: Path) -> None:
+    run, events, _ = workload(tmp_path, metric_granularity="full")
     run()
     events.clear()
     run(parameters={"metric_count": 2})
@@ -148,16 +135,13 @@ def test_operation_parameters_are_normalized_and_invalidate(tmp_path: Path) -> N
     assert seen[-1] == {("a", "a-3"), ("b", "b-3")}
 
 
-@pytest.mark.parametrize("target_cache", [False, True])
-def test_candidate_records_support_later_exact_requests(
-    tmp_path: Path, *, target_cache: bool
-) -> None:
-    run, events, seen = workload(tmp_path, target_cache=target_cache)
+def test_candidate_records_support_later_exact_requests(tmp_path: Path) -> None:
+    run, events, seen = workload(tmp_path)
     run()
     events.clear()
     run(("a-2", "unused"), exact=True)
     assert seen[-1] == {"a-2", "unused"}
-    assert events == ([] if target_cache else [("exact", frozenset({"a-2", "unused"}))])
+    assert events == []
 
 
 @pytest.mark.parametrize("policy", ["full", "per_location"])

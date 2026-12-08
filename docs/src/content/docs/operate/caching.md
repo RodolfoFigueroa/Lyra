@@ -69,4 +69,4 @@ and HTTP/MCP rows use bounded SQL-selected pages. See the
 [benchmark guide](https://github.com/RodolfoFigueroa/lyra/blob/main/benchmarks/USAGE.md)
 for measurement scope.
 
-A provider with caching disabled still acquires records when a calculation needs them. A downstream metric can skip acquisition if it reuses its cached result. To [read saved inputs after queue expiry](../../use/results/#read-retained-location-inputs), keep the job ID. These reads use the saved records directly.
+A downstream metric can skip acquisition if it reuses its cached result. To [read saved inputs after queue expiry](../../use/results/#read-retained-location-inputs), keep the job ID. These reads use the saved records directly.

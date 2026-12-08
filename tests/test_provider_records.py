@@ -8,14 +8,14 @@ from unittest.mock import Mock
 
 import pytest
 from geopandas.testing import assert_geodataframe_equal
+from shapely.geometry import Point
 from sqlalchemy.sql.dml import Insert
 
 from lyra.contracts.errors import LocationProviderContractError
 from lyra.contracts.locations import LocationSelection
 from lyra.contracts.origins import Origin
-from lyra.contracts.provider_scope import ProviderScope, RecordIdentity
+from lyra.contracts.provider_scope import ProviderScope
 from lyra.runtime.locations import LocationResolver
-from lyra.runtime.planning.provider_preparation import PreparedProviderInput
 from lyra.runtime.planning.provider_registry import capture_provider
 from lyra.runtime.provider_acquisition import acquire_provider_input
 from lyra.runtime.provider_records import ProviderRecords, provider_registration
@@ -90,7 +90,9 @@ def test_scope_isolation(
     assert len(records.lookup(other, ["a"], required=True)) == 1
 
 
-@pytest.mark.parametrize("damage", ["partition", "row", "geometry", "header"])
+@pytest.mark.parametrize(
+    "damage", ["partition", "row", "geometry", "empty_geometry", "header"]
+)
 def test_damage_is_not_reacquisition(
     database: Database, tmp_path: Path, damage: str
 ) -> None:
@@ -107,11 +109,13 @@ def test_damage_is_not_reacquisition(
         database.rows[table].clear()
     elif damage == "geometry":
         database.rows[table][0]["geometry"] = b"broken"
+    elif damage == "empty_geometry":
+        database.rows[table][0]["geometry"] = Point().wkb
     else:
         database.rows["stored_results"][0]["node_id"] = "wrong"
     resolver = LocationResolver(
         resources,
-        providers={"tracts": replace(provider, cache=True)},
+        providers={"tracts": provider},
         provider_records=records,
     )
     with pytest.raises(DamagedDataError):
@@ -121,45 +125,23 @@ def test_damage_is_not_reacquisition(
     handler.assert_not_called()
 
 
-def test_actual_acquisition_retention_and_reuse_policy(
+def test_acquisition_owns_unpublished_records(
     database: Database, tmp_path: Path
 ) -> None:
     handler = Mock(return_value=frame())
     selection, resources = acquisition_fixture(handler)
     records = ProviderRecords(SQLiteStore(tmp_path / "records.sqlite"))
     selections = {"places": LocationSelection(provider="tracts", ids=["a", "b"])}
+    resolver = LocationResolver(
+        resources, providers={"tracts": selection.provider}, provider_records=records
+    )
     with resources.activate():
-        resolver = LocationResolver(
-            resources,
-            providers={"tracts": selection.provider},
-            provider_records=records,
-            retained_providers=frozenset({"tracts"}),
-        )
-        resolver.resolve(selections)
-        assert handler.call_count == 1
-        resolver = LocationResolver(
-            resources,
-            providers={"tracts": replace(selection.provider, cache=True)},
-            provider_records=records,
-        )
-        resolver.resolve(selections)
-        assert handler.call_count == 1
-        resolver = LocationResolver(
-            resources,
-            providers={"tracts": selection.provider},
-            provider_records=records,
-            retained_providers=frozenset({"tracts"}),
-        )
-        resolver.resolve(selections)
-        assert handler.call_count == 2
-        resolver = LocationResolver(
-            resources,
-            providers={"tracts": replace(selection.provider, cache=True)},
-            provider_records=records,
-        )
-        resolver.resolve(selections)
-        assert handler.call_count == 2
-    assert len(database.rows["stored_results"]) == 2
+        first = resolver.resolve(selections)["places"]
+        first.frame.loc[:, "count"] = 999
+        second = resolver.resolve(selections)["places"]
+    assert second.frame["count"].tolist() == frame()["count"].tolist()
+    handler.assert_called_once()
+    assert not database.rows
 
 
 def test_empty_and_unresolved(database: Database, tmp_path: Path) -> None:
@@ -167,13 +149,11 @@ def test_empty_and_unresolved(database: Database, tmp_path: Path) -> None:
     selection, resources = acquisition_fixture(handler)
     records = ProviderRecords(SQLiteStore(tmp_path / "records.sqlite"))
     with resources.activate():
-        result = acquire_provider_input(
-            selection, resources, needed_ids=[], records=records
-        )
+        result = acquire_provider_input(selection, resources, needed_ids=[])
         assert result.frame.empty
         handler.assert_not_called()
         with pytest.raises(LocationProviderContractError, match="match requested"):
-            acquire_provider_input(selection, resources, records=records)
+            acquire_provider_input(selection, resources)
     assert not database.rows
     with pytest.raises(DamagedDataError, match="required"):
         records.lookup(selection.provider, ["a"], required=True)
@@ -188,44 +168,39 @@ def test_predicate_and_exact_share_records(
     scope, resolver, exact = candidate_resources(monkeypatch, target, frame(), events)
     records = ProviderRecords(SQLiteStore(tmp_path / "records.sqlite"))
     resolver.provider_records = records
-    resolver.retained_providers = frozenset({"managed"})
     assert target.query is not None
     with scope.activate():
-        resolver.select("managed", target.query.target_relation())
-        resolver.select("managed", target.query.target_relation())
-    assert events.count("query") == 2
+        relation = target.query.target_relation()
+        candidates = resolver.select("managed", relation)
+        candidates.frame.loc[:, "count"] = 999
+        again = resolver.select("managed", relation)
+        assert again.frame["count"].tolist() == frame()["count"].tolist()
+        selected = resolver.resolve(
+            {"places": LocationSelection(provider="managed", ids=["a"])}
+        )
+        assert selected["places"].ids == ("a",)
+    assert events.count("query") == 1
     exact.assert_not_called()
-    assert len(database.rows["stored_results"]) == 2
-    keys = {
-        RecordIdentity(scope=target.scope, location_id=location).key
-        for location in ["a", "b"]
-    }
-    assert {row["value_key"] for row in database.rows["stored_results"]} == keys
-    assert len(records.lookup(target, ["a", "b"], required=True)) == 2
-    exact_scope = Mock()
-    exact_scope.get.return_value.resolve.return_value = frame()
-    acquire_provider_input(
-        PreparedProviderInput("places", frozenset({"a", "b"}), target),
-        exact_scope,
-        records=records,
-    )
-    assert len(database.rows["stored_results"]) == 2
+    assert not database.rows
 
 
 def test_no_match_predicate_publishes_nothing(
     database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = capture_provider("managed", ManagedProvider)
+    events = []
     scope, resolver, exact = candidate_resources(
-        monkeypatch, target, frame().iloc[:0], []
+        monkeypatch, target, frame().iloc[:0], events
     )
     resolver.provider_records = ProviderRecords(
         SQLiteStore(tmp_path / "records.sqlite")
     )
-    resolver.retained_providers = frozenset({"managed"})
     assert target.query is not None
     with scope.activate():
-        assert resolver.select("managed", target.query.target_relation()).frame.empty
+        relation = target.query.target_relation()
+        assert resolver.select("managed", relation).frame.empty
+        assert resolver.select("managed", relation).frame.empty
+    assert events.count("query") == 1
     exact.assert_not_called()
     assert not database.rows
 

@@ -28,7 +28,6 @@ pytestmark = pytest.mark.usefixtures("worker_state")
 
 def comparison_definitions(events: list, work: list) -> dict[str, PluginDefinition]:
     memory, source, target = resources(events)
-    target.cache = True
 
     @metric(
         name="areas",
@@ -189,11 +188,10 @@ def test_metric_reuse_parity(
 
 
 @pytest.mark.parametrize("mode", ["local", "development", "http", "mcp"])
-@pytest.mark.parametrize("target_cache", [False, True])
 def test_selector_reuse_parity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, *, target_cache: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    definitions, events, seen = selector_definitions(target_cache=target_cache)
+    definitions, events, seen = selector_definitions()
     run = entry_point(tmp_path, monkeypatch, definitions, mode)
     references = set()
     for index, ids in enumerate((["a", "b"], ["b", "c"], ["c", "b"])):
@@ -216,11 +214,7 @@ def test_selector_reuse_parity(
             ]
         )
         exact = [event for event in events if event[0] == "exact"]
-        assert exact == (
-            []
-            if target_cache or index != 1
-            else [("exact", frozenset({"b-2"} if index == 1 else {"b-2", "c-2"}))]
-        )
+        assert exact == []
     assert len(references) == 3
 
 

@@ -39,12 +39,9 @@ def provider_outcomes(result: ExecutionOutcome) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("derived", [False, True])
-@pytest.mark.parametrize("target_cache", [False, True])
-def test_mapping_hit_still_resolves_targets(
-    tmp_path: Path, *, derived: bool, target_cache: bool
-) -> None:
+def test_mapping_hit_still_resolves_targets(tmp_path: Path, *, derived: bool) -> None:
     run, events, _, mapping = configured_workload(
-        tmp_path, WorkloadOptions(target_cache=target_cache, derived=derived)
+        tmp_path, WorkloadOptions(derived=derived)
     )
     mapping["a"] = ("target",)
     cold = run()
@@ -53,11 +50,9 @@ def test_mapping_hit_still_resolves_targets(
     warm = run(consumer_revision="2")
     report = warm.report_state
     target = next(use for use, node in report.uses.items() if node.node == "targets")
-    assert report.providers[target].outcome == (
-        "reused" if target_cache else "executed"
-    )
+    assert report.providers[target].outcome == "reused"
     assert outcomes(warm)["mapping"] == ["reused"]
-    assert (("targets", frozenset({"target"})) in events) is not target_cache
+    assert ("targets", frozenset({"target"})) not in events
 
 
 def test_downstream_hit_and_empty_requests_skip_acquisition(tmp_path: Path) -> None:
@@ -81,7 +76,6 @@ def test_selections_and_shared_origins_remain_distinct(
 
     class Source(Places):
         id = "source"
-        cache = True
         origins = (Origin(id="shared", revision="1"),)
 
         @override
@@ -225,7 +219,6 @@ def test_queries_execute_even_with_cached_overlapping_records(
         resource_config=config,
         store=store,
         provider_records=ProviderRecords(store),
-        retained_providers=frozenset({"targets"}),
     )
     plan = prepare_execution(
         runner.catalog,

@@ -43,7 +43,6 @@ def definitions(
         id = "blocks"
         code_revision = "2" if change == "blocks" else "1"
         schema = declaration()
-        cache = True
 
         @override
         def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:

@@ -30,13 +30,15 @@ from lyra.contracts.provenance import (
 )
 from lyra.contracts.references import new_job_id
 from lyra.runtime.input_capture import (
+    CapturedInputs,
     capture_inputs,
     capture_skipped_inputs,
+    publish_inputs,
     remember_inputs,
 )
 from lyra.runtime.intervention_validation import validate_interventions
 from lyra.runtime.location_inputs import InputBindings
-from lyra.runtime.locations import LocationResolver
+from lyra.runtime.locations import LocationResolver, ProviderCapture
 from lyra.runtime.metric_tables import MetricTables
 from lyra.runtime.operation_pairs import OperationPairs
 from lyra.runtime.operations import (
@@ -62,6 +64,7 @@ from lyra.runtime.planning.parameters import (
     prepare_parameter_uses,
 )
 from lyra.runtime.planning.provider_registry import capture_provider
+from lyra.runtime.provider_records import ProviderRecords
 from lyra.runtime.report_collection import ReportCollection
 from lyra.runtime.resources import ResourceScope
 from lyra.runtime.result_descriptions import (
@@ -93,7 +96,6 @@ if TYPE_CHECKING:
     from lyra.runtime.planning.catalog import CompiledCatalog
     from lyra.runtime.planning.graph import PluginGraph
     from lyra.runtime.planning.providers import SelectedLocationProvider
-    from lyra.runtime.provider_records import ProviderRecords
     from lyra.sdk.context import RunContext
     from lyra.sdk.resources import BaseIO
 
@@ -235,6 +237,8 @@ class ExecutionOutcome:
     metadata: ExecutionMetadata
     report_state: ReportCollection
     completions: tuple[MetricCompletion, ...] = ()
+    provider_inputs: ProviderCapture = field(default_factory=ProviderCapture)
+    metric_inputs: tuple[CapturedInputs, ...] = ()
 
     @property
     def job_id(self) -> str:
@@ -249,6 +253,7 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         """Start an empty run."""
         super().__init__()
         self.report = report if report is not None else ReportCollection(new_job_id())
+        self.provider_inputs = ProviderCapture()
         self.resolver: LocationResolver | None = None
         self.observations: list[InvocationObservation] = []
         self.native_inputs: list[NativeInputSummary] = []
@@ -256,6 +261,7 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         self.root_identity: str | None = None
         self.memberships: dict[int, BoundLocation] = {}
         self.bound_root: BoundInvocation | None = None
+        self.metric_inputs: list[CapturedInputs] = []
         self.input_selections: dict[str, tuple[str, ...]] = {}
         self.completions: dict[tuple[str, str], MetricCompletion] = {}
 
@@ -274,6 +280,8 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         """Release every run-owned lookup."""
         super().clear()
         self.resolver = None
+        self.provider_inputs = ProviderCapture()
+        self.metric_inputs.clear()
         self.memberships.clear()
         self.input_selections.clear()
         self.completions.clear()
@@ -299,7 +307,6 @@ class GraphExecutor:
 
     store: SQLiteStore | None = field(default=None, kw_only=True)
     provider_records: ProviderRecords | None = field(default=None, kw_only=True)
-    retained_providers: frozenset[str] = field(default=frozenset(), kw_only=True)
 
     retain_result: bool = field(default=False, kw_only=True)
     on_publish: Callable[[sa.Connection, ExecutionObservations], None] | None = field(
@@ -446,7 +453,10 @@ class GraphExecutor:
         prepared = prepared.model_copy(deep=True)
         _, scope = self._bind_plan(prepared)
         with self._acquisition_scope(
-            scope, prepared.request.interventions, ReportCollection(new_job_id())
+            scope,
+            prepared.request.interventions,
+            ReportCollection(new_job_id()),
+            ProviderCapture(),
         ) as resolver:
             return resolver.resolve_prepared(prepared)
 
@@ -508,6 +518,8 @@ class GraphExecutor:
             )
             raise failure from exc
         else:
+            provider_inputs = completed.provider_inputs
+            metric_inputs = tuple(completed.metric_inputs)
             succeeded = True
         finally:
             if failure is not None:
@@ -532,6 +544,8 @@ class GraphExecutor:
             metadata,
             completed.report,
             completions,
+            provider_inputs,
+            metric_inputs,
         )
 
     @contextmanager
@@ -540,26 +554,16 @@ class GraphExecutor:
         scope: ResourceScope,
         interventions: Sequence[AcceptedIntervention],
         report: ReportCollection,
-        *,
-        retain_result: bool = False,
+        captured: ProviderCapture,
     ) -> Generator[LocationResolver]:
         """Share validation resources with all subsequent acquisition.
 
         Yields:
             The shared location resolver after every intervention is valid.
-
-        Raises:
-            ValueError: If intervention validation has no configured store.
         """
         store = self.provider_records.store if self.provider_records else self.store
-        if interventions or (retain_result and store is not None):
-            with persistence_boundary(report.job_id):
-                if store is None:
-                    msg = "Intervention validation requires a configured store"
-                    raise ValueError(msg)
-                store.initialize()
         with scope.activate():
-            if interventions and store is not None:
+            if interventions:
                 validate_interventions(
                     interventions, self.catalog.provider_registry, scope, store, report
                 )
@@ -567,8 +571,9 @@ class GraphExecutor:
                 scope,
                 providers=self.catalog.provider_registry,
                 interventions=interventions,
-                provider_records=self.provider_records,
-                retained_providers=self.retained_providers,
+                captured=captured,
+                provider_records=self.provider_records
+                or (ProviderRecords(store) if store is not None else None),
                 report=report,
             )
 
@@ -582,7 +587,7 @@ class GraphExecutor:
             root.request.interventions if isinstance(root, PreparedExecution) else ()
         )
         with self._acquisition_scope(
-            scope, interventions, completed.report, retain_result=self.retain_result
+            scope, interventions, completed.report, completed.provider_inputs
         ) as resolver:
             completed.resolver = resolver
             bound = completed.bound_root
@@ -1253,6 +1258,17 @@ class GraphExecutor:
             )
 
             def publish_job(connection: sa.Connection) -> None:
+                completed.provider_inputs.publish(
+                    ProviderRecords(store), self.catalog.provider_registry, connection
+                )
+                for validation in report.intervention_validations:
+                    if (
+                        validation.scope.base.versioned
+                        and validation.membership_lookup == "executed"
+                    ):
+                        store.publish_intervention_validation(
+                            validation.scope.validation_key, connection=connection
+                        )
                 if self.on_publish is not None:
                     self.on_publish(
                         connection,
@@ -1282,7 +1298,6 @@ class GraphExecutor:
         plugin = self.catalog.implementations[entry.distribution]
         key = invocation.identity
         store = self.provider_records.store if self.provider_records else self.store
-        tables = MetricTables(store) if store is not None else None
         dependencies = self._dependencies(invocation, path, completed)
         if not plugin.has_no_primary_work(invocation):
             completed.observations.append(
@@ -1293,20 +1308,23 @@ class GraphExecutor:
                     "started",
                 )
             )
-        with persistence_boundary(completed.report.job_id):
-            captured = capture_inputs(
-                store, self.catalog, invocation, selections, enabled=tables is not None
-            )
-        remember_inputs(invocation, captured, completed.input_selections)
+        inputs = capture_inputs(invocation, selections)
+        completed.metric_inputs.append(inputs)
         outputs = plugin.invoke(invocation, dependencies, context_factory)
-        if tables is not None:
-            with persistence_boundary(completed.report.job_id):
-                tables.publish(
+        if store is not None:
+            with (
+                persistence_boundary(completed.report.job_id),
+                store.transaction() as writer,
+            ):
+                bindings = publish_inputs(store, writer, self.catalog, inputs)
+                MetricTables(store).publish(
                     selections,
                     outputs,
                     plugin.output_storage(invocation.node),
-                    location_inputs=captured,
+                    location_inputs=bindings,
+                    connection=writer,
                 )
+            remember_inputs(invocation, bindings, completed.input_selections)
         if not plugin.has_no_primary_work(invocation):
             completed.report.observe_computation(
                 invocation.bound_use,

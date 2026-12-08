@@ -1,6 +1,5 @@
 """Published values survive failures and policy changes without run history."""
 
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated
 from unittest.mock import Mock
@@ -14,14 +13,11 @@ from typing_extensions import override
 from lyra.contracts.config import JobsConfig
 from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.resources import IOConfig
-from lyra.data.relational import StorageDescription
-from lyra.data.results import NativeOutputs
 from lyra.runtime.execution import ExecutionOutcome, GraphExecutionError, GraphExecutor
 from lyra.runtime.local import LocalRunner
-from lyra.runtime.location_inputs import InputBindings, LocationInputs
-from lyra.runtime.metric_tables import MetricTables
+from lyra.runtime.location_inputs import LocationInputs
 from lyra.runtime.planning.preparation import prepare_execution
-from lyra.runtime.sqlite_store import Header, SQLiteStore
+from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk import Dependency, LocationDependency, PluginDefinition, metric
 from lyra.sdk.resources import BaseIO, Resource
 from lyra.server import job_store
@@ -119,26 +115,20 @@ def test_retention_after_failure(
     events: list = []
     fault = [fault_name]
     executor = graph(tmp_path, events, fault, "full")
-    publish = MetricTables.publish
+    commit = database.commit
 
-    def fail_publish(
-        self: MetricTables,
-        selections: tuple[tuple[Header, tuple[str, ...]], ...],
-        outputs: NativeOutputs,
-        descriptions: Mapping[str, StorageDescription],
-        *,
-        location_inputs: Mapping[str, InputBindings],
-    ) -> None:
-        if selections[0][0].node_id == "consumer":
-            # Fail the transaction itself, after dependency publication committed.
-            database.fail_commit = True
-        return publish(
-            self, selections, outputs, descriptions, location_inputs=location_inputs
-        )
+    def commit_dependency_only() -> None:
+        if any(
+            row["node_id"] == "consumer"
+            for row in database.rows.get("stored_results", [])
+        ):
+            message = "consumer commit failed"
+            raise RuntimeError(message)
+        commit()
 
     with monkeypatch.context() as patch:
         if fault_name == "publication":
-            patch.setattr(MetricTables, "publish", fail_publish)
+            patch.setattr(database, "commit", commit_dependency_only)
         if fault_name == "finalization":
             fail_insert(database, patch, "final_results", RuntimeError("finalization"))
         with pytest.raises(GraphExecutionError):
@@ -164,7 +154,6 @@ def test_retention_after_failure(
                 )
                 assert set(restored.location_id) == {"a", "b"}
     fault.clear()
-    database.fail_commit = False
     events.clear()
     # Fresh executor: neither historical provenance nor invocation metadata exists.
     retry = graph(tmp_path, events, fault, "full")

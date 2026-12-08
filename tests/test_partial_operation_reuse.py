@@ -18,16 +18,13 @@ def pairs(frame: pd.DataFrame) -> set[tuple[str, str]]:
     return set(zip(frame.source_location_id, frame.location_id, strict=True))
 
 
-@pytest.mark.parametrize("target_cache", [False, True])
 @pytest.mark.parametrize(
     ("empty_b", "omit_c"), [(False, False), (True, False), (False, True), (True, True)]
 )
 def test_overlapping_requests_compute_only_missing_sources(
-    tmp_path: Path, *, target_cache: bool, empty_b: bool, omit_c: bool
+    tmp_path: Path, *, empty_b: bool, omit_c: bool
 ) -> None:
-    run, events, seen, mapping = workload(
-        tmp_path, policy="per_location", target_cache=target_cache
-    )
+    run, events, seen, mapping = workload(tmp_path, policy="per_location")
     mapping["a"] = ("shared",)
     if not empty_b:
         mapping["b"] = ("shared",)
@@ -48,11 +45,6 @@ def test_overlapping_requests_compute_only_missing_sources(
     assert [event for event in events if isinstance(event, tuple)] == [
         ("sources", frozenset({"c"})),
         ("mapping", frozenset({"c"})),
-        *(
-            []
-            if target_cache or (empty_b and omit_c)
-            else [("targets", frozenset({"shared"}))]
-        ),
     ]
     expected = set()
     if not empty_b:
@@ -67,11 +59,7 @@ def test_overlapping_requests_compute_only_missing_sources(
         for o in result.provenance.execution.observations
         if o.node == "mapping"
     ] == [("mapping", "cache_hit")]
-    assert events == (
-        []
-        if target_cache or (empty_b and omit_c)
-        else [("targets", frozenset({"shared"}))]
-    )
+    assert events == []
     assert pairs(seen[-1]) == expected
 
 
@@ -98,7 +86,7 @@ def test_invalid_fresh_groups_preserve_previous_completions(
     ] == before
     events.clear()
     run(consumer_revision="2")
-    assert events == [("targets", frozenset({"shared"}))]
+    assert events == []
     assert pairs(seen[-1]) == {("b", "shared")}
     events.clear()
     mapping.clear()

@@ -28,7 +28,6 @@ class ProviderDescription(StrictBaseModel):
     crs: str
     accepted_sources: list[str]
     description: str | None
-    cache: bool
     query_schema: ProviderQuerySchema | None
     query_capable: bool
     membership_capable: bool

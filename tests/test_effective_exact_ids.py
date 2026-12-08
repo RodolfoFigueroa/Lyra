@@ -68,7 +68,9 @@ def test_direct_exact_ids_preserve_order_ownership_and_qualified_records(
                 native_interventions=changes,
             )
 
-        executor.acquire_sources(plan(("a", "b")))
+        seed = executor.acquire_sources(plan(("a", "b")))["source"]
+        assert held.lookup(registered, ["a", "b"]).empty
+        held.publish(registered, seed.frame)
         trace.reset_mock()
         accepted = plan(("x", "a", "x"), proposal)
         value = executor.acquire_sources(accepted)["source"]
@@ -86,7 +88,7 @@ def test_direct_exact_ids_preserve_order_ownership_and_qualified_records(
         with pytest.raises(LocationSelectionError, match=r"removed.*'b'"):
             executor.acquire_sources(plan(("x", "b"), proposal))
         trace.resolve.assert_not_called()
-        trace.membership.assert_called_once_with("sources", ["b", "x", "y"])
+        assert trace.membership.call_args_list == [call("sources", ["b", "x", "y"])] * 4
         with pytest.raises(
             LocationProviderContractError,
             match=r"match requested IDs exactly.*'absent'",
@@ -98,7 +100,7 @@ def test_direct_exact_ids_preserve_order_ownership_and_qualified_records(
         base = held.lookup(registered, ["a", "b", "x"]).set_index("location_id")
         assert base.target_id.to_dict() == {"a": "a", "b": "b"}
         additions = held.lookup(registered, ["x", "y"], references=refs)
-        assert additions.set_index("location_id").target_id.to_dict() == {"x": "new"}
+        assert additions.empty
 
 
 def test_exact_target_follows_unchanged_links_and_reuses_full_computations() -> None:

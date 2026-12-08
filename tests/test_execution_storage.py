@@ -163,8 +163,8 @@ def test_operation_mapping_reuse_resolves_targets(
             "count", inputs={"source": {"provider": "source", "ids": ["a", "b", "c"]}}
         )
     assert events.count("match") == 1
-    assert events.count("resolve:target") == (2 if matches else 0)
-    assert events.count("setup:target") == (2 if matches else 0)
+    assert events.count("resolve:target") == (1 if matches else 0)
+    assert events.count("setup:target") == (1 if matches else 0)
     store = SQLiteStore(tmp_path / "values.sqlite")
     key = database.rows["stored_results"][0]["value_key"]
     with store.engine.connect() as connection:

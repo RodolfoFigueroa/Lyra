@@ -38,9 +38,7 @@ __all__ = ["database"]
 pytestmark = pytest.mark.usefixtures("database")
 
 
-@pytest.mark.parametrize(
-    "policies", [(False, False), (False, True), (True, False), (True, True)]
-)
+@pytest.mark.parametrize("spatial", [False, True])
 @pytest.mark.parametrize(
     "empty_owners", [frozenset(), frozenset({"b"}), frozenset({"a", "b", "c"})]
 )
@@ -49,13 +47,13 @@ def test_partial_reuse(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    policies: tuple[bool, bool],
+    spatial: bool,
     empty_owners: frozenset[str],
 ) -> None:
     calls = []
     acquisitions = []
     broken = False
-    declaration = schema(spatial=policies[0])
+    declaration = schema(spatial=spatial)
 
     @metric(
         name="partial",
@@ -78,14 +76,14 @@ def test_partial_reuse(
         frame = pd.DataFrame(rows) if rows else empty_frame(declaration)
         if rows:
             frame["value"] = pd.array(frame.value.tolist(), dtype="Int64")
-        if policies[0] and rows:
+        if spatial and rows:
             frame = gpd.GeoDataFrame(
                 frame, geometry=[Point(0, 0)] * len(frame), crs=4326
             )
         return {"a": frame} if broken else {"a": frame, "b": frame.copy()}
 
     definitions = provider_execution_definitions([])
-    _trace_acquisitions(definitions, monkeypatch, acquisitions, cache=policies[1])
+    _trace_acquisitions(definitions, monkeypatch, acquisitions)
     definitions["partial"] = PluginDefinition(metrics=[partial])
 
     runner = LocalRunner.from_definitions(
@@ -148,8 +146,6 @@ def _trace_acquisitions(
     definitions: dict[str, PluginDefinition],
     monkeypatch: pytest.MonkeyPatch,
     acquisitions: list,
-    *,
-    cache: bool,
 ) -> None:
     target = definitions["providers"].resources["target_binding"]
     assert issubclass(target, LocationProvider)
@@ -160,7 +156,6 @@ def _trace_acquisitions(
         return original(self, ids)
 
     monkeypatch.setattr(target, "resolve", resolve)
-    monkeypatch.setattr(target, "cache", cache)
 
 
 def _compare_fresh(runner: LocalRunner, second: RunResult) -> None:

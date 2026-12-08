@@ -73,7 +73,7 @@ def _publish(path: Path, shape: str, database: Database) -> ExecutionReport:
         runner.run(metric, **payload)
         report = runner.run(metric, **payload).report
     elif shape in {"location", "empty"}:
-        plugins, _, _ = selector_definitions(target_cache=False)
+        plugins, _, _ = selector_definitions()
         runner = LocalRunner.from_definitions(plugins, result_store_path=path)
         inputs = {
             "source": {

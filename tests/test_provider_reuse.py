@@ -1,6 +1,5 @@
-"""Declared provider reuse through isolated execution and acquisition boundaries."""
+"""Automatic provider reuse through isolated execution and acquisition boundaries."""
 
-from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -30,9 +29,8 @@ from tests.worker_graph_integration_helpers import install_definitions, native_j
 
 @pytest.mark.usefixtures("worker_state")
 @pytest.mark.parametrize("entry", ["local", "development", "worker"])
-@pytest.mark.parametrize("cache", [False, True])
-def test_declared_reuse_across_executions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str, *, cache: bool
+def test_reuse_across_executions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str
 ) -> None:
     events: list[str] = []
     acquired: set[str] = set()
@@ -57,8 +55,6 @@ def test_declared_reuse_across_executions(
             rows["location_id"] = ids
             return rows
 
-    Places.cache = cache
-
     @metric(
         name="root",
         description="Inspect every supplied provider record",
@@ -79,8 +75,8 @@ def test_declared_reuse_across_executions(
 
     for ids, missing in [
         (["a", "b"], {"a", "b"}),
-        (["b", "c"], {"c"} if cache else {"b", "c"}),
-        (["a", "b", "c"], set() if cache else {"a", "b", "c"}),
+        (["b", "c"], {"c"}),
+        (["a", "b", "c"], set()),
         ([], set()),
     ]:
         acquired.clear()
@@ -104,15 +100,12 @@ def test_declared_reuse_across_executions(
 
 
 @pytest.mark.usefixtures("database")
-@pytest.mark.parametrize("cache", [False, True])
-def test_reduced_demand_preserves_binding_and_local_records(
-    tmp_path: Path, *, cache: bool
-) -> None:
+def test_reduced_demand_preserves_binding_and_local_records(tmp_path: Path) -> None:
     handler = Mock(
         side_effect=lambda _self, ids: frame()[frame().location_id.isin(ids)]
     )
     selection, resources = acquisition_fixture(handler)
-    provider = replace(selection.provider, cache=cache)
+    provider = selection.provider
     bound = {"places": LocationSelection(provider="tracts", ids=["a", "b"])}
     resolver = LocationResolver(
         resources,
@@ -143,7 +136,7 @@ def test_partial_hit_validates_exact_missing_membership(
 ) -> None:
     handler = Mock(return_value=frame())
     selection, resources = acquisition_fixture(handler)
-    provider = replace(selection.provider, cache=True)
+    provider = selection.provider
     records = ProviderRecords(SQLiteStore(tmp_path / "records.sqlite"))
     records.publish(provider, provider.schema.validate(frame().iloc[:1]))
     output = frame()

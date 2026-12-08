@@ -26,7 +26,6 @@ def records() -> gpd.GeoDataFrame:
 def workload(trace: Mock) -> dict[str, PluginDefinition]:
     class Source(LocationProvider):
         id = "sources"
-        cache = True
         schema = declaration().add_columns({"target_id": column(str)})
 
         @override

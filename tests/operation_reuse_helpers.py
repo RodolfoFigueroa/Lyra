@@ -28,7 +28,6 @@ from tests.cache_helpers import SCHEMA
 
 @dataclass
 class WorkloadOptions:
-    target_cache: bool = False
     policy: Granularity = "full"
     derived: bool = False
     independent: bool = False
@@ -39,20 +38,17 @@ class WorkloadOptions:
 def workload(
     tmp_path: Path,
     *,
-    target_cache: bool = False,
     policy: Granularity = "full",
     derived: bool = False,
     independent: bool = False,
 ) -> tuple[Callable[..., ExecutionOutcome], list, list, dict]:
-    return configured_workload(
-        tmp_path, WorkloadOptions(target_cache, policy, derived, independent)
-    )
+    return configured_workload(tmp_path, WorkloadOptions(policy, derived, independent))
 
 
 def configured_workload(
     tmp_path: Path, options: WorkloadOptions
 ) -> tuple[Callable[..., ExecutionOutcome], list, list, dict]:
-    target_cache, policy = options.target_cache, options.policy
+    policy = options.policy
     derived, independent = options.derived, options.independent
     metric_granularity, retain_result = (
         options.metric_granularity,
@@ -76,7 +72,6 @@ def configured_workload(
 
     class Target(Places):
         id = "targets"
-        cache = target_cache
 
         @override
         def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:

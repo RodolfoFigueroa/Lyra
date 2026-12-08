@@ -90,7 +90,6 @@ def test_mutating_consumers_and_repeated_reads(
 
     class Places(LocationProvider):
         id = "places"
-        cache = True
         schema = declaration()
 
         @override

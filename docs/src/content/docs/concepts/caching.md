@@ -49,13 +49,12 @@ Lyra validates these declarations before acquiring resources.
 | Metric `granularity` with a primary input | `"full"`, `"per_location"` | `"full"` |
 | Metric `granularity` without a primary input | `"full"` | `"full"` |
 | Operation `granularity` | `"full"`, `"per_location"` | `"full"` |
-| Provider `cache` | `False`, `True` | `False` |
 
 Mark exactly one metric location input `primary=True` to assign output rows to its locations. Declare computation granularity separately. An operation’s sole source is automatically primary.
 
 Each primary partition contains the output rows for one primary location. Choose `per_location` only if adding or removing other primary locations cannot change that partition’s result. The handler’s miss batch must pass every declared check on its own, and its rows must still satisfy those checks when combined with retained partitions. Uniqueness of `(location_id, row_key)` meets this requirement. Use `full` when a code must be unique across all selected locations. This promise includes dependencies and complete shared context. Lyra trusts your declaration without running independence proofs.
 
-Set a provider’s `cache = True` to reuse immutable records by exact ID. Providers reject strings and integers, and metrics and operations reject booleans.
+Lyra automatically reuses complete, validated records when the provider identity, location ID, effective inputs and origin revisions match. An exact-ID request fetches only the missing records.
 
 Local and remote execution use the same declared policies, including `run_development()`. Supply selections and calculation parameters in your requests. When authoring a plugin, [update declared identities](#keep-cached-results-current) whenever outputs or collection membership change.
 

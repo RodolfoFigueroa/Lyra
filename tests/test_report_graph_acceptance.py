@@ -164,7 +164,7 @@ def test_shared_and_distinct_uses_with_cached_consumer(
 def test_published_selector_stages_and_partial_reuse(
     tmp_path: Path, ids: list[str], *, intervened: bool
 ) -> None:
-    plugins, events, _ = selector_definitions(target_cache=False)
+    plugins, events, _ = selector_definitions()
     runner = LocalRunner.from_definitions(
         plugins, result_store_path=tmp_path / "results.sqlite"
     )
@@ -223,10 +223,10 @@ def test_published_selector_stages_and_partial_reuse(
         assert result.report.request.inputs["source"].ids == ids
         assert operation.outcome == ("reused" if warm and ids else expected)
         if warm and ids == ["a", "b"]:
-            assert ("exact", frozenset({"a-2", "b-2"})) in events
+            assert ("exact", frozenset({"a-2", "b-2"})) not in events
             assert (
                 next(n for n in nodes.values() if n.node_id == "targets").outcome
-                == "executed"
+                == "reused"
             )
     if ids == ["a", "b"]:
         result = runner.run(

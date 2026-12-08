@@ -23,7 +23,7 @@ def validate_interventions(
     interventions: Sequence[AcceptedIntervention],
     providers: Mapping[str, RegisteredProvider],
     resources: ResourceScope,
-    store: SQLiteStore,
+    store: SQLiteStore | None,
     report: ReportCollection,
 ) -> None:
     """Establish complete membership for every set before the graph can run.
@@ -36,8 +36,10 @@ def validate_interventions(
         scope = change.effective_scope(provider.scope)
         key = scope.validation_key
         with persistence_boundary(report.job_id):
-            validated = provider.scope.versioned and store.has_intervention_validation(
-                key
+            validated = (
+                store is not None
+                and provider.scope.versioned
+                and store.has_intervention_validation(key)
             )
         if validated:
             report.intervention_validations.append(
@@ -62,9 +64,6 @@ def validate_interventions(
                 "Removed IDs are missing from the base dataset",
                 sorted(missing),
             )
-        if provider.scope.versioned:
-            with persistence_boundary(report.job_id):
-                store.publish_intervention_validation(key)
         report.intervention_validations.append(
             InterventionValidation(scope=scope, membership_lookup="executed")
         )

@@ -174,7 +174,7 @@ def test_worker_persistence_failure_uses_failed_job_path(
         }[boundary]
         monkeypatch.setattr(
             writer,
-            "initialize" if boundary == "setup" else "publish",
+            "transaction" if boundary == "setup" else "publish",
             Mock(side_effect=cause),
         )
     with pytest.raises(GraphExecutionError) as caught:

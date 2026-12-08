@@ -41,12 +41,11 @@ def stages(node: ReportNode) -> tuple[str, str, str]:
 
 
 @pytest.mark.parametrize("policy", ["full", "per_location"])
-@pytest.mark.parametrize("target_cache", [False, True])
 @pytest.mark.parametrize("ids", [("a", "b"), ("empty",), ()])
 def test_selector_stages_and_mapping_reuse(
-    tmp_path: Path, policy: Granularity, ids: tuple[str, ...], *, target_cache: bool
+    tmp_path: Path, policy: Granularity, ids: tuple[str, ...]
 ) -> None:
-    run, events, _ = workload(tmp_path, policy=policy, target_cache=target_cache)
+    run, events, _ = workload(tmp_path, policy=policy)
     cold = operation_node(run(ids))
     assert stages(cold) == (("executed",) * 3 if ids else ("skipped",) * 3)
     events.clear()
@@ -55,10 +54,10 @@ def test_selector_stages_and_mapping_reuse(
     assert stages(node) == ("skipped",) * 3
     assert node.outcome == ("reused" if ids or policy == "full" else "skipped")
     assert not any(e[0] in {"selector", "query", "mapping"} for e in events)
-    if ids == ("a", "b") and not target_cache:
-        assert ("exact", frozenset({"a-2", "b-2"})) in events
+    if ids == ("a", "b"):
+        assert ("exact", frozenset({"a-2", "b-2"})) not in events
         assert any(
-            n.kind == "provider" and n.node_id == "targets" and n.outcome == "executed"
+            n.kind == "provider" and n.node_id == "targets" and n.outcome == "reused"
             for n in warm.report_state.nodes or ()
         )
 

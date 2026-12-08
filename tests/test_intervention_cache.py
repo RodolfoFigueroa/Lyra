@@ -42,7 +42,6 @@ def test_partition_reuse_depends_on_complete_effective_shared_input(
 
     class Survey(Places):
         id = "survey"
-        cache = True
 
         @override
         def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:

@@ -1,11 +1,11 @@
 """Shared provider acquisition into existing execution and storage bindings."""
 
 from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import KW_ONLY, InitVar, dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 import geopandas as gpd
+import ibis.expr.operations as ops
 import ibis.expr.types as ir
 import pandas as pd
 
@@ -20,7 +20,6 @@ from lyra.contracts.provider_scope import RecordReferences
 from lyra.contracts.resources import ResourceConfig
 from lyra.data.intervention_records import decode_additions
 from lyra.runtime.native_inputs import NativeLocationInput
-from lyra.runtime.persistence import persistence_boundary
 from lyra.runtime.planning.provider_preparation import PreparedProviderInput
 from lyra.runtime.planning.provider_registry import RegisteredProvider
 from lyra.runtime.provider_acquisition import (
@@ -32,9 +31,40 @@ from lyra.runtime.resources import ResourceScope
 from lyra.sdk.resources import BaseIO
 
 if TYPE_CHECKING:
+    import sqlalchemy as sa
+
     from lyra.contracts.interventions import AcceptedIntervention
     from lyra.runtime.provider_records import ProviderRecords
     from lyra.runtime.report_collection import ReportCollection
+
+
+@dataclass
+class ProviderCapture:
+    """Owned provider rows and complete predicate memberships in one evaluation."""
+
+    records: dict[LocationContractReference, NativeLocationInput] = field(
+        default_factory=dict, init=False
+    )
+    queries: dict[tuple[LocationContractReference, ops.Relation], tuple[str, ...]] = (
+        field(default_factory=dict, init=False)
+    )
+
+    def publish(
+        self,
+        records: "ProviderRecords",
+        providers: Mapping[str, RegisteredProvider],
+        connection: "sa.Connection",
+    ) -> None:
+        """Write acquired records on the caller's publication connection."""
+        for value in self.records.values():
+            records.publish(
+                providers[value.contract.provider_id],
+                value.frame,
+                references=RecordReferences(
+                    value.contract.provider_scope, value.added_ids
+                ),
+                connection=connection,
+            )
 
 
 @dataclass(eq=False)
@@ -45,19 +75,13 @@ class LocationResolver:
     _: KW_ONLY
     providers: Mapping[str, RegisteredProvider]
     provider_records: "ProviderRecords | None" = None
-    retained_providers: frozenset[str] = frozenset()
     report: "ReportCollection | None" = None
     interventions: InitVar[Sequence["AcceptedIntervention"]] = ()
-    records: dict[LocationContractReference, NativeLocationInput] = field(
-        default_factory=dict, init=False
-    )
+    captured: ProviderCapture = field(default_factory=ProviderCapture)
     _changes: dict[str, CatalogChanges] = field(init=False)
 
     def __post_init__(self, interventions: Sequence["AcceptedIntervention"]) -> None:
         """Bind validated request values without constructing resources."""
-        self.retained_providers |= frozenset(
-            name for name, provider in self.providers.items() if provider.cache
-        )
         self._changes = {
             change.catalog: CatalogChanges(
                 change,
@@ -82,22 +106,25 @@ class LocationResolver:
             Validated candidates with their concrete target scope.
         """
         registered = self.providers[provider_id]
-        acquired = acquire_provider_candidates(
-            registered,
-            expression,
-            self.scope,
-            changes=self._changes.get(provider_id),
-        )
         contract = contract or self.contract_for(registered).captured()
-        self._publish_records(
-            registered,
-            acquired.frame,
-            RecordReferences(contract.provider_scope, acquired.added_ids),
+        key = (contract, expression.op())
+        if key in self.captured.queries:
+            order = self.captured.queries[key]
+            return self._resolve_ids(
+                PreparedProviderInput("candidates", frozenset(order), registered),
+                list(order),
+                use_id,
+                object(),
+                contract,
+            )
+        acquired = acquire_provider_candidates(
+            registered, expression, self.scope, changes=self._changes.get(provider_id)
         )
         candidates = NativeLocationInput(
             acquired.frame, contract, added_ids=acquired.added_ids
         )
         self.retain(candidates)
+        self.captured.queries[key] = candidates.ids
         if self.report is not None:
             self.report.observe_provider(
                 use_id,
@@ -116,7 +143,7 @@ class LocationResolver:
             or registered.contract.reference != value.contract.declaration
         ):
             return
-        retained = self.records.get(value.contract)
+        retained = self.captured.records.get(value.contract)
         frame = value.frame.drop(
             columns="source_location_id", errors="ignore"
         ).drop_duplicates(subset=["location_id"])
@@ -130,7 +157,7 @@ class LocationResolver:
                 crs=frame.crs,
             )
         added = value.added_ids | retained.added_ids if retained else value.added_ids
-        self.records[value.contract] = NativeLocationInput(
+        self.captured.records[value.contract] = NativeLocationInput(
             frame, value.contract, added_ids=added
         )
 
@@ -254,7 +281,7 @@ class LocationResolver:
     ) -> NativeLocationInput:
         provider = selection.provider
         provider_id = provider.scope.provider_id
-        retained = self.records.get(contract)
+        retained = self.captured.records.get(contract)
         if not order and retained is None:
             return NativeLocationInput(
                 provider.schema.empty_frame(), contract, lineage=lineage
@@ -275,18 +302,11 @@ class LocationResolver:
                 else frozenset()
             )
             frames = [retained.frame] if retained else []
-            frames.extend(
-                self._resolve_base(selection, missing - added, use_id, contract)
-            )
+            frames.extend(self._resolve_base(selection, missing - added, use_id))
             if change and added:
                 additions = decode_additions(
                     [change.additions[key] for key in sorted(added)],
                     provider.schema.metadata,
-                )
-                self._publish_records(
-                    provider,
-                    additions,
-                    RecordReferences(contract.provider_scope, added),
                 )
                 frames.append(additions)
             frame = (
@@ -295,7 +315,7 @@ class LocationResolver:
             retained = NativeLocationInput(
                 frame, contract, added_ids=held_additions | added
             )
-            self.records[contract] = retained
+            self.captured.records[contract] = retained
 
         ordered = (
             retained.frame.set_index("location_id", drop=False)
@@ -311,13 +331,11 @@ class LocationResolver:
         selection: PreparedProviderInput,
         missing: frozenset[str],
         use_id: str | None,
-        contract: LocationContractReference,
     ) -> list[gpd.GeoDataFrame]:
         frames = []
         if (
             missing
             and self.provider_records is not None
-            and selection.provider.cache
             and selection.provider.scope.versioned
         ):
             cached = self.provider_records.lookup(selection.provider, sorted(missing))
@@ -332,29 +350,10 @@ class LocationResolver:
             acquired = acquire_provider_input(
                 selection, self.scope, needed_ids=sorted(missing)
             )
-            self._publish_records(
-                selection.provider,
-                acquired.frame,
-                RecordReferences(contract.provider_scope),
-            )
             frames.append(acquired.frame)
             if self.report is not None:
                 self.report.observe_provider(use_id, missing, executed=True)
         return frames
-
-    def _publish_records(
-        self,
-        provider: RegisteredProvider,
-        frame: gpd.GeoDataFrame,
-        references: RecordReferences | None = None,
-    ) -> None:
-        if (
-            self.provider_records is None
-            or provider.scope.provider_id not in self.retained_providers
-        ):
-            return
-        with persistence_boundary(self.report.job_id) if self.report else nullcontext():
-            self.provider_records.publish(provider, frame, references=references)
 
 
 def _demanded_selection(

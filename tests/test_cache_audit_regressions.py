@@ -150,7 +150,7 @@ def test_prepared_metric_hit_needs_only_supplied_records(
     seen.clear()
     warm = run(prepared=True)
     # The fixture acquires the caller-supplied sources before invoking the executor.
-    assert events == ["source setup", ("sources", frozenset({"a", "b"}))]
+    assert events == []
     assert not seen
     pd.testing.assert_frame_equal(
         warm.outputs["result"], first.outputs["result"], check_dtype=False

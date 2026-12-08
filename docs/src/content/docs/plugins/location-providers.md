@@ -19,7 +19,6 @@ Define these class attributes:
 | `code_revision` | Optional opaque revision for retrieval, transformation, schema, and membership logic |
 | `origins` | Direct external dependencies as a sequence of `Origin` values; defaults to empty |
 | `description` | Optional plain-text description |
-| `cache` | Boolean record-reuse policy; defaults to `False` |
 
 Import `LocationProvider` and `Origin` from `lyra.sdk`. An origin identifies an external data source through a stable `id` and an optional `revision`. Add an optional `description` to explain that source.
 
@@ -31,9 +30,9 @@ Declare metadata without creating clients or reading secrets. Registration and c
 
 ### Reuse records by ID
 
-Set `cache = True` to reuse saved records by exact ID. Only booleans are valid; Lyra rejects strings and integers before acquiring resources. With either setting, Lyra acquires only the IDs that the computation needs.
+Lyra automatically reuses complete, validated records when the provider identity, location ID, effective inputs and origin revisions match. An exact-ID request fetches only the missing records.
 
-With caching enabled, Lyra can skip acquisition for saved records when every contributing origin has a matching immutable revision. Predicate queries still retrieve every matching record because saved individual records don’t establish query membership. See [computation granularity](../../concepts/caching/#choose-computation-granularity) for the relationship between provider and operation reuse.
+Cross-evaluation reuse requires an immutable revision for every contributing origin. A predicate query needs its complete matching selection, which can be empty. See [computation granularity](../../concepts/caching/#choose-computation-granularity) for the relationship between provider and operation reuse.
 
 ## Declare the native schema
 

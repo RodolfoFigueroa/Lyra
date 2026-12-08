@@ -84,8 +84,12 @@ def runner_fixture(
     events: list[str],
     instances: list[BaseIO],
     retained: list[gpd.GeoDataFrame],
+    revision: str,
 ) -> LocalRunner:
     registered = resources(failure, events, instances, retained)
+    provider = registered["provider"]
+    assert issubclass(provider, LocationProvider)
+    provider.code_revision = revision
 
     def check(frame: gpd.GeoDataFrame) -> None:
         assert frame.location_id.tolist() == ["a"]
@@ -154,7 +158,7 @@ def runner_fixture(
             "metrics": PluginDefinition(
                 metrics=[root, upstream], resources={"database": registered["database"]}
             ),
-        }
+        },
     )
 
 
@@ -166,9 +170,8 @@ def test_provider_and_consumers_share_scope_and_isolate_records(
     instances: list[BaseIO] = []
     retained: list[gpd.GeoDataFrame] = []
 
-    runner = runner_fixture(failure, events, instances, retained)
     for count in range(2):
-        runner.catalog.graph.nodes["root"].node.code_revision = str(count)
+        runner = runner_fixture(failure, events, instances, retained, str(count))
         events.clear()
         retained.clear()
         if failure is None:

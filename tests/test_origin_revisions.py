@@ -35,7 +35,6 @@ def test_independent_releases(tmp_path: Path, granularity: Granularity) -> None:
     class Schools(Places):
         id = "schools"
         origins = (Origin(id="schools", revision="September"),)
-        cache = True
 
         @override
         def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
@@ -132,7 +131,6 @@ def test_unversioned_provider_captures_and_membership(tmp_path: Path) -> None:
 
     class Schools(Places):
         id = "schools"
-        cache = True
         origins = (Origin(id="schools"),)
 
         @override

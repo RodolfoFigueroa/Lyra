@@ -133,7 +133,7 @@ class ProviderRecords:
 
     @staticmethod
     def _frame(provider: RegisteredProvider, rows: list[dict]) -> gpd.GeoDataFrame:
-        return cast(
+        frame = cast(
             "gpd.GeoDataFrame",
             frame_from_rows(
                 [
@@ -143,6 +143,23 @@ class ProviderRecords:
                 provider.schema.storage,
             ),
         )
+
+        if frame.empty:
+            return provider.schema.empty_frame()
+
+        # SQLite uses nullable scalar types for storage. Restore the provider's
+        # declared native types before passing retained values to a handler.
+        for name, column in provider.schema.schema.columns.items():
+            if name == frame.geometry.name:
+                continue
+            if (
+                column.nullable
+                and str(column.dtype) in {"bool", "int64"}
+                and frame[name].isna().any()
+            ):
+                continue
+            frame[name] = frame[name].astype(column.dtype.type)
+        return provider.schema.validate(frame)
 
     def _read_records(
         self,

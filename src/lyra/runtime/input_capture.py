@@ -1,9 +1,10 @@
 """Capture execution-owned location selections at the metric retention boundary."""
 
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from lyra.contracts.outputs import forwarding_schema
-from lyra.contracts.provider_scope import RecordReferences
+from lyra.contracts.provider_scope import DatasetScope, RecordReferences
 from lyra.contracts.results import LocationInputDescription
 from lyra.runtime.lineage import Selection
 from lyra.runtime.location_inputs import (
@@ -25,35 +26,41 @@ if TYPE_CHECKING:
     from lyra.runtime.sqlite_store import Header, SQLiteStore
 
 
+@dataclass(frozen=True)
+class CapturedInputs:
+    """Owned named selections and their computation partitions for publication."""
+
+    node: str
+    locations: dict[str, "NativeLocationInput"]
+    datasets: dict[str, DatasetScope]
+    computations: tuple[tuple["Header", tuple[str, ...]], ...]
+
+
 def capture_inputs(
-    store: "SQLiteStore | None",
-    catalog: "CompiledCatalog",
     invocation: "PreparedResolvedInvocation",
     computations: tuple[tuple["Header", tuple[str, ...]], ...],
-    *,
-    enabled: bool,
-) -> dict[str, InputBindings]:
-    """Retain original values and share independent memberships across partitions.
+) -> CapturedInputs:
+    """Return the selected records, scopes and lineage without accessing storage."""
+    return CapturedInputs(
+        invocation.node,
+        {name: replace(value) for name, value in invocation.locations.items()},
+        {
+            name: invocation.location_contract(name).provider_scope.model_copy(
+                deep=True
+            )
+            for name in invocation.locations
+        },
+        computations,
+    )
 
-    Returns:
-        Input inventories keyed by the existing metric computation addresses.
-    """
-    if not enabled or store is None:
-        return {}
-    with store.transaction() as writer:
-        return capture_inputs_on_connection(
-            store, writer, catalog, invocation, computations
-        )
 
-
-def capture_inputs_on_connection(
+def publish_inputs(
     store: "SQLiteStore",
     connection: "sa.Connection",
     catalog: "CompiledCatalog",
-    invocation: "PreparedResolvedInvocation",
-    computations: tuple[tuple["Header", tuple[str, ...]], ...],
+    captured: CapturedInputs,
 ) -> dict[str, InputBindings]:
-    """Retain the invocation's resolved inputs on the publication connection.
+    """Publish the captured input selections on the metric writer's connection.
 
     Returns:
         Input inventories keyed by metric computation.
@@ -61,15 +68,15 @@ def capture_inputs_on_connection(
     Raises:
         DamagedDataError: If forwarding metadata is absent.
     """
-    locations = invocation.locations
-    primary_name = catalog.graph.nodes[invocation.node].node.primary_input
-    primary = locations.get(primary_name or "")
+    computations = captured.computations
+    primary_name = catalog.graph.nodes[captured.node].node.primary_input
+    primary = captured.locations.get(primary_name or "")
     retained = LocationInputs(store)
     shared: dict[str, tuple[str, ...]] = {}
     grouped: dict[str, dict[str, tuple[str, ...]]] = {}
     names = []
-    for name, value in locations.items():
-        dataset = invocation.location_contract(name).provider_scope
+    for name, value in captured.locations.items():
+        dataset = captured.datasets[name]
         names.append(name)
         provider = catalog.provider_registry[value.contract.provider_id]
         ProviderRecords(store).publish(

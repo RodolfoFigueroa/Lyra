@@ -2,7 +2,7 @@
 
 from typing import Self
 
-from pydantic import Field, StrictBool, model_validator
+from pydantic import Field, model_validator
 
 from lyra.contracts.locations import LocationContract
 from lyra.contracts.strict import StrictBaseModel
@@ -28,11 +28,18 @@ class ProviderDeclaration(StrictBaseModel):
 
     resource: str = Field(min_length=1)
     contract: LocationContract
-    cache: StrictBool = False
     description: str | None = None
     query_schema: ProviderQuerySchema | None = None
     query_capable: bool = False
     membership_capable: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_registration(cls, data: object) -> object:
+        """Return the current declaration when loading a saved registration."""
+        if isinstance(data, dict) and isinstance(data.get("cache"), bool):
+            return {name: value for name, value in data.items() if name != "cache"}
+        return data
 
     @property
     def id(self) -> str:

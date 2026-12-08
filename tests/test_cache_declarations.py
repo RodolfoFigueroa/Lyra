@@ -13,7 +13,6 @@ from lyra.contracts.dependencies import LocationDependency
 from lyra.contracts.errors import PluginDefinitionError
 from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.plugins import LocationOperationManifest, MetricManifest
-from lyra.contracts.provider_scope import RecordIdentity
 from lyra.contracts.providers import ProviderDeclaration
 from lyra.runtime.planning.node_declarations import (
     NodeDeclaration,
@@ -26,10 +25,9 @@ from lyra.runtime.planning.provider_registry import (
 from lyra.sdk.plugin import PluginDefinition, location_operation, metric
 from test_support.location_schema import column
 from test_support.table_fixtures import value_schema
-from tests.node_declaration_helpers import Tracts, provider
+from tests.node_declaration_helpers import Tracts
 
 INVALID_NODE_POLICIES = [True, False, None, 0, 1, "FULL", "per-location", [], {}]
-INVALID_PROVIDER_POLICIES = [None, 0, 1, "off", "full", "per_location", "true", [], {}]
 
 
 def identity_schema() -> pa.DataFrameSchema:
@@ -44,46 +42,19 @@ def source(main: gpd.GeoDataFrame) -> None:
     pass
 
 
-@pytest.mark.parametrize("cache", [None, False, True])
-def test_provider_policy_capture_and_identity(
-    *, cache: bool | None, monkeypatch: pytest.MonkeyPatch
+def test_provider_declaration_roundtrip_without_acquisition(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     forbidden = Mock(side_effect=AssertionError("Resource acquired"))
     monkeypatch.setattr(Tracts, "__init__", forbidden)
-    monkeypatch.setattr(Tracts, "setup", forbidden)
-    cls = provider(**({} if cache is None else {"cache": cache}))
-    captured = capture_provider("places", cls)
-    assert captured.cache is (False if cache is None else cache)
-    declaration = captured.declaration
-    assert declaration.cache is captured.cache
+    declaration = capture_provider("places", Tracts).declaration
     assert (
         ProviderDeclaration.model_validate_json(declaration.model_dump_json())
         == declaration
     )
-    assert PluginDefinition(resources={"places": cls}).providers == (declaration,)
-    cls.cache = not captured.cache
-    assert captured.declaration.cache is captured.cache
-    changed = capture_provider("places", cls)
-    assert (
-        RecordIdentity(scope=captured.scope, location_id="a").key
-        == RecordIdentity(scope=changed.scope, location_id="a").key
-    )
-    forbidden.assert_not_called()
-
-
-@pytest.mark.parametrize("cache", INVALID_PROVIDER_POLICIES)
-def test_invalid_provider_policy_before_acquisition(
-    cache: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    forbidden = Mock(side_effect=AssertionError("Resource acquired"))
-    monkeypatch.setattr(Tracts, "__init__", forbidden)
-    monkeypatch.setattr(Tracts, "setup", forbidden)
-    with pytest.raises(PluginDefinitionError, match="bool"):
-        _ = PluginDefinition(resources={"places": provider(cache=cache)}).providers
-    payload = capture_provider("places", Tracts).declaration.model_dump(mode="json")
-    payload["cache"] = cache
-    with pytest.raises(ValidationError, match="cache"):
-        ProviderDeclaration.model_validate_json(json.dumps(payload))
+    assert PluginDefinition(resources={"places": Tracts}).providers == (declaration,)
+    saved = declaration.model_dump(mode="json") | {"cache": False}
+    assert ProviderDeclaration.model_validate(saved) == declaration
     forbidden.assert_not_called()
 
 

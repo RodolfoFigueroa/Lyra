@@ -126,7 +126,7 @@ def test_required_publication_failure_closes_store(
     else:
         monkeypatch.setattr(
             writer,
-            "initialize" if failure == "setup" else "publish",
+            "transaction" if failure == "setup" else "publish",
             Mock(side_effect=cause),
         )
     run = runner.run_development if private else runner.run

@@ -43,7 +43,6 @@ class RegisteredProvider:
     description: str | None
     schema: ProviderSchema
     query: ProviderQuery | None = None
-    cache: bool = False
     adapter: Literal["parquet", "postgis"] | None = None
     membership_capable: bool = False
 
@@ -59,7 +58,6 @@ class RegisteredProvider:
             resource=self.resource,
             contract=self.contract,
             description=self.description,
-            cache=self.cache,
             query_capable=self.query_capable,
             membership_capable=self.membership_capable,
             query_schema=self.query.metadata if self.query is not None else None,
@@ -155,7 +153,7 @@ def _capture_provider(
     if inspect.isabstract(provider):
         msg = "Registered providers must be concrete"
         raise ValueError(msg)
-    cache = TypeAdapter(bool).validate_python(provider.cache, strict=True)
+
     _validate_id_method(provider, "resolve")
     membership = inspect.getattr_static(provider, "existing_ids")
     membership_capable = (
@@ -188,7 +186,6 @@ def _capture_provider(
         scope=scope,
         description=description,
         schema=schema,
-        cache=cache,
         membership_capable=membership_capable,
         adapter="parquet"
         if issubclass(provider, ParquetLocationProvider)

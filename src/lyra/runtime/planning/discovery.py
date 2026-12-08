@@ -37,7 +37,6 @@ class Discovery:
                 record_schema=schema,
                 crs=str(registered.schema.schema.columns["geometry"].dtype.crs),
                 description=declared.description,
-                cache=declared.cache,
                 query_schema=declared.query_schema,
                 query_capable=declared.query_capable,
                 membership_capable=declared.membership_capable,

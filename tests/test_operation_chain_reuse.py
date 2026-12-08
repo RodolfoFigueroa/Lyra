@@ -314,7 +314,7 @@ def test_separate_branch_still_acquires_required_sources(
     run()
     events.clear()
     run(root_revision="2")
-    assert ("sources", frozenset({"a", "b", "c"})) in events
+    assert ("sources", frozenset({"a", "b", "c"})) not in events
     assert ("outer", frozenset({"a", "b", "c"})) in events
     assert not any(name in {"first", "second", "consumer"} for name, _ in events)
 

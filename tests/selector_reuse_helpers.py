@@ -53,7 +53,6 @@ DEFAULT_IDENTITY = Identity()
 def selector_definitions(
     *,
     policy: Granularity = "per_location",
-    target_cache: bool = True,
     metric_granularity: Granularity = "full",
     identity: Identity = DEFAULT_IDENTITY,
 ) -> tuple[dict[str, PluginDefinition], list, list]:
@@ -71,7 +70,6 @@ def selector_definitions(
 
     class Target(CatalogPlaces, ManagedLocationProvider):
         id = "targets"
-        cache = target_cache
         code_revision = identity.target_revision
         origins = (Origin(id="catalog", revision=identity.origin_revision),)
 
@@ -200,18 +198,16 @@ def workload(
     tmp_path: Path,
     *,
     policy: Granularity = "per_location",
-    target_cache: bool = True,
     metric_granularity: Granularity = "full",
     identity: Identity = DEFAULT_IDENTITY,
 ) -> tuple[Callable[..., ExecutionOutcome], list, list]:
     definitions, events, seen = selector_definitions(
         policy=policy,
-        target_cache=target_cache,
         metric_granularity=metric_granularity,
         identity=identity,
     )
     runner = LocalRunner.from_definitions(definitions)
-    executor = GraphExecutor(runner.catalog, Mock())
+    executor = GraphExecutor(runner.catalog, Mock(), retain_result=True)
     executor.store = SQLiteStore(tmp_path / "values.sqlite")
     executor.provider_records = ProviderRecords(executor.store)
 

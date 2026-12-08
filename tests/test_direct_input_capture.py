@@ -19,6 +19,7 @@ from lyra.runtime.execution import GraphExecutionError, GraphExecutor
 from lyra.runtime.input_capture import (
     capture_inputs,
     capture_skipped_inputs,
+    publish_inputs,
     remember_inputs,
 )
 from lyra.runtime.local import LocalRunner
@@ -27,6 +28,7 @@ from lyra.runtime.metric_tables import MetricTables
 from lyra.runtime.native_inputs import NativeLocationInput
 from lyra.runtime.planning.bindings import BoundLocation
 from lyra.runtime.planning.catalog import CompiledCatalog
+from lyra.runtime.planning.preparation import prepare_execution
 from lyra.runtime.provider_records import ProviderRecords, provider_registration
 from lyra.runtime.result_descriptions import ResultDescriptions
 from lyra.runtime.results import ResultStore
@@ -45,7 +47,7 @@ pytestmark = pytest.mark.usefixtures("database", "worker_state")
 
 
 def definitions(
-    events: list, *, cache: bool, metric_granularity: Granularity = "full"
+    events: list, *, metric_granularity: Granularity = "full"
 ) -> dict[str, PluginDefinition]:
     class Places(LocationProvider):
         id = "places"
@@ -63,8 +65,6 @@ def definitions(
             result = frame().iloc[[0] * len(ids)].reset_index(drop=True)
             result["location_id"] = ids
             return result
-
-    Places.cache = cache
 
     @metric(
         name="count",
@@ -88,17 +88,43 @@ def definitions(
     return {"p": PluginDefinition(metrics=[count], resources={"places": Places})}
 
 
-@pytest.mark.parametrize("cache", [False, True])
+def test_evaluation_captures_inputs_and_validation_without_storage(
+    database: Database,
+) -> None:
+    events = []
+    catalog = LocalRunner.from_definitions(definitions(events)).catalog
+    plan = prepare_execution(
+        catalog,
+        {
+            "metric": "count",
+            "inputs": {
+                "left": {"provider": "places", "ids": ["a"]},
+                "right": {"provider": "places", "ids": []},
+            },
+        },
+        native_interventions=[
+            Intervention(catalog="places", id="plan", revision="1", remove=["x"])
+        ],
+    )
+    outcome = GraphExecutor(catalog, Mock()).execute(plan)
+    (validation,) = outcome.report_state.intervention_validations
+    assert validation.membership_lookup == "executed"
+    (inputs,) = outcome.metric_inputs
+    assert inputs.locations["left"].ids == ("a",)
+    assert inputs.locations["right"].ids == ()
+    assert inputs.datasets["left"] == validation.scope
+    (rows,) = outcome.provider_inputs.records.values()
+    assert rows.ids == ("a",)
+    assert rows.frame["count"].tolist() == [1]
+    assert not database.rows
+
+
 @pytest.mark.parametrize("development", [False, True])
 @pytest.mark.parametrize("empty", [False, True])
-def test_direct_references(
-    tmp_path: Path, *, cache: bool, development: bool, empty: bool
-) -> None:
+def test_direct_references(tmp_path: Path, *, development: bool, empty: bool) -> None:
     events: list = []
     path = tmp_path / "inputs.sqlite"
-    runner = LocalRunner.from_definitions(
-        definitions(events, cache=cache), result_store_path=path
-    )
+    runner = LocalRunner.from_definitions(definitions(events), result_store_path=path)
     run = runner.run_development if development else runner.run
     inputs = {
         "left": {"provider": "places", "ids": [] if empty else ["b", "a"]},
@@ -115,7 +141,7 @@ def test_direct_references(
     events.clear()
     runner.catalog.graph.nodes["count"].node.code_revision = "2"
     run("count", inputs=inputs)
-    assert bool(events) is not cache
+    assert not events
     del runner
     path.touch()  # The database fixture supplies all connections.
     with ResultStore.open(path) as reader:
@@ -152,7 +178,7 @@ def test_required_input_publication_failure(
     tmp_path: Path, database: Database, monkeypatch: pytest.MonkeyPatch, boundary: type
 ) -> None:
     runner = LocalRunner.from_definitions(
-        definitions([], cache=False), result_store_path=tmp_path / "failure.sqlite"
+        definitions([]), result_store_path=tmp_path / "failure.sqlite"
     )
     if boundary is ResultDescriptions:
         fail_insert(
@@ -178,9 +204,7 @@ def test_required_input_publication_failure(
 def test_worker_input_publication_failure(
     tmp_path: Path, database: Database, monkeypatch: pytest.MonkeyPatch, boundary: type
 ) -> None:
-    _, runtime = install_definitions(
-        tmp_path, monkeypatch, definitions([], cache=False)
-    )
+    _, runtime = install_definitions(tmp_path, monkeypatch, definitions([]))
     worker.initialize_worker(config=runtime.config)
     native = native_job(monkeypatch)
     envelope = accepted_envelope(
@@ -208,9 +232,7 @@ def test_worker_input_publication_failure(
 
 @pytest.mark.parametrize("empty", [False, True])
 def test_resolved_native_capture(tmp_path: Path, *, empty: bool) -> None:
-    local = LocalRunner.from_definitions(
-        definitions([], cache=False, metric_granularity="full")
-    )
+    local = LocalRunner.from_definitions(definitions([], metric_granularity="full"))
     catalog = local.catalog
     contract = catalog.provider_registry["places"].contract.reference
     original = frame().iloc[:0] if empty else frame()
@@ -239,7 +261,7 @@ def test_complete_hit_restores_inputs_without_geometry(
 ) -> None:
     events: list = []
     path = tmp_path / "reuse.sqlite"
-    plugins = definitions(events, cache=False, metric_granularity="full")
+    plugins = definitions(events, metric_granularity="full")
     inputs = {
         "left": {"provider": "places", "ids": ["a", "b"]},
         "right": {"provider": "places", "ids": ["shared"]},
@@ -301,7 +323,7 @@ def test_skipped_input_inventory(
             {"location_id": primary.location_id, "row_key": "one", "value": 1}
         )
 
-    plugins = definitions(events, cache=False)
+    plugins = definitions(events)
     plugins["skipped"] = PluginDefinition(metrics=[skipped])
     path = tmp_path / "skipped.sqlite"
     runner = LocalRunner.from_definitions(plugins, result_store_path=path)
@@ -359,7 +381,7 @@ def test_skipped_input_inventory(
 
 @pytest.mark.parametrize("complete", [False, True])
 def test_skipped_matching_selection(tmp_path: Path, *, complete: bool) -> None:
-    runner = LocalRunner.from_definitions(definitions([], cache=False))
+    runner = LocalRunner.from_definitions(definitions([]))
     catalog = runner.catalog
     provider = catalog.provider_registry["places"]
     binding = BoundLocation(provider.contract.reference, ("a", "b"))
@@ -425,16 +447,17 @@ def capture_native_inputs(
     assert list(table.columns) == list(value.frame.columns)
     table.loc[:, "count"] = 44
     header = Header(value_key="count", node_id="count", output_scope="unpartitioned")
-    return capture_inputs(store, catalog, invocation, ((header, ()),), enabled=True)[
-        "count"
-    ]
+    captured = capture_inputs(invocation, ((header, ()),))
+    invocation.locations["left"].frame.loc[:, "count"] = 44
+    with store.transaction() as writer:
+        return publish_inputs(store, writer, catalog, captured)["count"]
 
 
 def test_effective_input_capture_preserves_base_selection(tmp_path: Path) -> None:
     events = []
     path = tmp_path / "store"
     catalog = LocalRunner.from_definitions(
-        definitions(events, cache=False), result_store_path=path
+        definitions(events), result_store_path=path
     ).catalog
     provider = catalog.provider_registry["places"]
     mixed = frame()

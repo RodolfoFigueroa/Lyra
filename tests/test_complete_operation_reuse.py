@@ -1,4 +1,4 @@
-"""Complete mapping lookup precedes source acquisition and preserves target policy."""
+"""Complete mapping lookup precedes source acquisition and reuses target records."""
 
 from pathlib import Path
 
@@ -23,7 +23,7 @@ def test_full_hit_bypasses_source_and_preserves_groups(
     assert ("mapping", frozenset({"a", "b"})) in events
     events.clear()
     run(("b", "a"), {"count": 2}, consumer_revision="2")
-    assert events == ([] if empty else [("targets", frozenset({"shared"}))])
+    assert events == []
     assert set(zip(seen[-1].source_location_id, seen[-1].location_id, strict=True)) == (
         set() if empty else {("a", "shared"), ("b", "shared")}
     )
@@ -73,16 +73,13 @@ def test_invalid_mapping_cannot_publish_empty_success(
     assert ("mapping", frozenset({"a", "b"})) in events
 
 
-@pytest.mark.parametrize("target_cache", [False, True])
-def test_target_records_follow_provider_policy(
-    tmp_path: Path, *, target_cache: bool
-) -> None:
-    run, events, seen, mapping = workload(tmp_path, target_cache=target_cache)
+def test_shared_target_records_are_reused(tmp_path: Path) -> None:
+    run, events, seen, mapping = workload(tmp_path)
     mapping.update(a=("shared",), b=("shared",))
     run()
     events.clear()
     run(consumer_revision="2")
-    assert events == ([] if target_cache else [("targets", frozenset({"shared"}))])
+    assert events == []
     assert len(seen[-1]) == 2
 
 

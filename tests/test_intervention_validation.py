@@ -38,7 +38,6 @@ __all__ = ["database"]
 class Places(LocationProvider):
     id = "places"
     schema = declaration()
-    cache = True
 
     @override
     def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
@@ -327,14 +326,14 @@ def test_failure_aborts_and_retry_requires_lookup(
                 local.run("measure", inputs=selected("a"), interventions=changes)
             assert failed_write.value.__cause__ is cause
     assert not database.rows.get("final_results")
-    events.metric.assert_not_called()
+    assert events.metric.call_count == (stage == "publication")
     events.close.assert_called_once_with("places")
     events.reset_mock()
     local.run("measure", inputs=selected("a"), interventions=changes)
     assert events.mock_calls == [
         call.setup("places"),
         call.membership("places", ["new"]),
-        call.metric(),
+        *([call.metric()] if stage == "lookup" else []),
         call.close("places"),
     ]
 
@@ -436,8 +435,9 @@ def test_failed_result_publication_keeps_only_completed_work(
     assert not database.rows.get("final_results")
     events.reset_mock()
     result = local.run("measure", inputs=selected("new"), interventions=changes)
-    assert events.mock_calls == ([] if table == "final_results" else [call.metric()])
-    assert result.report.intervention_validations[0].membership_lookup == "skipped"
+    events.membership.assert_called_once_with("places", ["new"])
+    assert events.metric.call_count == (table != "final_results")
+    assert result.report.intervention_validations[0].membership_lookup == "executed"
     assert next(n for n in result.report.nodes if n.kind == "metric").outcome == (
         "reused" if table == "final_results" else "executed"
     )
