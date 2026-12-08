@@ -54,11 +54,18 @@ class ResultDescription(ExecutionMetadata):
     job_id: JobId
 
 
+class NamedJobDescription(StrictBaseModel):
+    """Retained descriptions grouped by exact target name."""
+
+    job_id: JobId
+    targets: dict[str, ResultDescription]
+
+
 class CompleteResultDescription(StrictBaseModel):
     """Inspection containing the entire retained description."""
 
     kind: Literal["complete"] = "complete"
-    description: ResultDescription
+    description: ResultDescription | NamedJobDescription
 
 
 class ResultDescriptionPreview(StrictBaseModel):

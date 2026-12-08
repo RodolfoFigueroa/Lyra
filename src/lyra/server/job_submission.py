@@ -16,9 +16,18 @@ from lyra.contracts.jobs import (
     JobCreateResponse,
     JobEnvelope,
     JobLinks,
+    NamedAcceptedJob,
+    NamedJobCreateRequest,
+    NamedJobCreateResponse,
+    WorkerEnvelope,
 )
 from lyra.contracts.references import new_job_id
-from lyra.runtime.planning.preparation import PreparationError, prepare_execution
+from lyra.runtime.planning.preparation import (
+    PreparationError,
+    TargetPreparationError,
+    prepare_execution,
+    prepare_targets,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -103,7 +112,6 @@ async def submit_job(
     Raises:
         MetricPayloadValidationError: If shared preparation rejects the request.
         UnknownMetricError: If the metric is absent from the installed catalog.
-        SubmissionUnavailableError: If enqueueing fails or its outcome is uncertain.
     """
     compiled = catalog.compiled
     if request.metric not in compiled.graph.nodes:
@@ -119,10 +127,60 @@ async def submit_job(
     envelope = _build_submission_record(
         catalog, plan, job_id=job_id, reuse=request.reuse
     )
+    await _enqueue(jobs, envelope)
+    return JobCreateResponse(
+        job_id=job_id, metric=request.metric, status="queued", links=job_links(job_id)
+    )
+
+
+async def _enqueue(jobs: JobStore, envelope: WorkerEnvelope) -> None:
     try:
         await asyncio.to_thread(jobs.enqueue, envelope)
     except RedisError as exc:
         raise SubmissionUnavailableError from exc
-    return JobCreateResponse(
-        job_id=job_id, metric=request.metric, status="queued", links=job_links(job_id)
+
+
+async def submit_named_job(
+    request: NamedJobCreateRequest, *, catalog: Catalog, jobs: JobStore
+) -> NamedJobCreateResponse:
+    """Prepare every target before enqueueing their shared scenario.
+
+    Returns:
+        The accepted job identifier and exact target names.
+
+    Raises:
+        UnknownMetricError: If a registered metric is missing.
+        MetricPayloadValidationError: If preparation rejects any target.
+    """
+    for target in request.targets.values():
+        if target.metric not in catalog.compiled.graph.nodes:
+            raise UnknownMetricError(target.metric)
+    try:
+        plans = prepare_targets(
+            catalog.compiled,
+            {name: target.model_dump() for name, target in request.targets.items()},
+            submitted_interventions=request.interventions,
+        )
+    except ValueError as exc:
+        loc = (
+            exc.location
+            if isinstance(exc, TargetPreparationError)
+            else ["interventions"]
+        )
+        raise MetricPayloadValidationError(
+            [{"loc": loc, "msg": str(exc), "type": "value_error"}]
+        ) from exc
+    accepted = NamedAcceptedJob(
+        targets={name: WorkerRequest.from_plan(plan) for name, plan in plans.items()},
+        reuse=request.reuse,
+        catalog_fingerprint=catalog.discovery.fingerprint,
+        created_at=datetime.now(UTC),
+    )
+    job_id = new_job_id()
+    await _enqueue(jobs, WorkerEnvelope(job_id=job_id, accepted=accepted))
+    return NamedJobCreateResponse(
+        job_id=job_id,
+        targets=accepted.metrics,
+        status="queued",
+        links=job_links(job_id),
     )

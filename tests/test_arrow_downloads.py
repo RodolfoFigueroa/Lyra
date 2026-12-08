@@ -25,6 +25,7 @@ from lyra.contracts.errors import (
     ResultIntegrityError,
     ResultNotFoundError,
 )
+from lyra.contracts.results import ResultDescription
 from lyra.contracts.retrieval_errors import error_payload, error_status
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.server import table_response
@@ -130,7 +131,9 @@ def test_mixed_groups_and_retained_ownership(tmp_path: Path) -> None:
         "value": [10, 30, 2],
     }
     assert not table.schema.field("location_id").nullable
-    assert service.read_description(reference).outputs["a"].owner_scope == owner
+    description = service.read_description(reference)
+    assert isinstance(description, ResultDescription)
+    assert description.outputs["a"].owner_scope == owner
 
 
 @pytest.mark.parametrize(

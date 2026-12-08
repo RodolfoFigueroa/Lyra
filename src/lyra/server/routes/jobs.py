@@ -1,8 +1,9 @@
 """HTTP endpoints for submitting and inspecting metric jobs."""
 
 import asyncio
+import json
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
 from lyra.contracts.inspection import (
@@ -16,6 +17,9 @@ from lyra.contracts.jobs import (
     JobCreateResponse,
     JobId,
     JobStatusInfo,
+    NamedJobCreateRequest,
+    NamedJobCreateResponse,
+    NamedJobResult,
     TerminalJobResult,
 )
 from lyra.server.agent_auth import require_agent_key
@@ -30,6 +34,7 @@ from lyra.server.job_submission import (
     SubmissionUnavailableError,
     UnknownMetricError,
     submit_job,
+    submit_named_job,
 )
 from lyra.server.registry import Catalog
 from lyra.server.results import ResultService
@@ -60,11 +65,11 @@ async def _get_observed_job_status(
 
 
 async def create_job(
-    request: JobCreateRequest,
+    request: JobCreateRequest | NamedJobCreateRequest,
     *,
     catalog: Catalog,
     jobs: JobStore,
-) -> JobCreateResponse:
+) -> JobCreateResponse | NamedJobCreateResponse:
     """Submit a validated job request and translate domain failures to HTTP errors.
 
     Returns:
@@ -75,6 +80,8 @@ async def create_job(
             submission.
     """
     try:
+        if isinstance(request, NamedJobCreateRequest):
+            return await submit_named_job(request, catalog=catalog, jobs=jobs)
         return await submit_job(
             request,
             catalog=catalog,
@@ -91,20 +98,32 @@ async def create_job(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise HTTPException(status_code=422, detail=f"Duplicate field {key!r}")
+        fields[key] = value
+    return fields
+
+
 @router.post(
     "/jobs",
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def create_job_route(
-    request: JobCreateRequest,
+    request: JobCreateRequest | NamedJobCreateRequest,
+    raw: Request,
     catalog: CatalogDependency,
     jobs: JobStoreDependency,
-) -> JobCreateResponse:
+) -> JobCreateResponse | NamedJobCreateResponse:
     """Handle authenticated HTTP job submission.
 
     Returns:
         Independently queued job metadata.
     """
+    if isinstance(request, NamedJobCreateRequest):
+        json.loads(await raw.body(), object_pairs_hook=_unique_fields)
     return await create_job(request, catalog=catalog, jobs=jobs)
 
 
@@ -144,7 +163,7 @@ def _pending(observation: JobObservation) -> JSONResponse | None:
 
 @router.get(
     "/jobs/{job_id}/result",
-    response_model=TerminalJobResult,
+    response_model=TerminalJobResult | NamedJobResult,
     responses={**JOB_LOOKUP_RESPONSES, 202: {"model": JobStatusInfo}},
 )
 async def get_job_result(
@@ -200,7 +219,7 @@ async def inspect_job_result(
 
 @router.get(
     "/jobs/{job_id}/result/download",
-    response_model=TerminalJobResult,
+    response_model=TerminalJobResult | NamedJobResult,
     responses={**JOB_LOOKUP_RESPONSES, 202: {"model": JobStatusInfo}},
 )
 async def download_job_result(

@@ -5,7 +5,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from lyra.contracts.errors import ResultAccessError
 from lyra.contracts.references import JobId
-from lyra.contracts.results import ResultDescription
+from lyra.contracts.results import NamedJobDescription, ResultDescription
 from lyra.server.agent_auth import require_agent_key
 from lyra.server.response_budget import http_json_response
 from lyra.server.routes.retrieval_errors import retrieval_error_response
@@ -21,13 +21,16 @@ router = APIRouter(tags=["Results"], dependencies=[Depends(require_agent_key)])
     responses={200: {"content": {"application/vnd.apache.arrow.stream": {}}}},
 )
 async def download_table(
-    job_id: JobId, output_name: str, results: ResultServiceDependency
+    job_id: JobId,
+    output_name: str,
+    results: ResultServiceDependency,
+    target: str | None = None,
 ) -> TableResponse:
     """Return one retained output as a generated Arrow IPC streaming response."""
-    return TableResponse(results.stream_table(job_id, output_name))
+    return TableResponse(results.stream_table(job_id, output_name, target=target))
 
 
-@router.get("/results/{job_id}", response_model=ResultDescription)
+@router.get("/results/{job_id}", response_model=ResultDescription | NamedJobDescription)
 async def describe_result(
     job_id: JobId, results: ResultServiceDependency
 ) -> JSONResponse:
@@ -45,7 +48,12 @@ async def describe_result(
     responses={200: {"content": {"application/vnd.apache.arrow.stream": {}}}},
 )
 async def download_location_input(
-    job_id: JobId, input_name: str, results: ResultServiceDependency
+    job_id: JobId,
+    input_name: str,
+    results: ResultServiceDependency,
+    target: str | None = None,
 ) -> TableResponse:
     """Return a retained location input as a generated Arrow stream."""
-    return TableResponse(results.stream_location_input(job_id, input_name))
+    return TableResponse(
+        results.stream_location_input(job_id, input_name, target=target)
+    )

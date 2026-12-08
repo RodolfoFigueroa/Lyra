@@ -402,6 +402,12 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
                 )
             )
 
+    def execution_observations(self, *, succeeded: bool) -> ExecutionObservations:
+        """Return the input and invocation observations for this evaluation."""
+        return ExecutionObservations(
+            tuple(self.native_inputs), tuple(self.observations), succeeded
+        )
+
     def clear(self) -> None:
         """Release every run-owned lookup."""
         super().clear()
@@ -688,11 +694,7 @@ class GraphExecutor:
                 failure.job_id = completed.report.job_id
             self._provenance = ExecutionProvenance(
                 root if isinstance(root, PreparedExecution) else None,
-                ExecutionObservations(
-                    tuple(completed.native_inputs),
-                    tuple(completed.observations),
-                    succeeded,
-                ),
+                completed.execution_observations(succeeded=succeeded),
             )
             if failure is not None:
                 failure.provenance = self.provenance
@@ -732,14 +734,22 @@ class GraphExecutor:
         capture = EvaluationCapture()
         completed = RunState(report, reuse=reuse, capture=capture)
         target_ids: dict[str, str] = {}
+        self._provenance = None
+        succeeded = False
         try:
-            return self._evaluate_targets(plans, completed, capture, target_ids)
+            outcome = self._evaluate_targets(plans, completed, capture, target_ids)
         except GraphExecutionError as failure:
             failure.job_id = report.job_id
             failure.describe_targets(report, target_ids)
             _clear_exception_frames(failure)
             raise
+        else:
+            succeeded = True
+            return outcome
         finally:
+            self._provenance = ExecutionProvenance(
+                None, completed.execution_observations(succeeded=succeeded)
+            )
             completed.clear()
 
     def _evaluate_targets(

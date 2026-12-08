@@ -54,7 +54,8 @@ def job_outcome(
     completed = (native.ended_at or datetime.now(UTC)).astimezone(UTC)
     snapshot = JobStatusInfo(
         job_id=native.id,
-        metric=provenance.accepted.plan.metric,
+        metric=provenance.metric,
+        targets=provenance.targets,
         status="failed" if failure else "succeeded",
         created_at=provenance.accepted.created_at,
         started_at=native.started_at,

@@ -37,8 +37,8 @@ if TYPE_CHECKING:
         JobCreateRequest,
         JobCreateResponse,
     )
-    from lyra.contracts.reports import ExecutionReport
-    from lyra.contracts.results import ResultDescription
+    from lyra.contracts.reports import ExecutionReport, NamedExecutionReport
+    from lyra.contracts.results import NamedJobDescription, ResultDescription
     from lyra.runtime.planning.discovery import Discovery
     from lyra.server.job_store import JobObservation
     from lyra.server.mcp.models import (
@@ -81,11 +81,13 @@ class LyraMCPBackend(Protocol):
         """Build the bounded projection for a queued or terminal job."""
         ...
 
-    async def describe_result(self, job_id: str) -> ResultDescription:
+    async def describe_result(
+        self, job_id: str
+    ) -> ResultDescription | NamedJobDescription:
         """Return complete retained metadata without jobs, tables, or reports."""
         ...
 
-    async def read_report(self, job_id: str) -> ExecutionReport:
+    async def read_report(self, job_id: str) -> ExecutionReport | NamedExecutionReport:
         """Return the complete retained report without jobs, tables, or plugins."""
         ...
 
@@ -130,11 +132,13 @@ class InProcessLyraBackend(LyraMCPBackend):
         return self.runtime().catalog.discovery
 
     @override
-    async def describe_result(self, job_id: str) -> ResultDescription:
+    async def describe_result(
+        self, job_id: str
+    ) -> ResultDescription | NamedJobDescription:
         return await self.runtime().results.describe(job_id)
 
     @override
-    async def read_report(self, job_id: str) -> ExecutionReport:
+    async def read_report(self, job_id: str) -> ExecutionReport | NamedExecutionReport:
         return await self.runtime().results.report(job_id)
 
     @override

@@ -18,7 +18,7 @@ from lyra.contracts.provider_scope import (
 )
 from lyra.contracts.references import validate_job_id
 from lyra.contracts.reports import ExecutionReport, NamedExecutionReport, ReportOutput
-from lyra.contracts.results import LocationInputDescription
+from lyra.contracts.results import LocationInputDescription, NamedJobDescription
 from lyra.contracts.results import ResultDescription as PublicResultDescription
 from lyra.contracts.types import JsonObject
 from lyra.contracts.value_identity import same_json
@@ -137,6 +137,10 @@ class NamedResultDescription(BaseModel):
 _DESCRIPTION = TypeAdapter(ResultDescription | NamedResultDescription)
 
 
+class WrongTargetFormError(MissingValueError):
+    """The selection requires a different target qualifier."""
+
+
 class ResultDescriptions:
     """Publish and reopen final selections using the shared value store."""
 
@@ -185,11 +189,13 @@ class ResultDescriptions:
         self, description: ResultDescription | NamedResultDescription
     ) -> ResultDescription:
         if isinstance(description, NamedResultDescription):
-            if self.target is None or self.target not in description.targets:
+            if self.target is None:
+                raise WrongTargetFormError(self.target)
+            if self.target not in description.targets:
                 raise MissingValueError(self.target)
             return description.roots[description.targets[self.target]]
         if self.target is not None:
-            raise MissingValueError(self.target)
+            raise WrongTargetFormError(self.target)
         return description
 
     def _description(self, row: sa.RowMapping) -> ResultDescription:
@@ -454,11 +460,34 @@ class ResultDescriptions:
         with self.store.engine.connect() as connection:
             row = self._result_record(connection, job_id)
             description = self._description(row)
-            self._load_outputs(description, None)
-            for name in description.outputs:
-                self._check_output_metadata(connection, description, name)
-            with _input_traversal(self.store, connection) as inputs:
-                return self._metadata(connection, inputs, description, job_id)
+            return self._describe_root(connection, description, job_id)
+
+    def describe_job(
+        self, job_id: str
+    ) -> PublicResultDescription | NamedJobDescription:
+        """Return all named descriptions or a single metric description."""
+        with self.store.engine.connect() as connection:
+            row = self._result_record(connection, job_id)
+            saved = _DESCRIPTION.validate_json(row["description"])
+            if isinstance(saved, NamedResultDescription):
+                roots = {
+                    key: self._describe_root(connection, root, job_id)
+                    for key, root in saved.roots.items()
+                }
+                return NamedJobDescription(
+                    job_id=job_id,
+                    targets={name: roots[root] for name, root in saved.targets.items()},
+                )
+            return self._describe_root(connection, saved, job_id)
+
+    def _describe_root(
+        self, connection: sa.Connection, description: ResultDescription, job_id: str
+    ) -> PublicResultDescription:
+        self._load_outputs(description, None)
+        for name in description.outputs:
+            self._check_output_metadata(connection, description, name)
+        with _input_traversal(self.store, connection) as inputs:
+            return self._metadata(connection, inputs, description, job_id)
 
     def metadata(
         self, description: ResultDescription, job_id: str

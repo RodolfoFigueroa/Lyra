@@ -107,6 +107,28 @@ For another metric, use its inspected accepted selections. See [spatial inputs](
 
 Send your input to `POST /jobs`. Lyra validates the request and records its selected metric, routes, and data revisions. It then returns `202` with a job ID. Poll `GET /jobs/{job_id}` every five seconds until the status is `succeeded` or `failed`.
 
+To run several targets in one scenario, send a nonempty `targets` object. Give each entry its own name, registered metric, inputs and parameters. For example, submit this body once to compare two maintenance thresholds on the same street.
+
+```json
+{
+  "targets": {
+    "threshold_40": {
+      "metric": "city_street_maintenance",
+      "inputs": {"streets": {"provider": "city_streets", "ids": ["street-1"]}},
+      "parameters": {"condition_threshold": 40}
+    },
+    "threshold_60": {
+      "metric": "city_street_maintenance",
+      "inputs": {"streets": {"provider": "city_streets", "ids": ["street-1"]}},
+      "parameters": {"condition_threshold": 60}
+    }
+  },
+  "reuse": false
+}
+```
+
+The acknowledgement and status map each target name to its registered metric. Top-level `interventions` and `reuse` apply to the whole job. Reuse defaults to true. Set it to false to compute afresh and publish when all targets succeed. The result, its inspection and the retained description group data under `targets[name]`. All targets share one job ID and one execution report. A failed invocation reports its affected names and dependency paths in `target_paths`.
+
 Each POST creates a separate job. A network timeout can occur after acceptance; a repeated POST can duplicate the calculation. Lyra does not automatically retry or deduplicate submissions.
 
 The API rejects input schema violations with `422`. Python validation in a worker can still reject an accepted request. The [jobs guide](../jobs/) explains that distinction and how to respond to failures.
@@ -136,6 +158,15 @@ To read the complete report, send an authenticated `GET /executions/{job_id}/rep
 Download one saved output using its `job_id` and `output_name`, even after the queue entry expires. Choose the output name from the [result description](../results/#read-a-retained-description).
 
 Send `GET /results/{job_id}/tables/download?output_name=maintenance` with your agent Bearer credential. Encode the exact output name as a query value, for example with `urllib.parse.urlencode({"output_name": name})`. A successful response uses `application/vnd.apache.arrow.stream`.
+
+For the named job above, use its one job ID with either of these authenticated requests.
+
+```http
+GET /results/{job_id}/tables/download?output_name=maintenance&target=threshold_40
+GET /results/{job_id}/location-inputs/download?input_name=streets&target=threshold_60
+```
+
+Supply the exact target name, including for a one-entry mapping. Omit `target` for a single `metric` submission. A qualifier that disagrees with the submitted form returns HTTP 422. An unknown target, output or input returns HTTP 404.
 
 Save the response bytes unchanged as `output.arrow`. The download uses Arrow’s IPC stream format regardless of the filename. Open the saved stream with PyArrow:
 

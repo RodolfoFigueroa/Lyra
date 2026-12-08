@@ -192,6 +192,30 @@ def publish_named_evaluation(
     store: SQLiteStore, catalog: CompiledCatalog, outcome: NamedExecutionOutcome
 ) -> NamedRunResult:
     """Return the committed named targets after retaining their shared backing."""
+    projections = commit_named_evaluation(store, catalog, outcome)
+    report = outcome.report
+    saved = NamedEvaluationResult.from_outcome(outcome)
+    return NamedRunResult(
+        saved.targets,
+        saved.report,
+        NamedRunMetadata(
+            job_id=report.job_id,
+            store_path=store.path,
+            targets={
+                name: projections[root].model_copy(deep=True)
+                for name, root in report.targets.items()
+            },
+        ),
+    )
+
+
+def commit_named_evaluation(
+    store: SQLiteStore,
+    catalog: CompiledCatalog,
+    outcome: NamedExecutionOutcome,
+    on_publish: Callable[[sa.Connection], None] | None = None,
+) -> dict[str, PublicDescription]:
+    """Return root descriptions after committing the report and terminal record."""
     report = outcome.report
     roots: dict[str, ResultDescription] = {}
     projections = {}
@@ -228,19 +252,9 @@ def publish_named_evaluation(
                 ).model_dump_json(),
             },
         )
-    saved = NamedEvaluationResult.from_outcome(outcome)
-    return NamedRunResult(
-        saved.targets,
-        saved.report,
-        NamedRunMetadata(
-            job_id=report.job_id,
-            store_path=store.path,
-            targets={
-                name: projections[root].model_copy(deep=True)
-                for name, root in report.targets.items()
-            },
-        ),
-    )
+        if on_publish is not None:
+            on_publish(connection)
+    return projections
 
 
 def _publish_backing(

@@ -304,7 +304,7 @@ class CompleteExecutionReport(StrictBaseModel):
     """Inspection containing the entire retained execution report."""
 
     kind: Literal["complete"] = "complete"
-    report: ExecutionReport
+    report: ExecutionReport | NamedExecutionReport
 
 
 class ExecutionReportPreview(StrictBaseModel):
@@ -312,7 +312,7 @@ class ExecutionReportPreview(StrictBaseModel):
 
     kind: Literal["preview"] = "preview"
     job_id: JobId
-    metric: str
+    metric: str | None = Field(default=None, exclude_if=lambda value: value is None)
     status: Literal["succeeded"]
     omitted: tuple[Literal["report"]] = ("report",)
     download_url: str

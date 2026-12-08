@@ -12,6 +12,7 @@ import pytest
 from fastapi import FastAPI
 from starlette.applications import Starlette
 
+from lyra.contracts.results import ResultDescription
 from lyra.runtime.result_store import ResultStore
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.server.main import create_app
@@ -249,6 +250,7 @@ def test_complete_or_preview_input_descriptions(
 ) -> None:
     app, mcp, ref, service = transport
     description = service.read_description(ref)
+    assert isinstance(description, ResultDescription)
     assert (
         description.location_inputs["a"].provider_scope.description == "Target records"
     )

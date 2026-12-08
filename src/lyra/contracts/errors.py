@@ -142,9 +142,11 @@ class _ResultLookupError(ResultAccessError):
         output_name: str | None = None,
         *,
         input_name: str | None = None,
+        target: str | None = None,
     ) -> None:
         """Capture the requested reference and optional output or input name."""
         self.job_id = job_id
+        self.target = target
         self.output_name = output_name
         self.input_name = input_name
         super().__init__(
@@ -155,6 +157,10 @@ class _ResultLookupError(ResultAccessError):
 
 class ResultNotFoundError(_ResultLookupError):
     """The reference or named table is not retained."""
+
+
+class TargetSelectionError(ResultNotFoundError):
+    """The target qualifier disagrees with the published request form."""
 
 
 class ResultIntegrityError(_ResultLookupError):

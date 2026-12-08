@@ -13,9 +13,12 @@ from lyra.contracts.errors import (
     ResultAccessError,
     ResultNotFoundError,
 )
+from lyra.contracts.inspection import TargetInspection, TerminalResultOutput
 from lyra.contracts.jobs import (
     FailedJobResult,
+    NamedJobResult,
     TableJobResult,
+    TargetJobOutputs,
     TerminalJobResult,
 )
 from lyra.contracts.references import validate_job_id
@@ -24,9 +27,11 @@ from lyra.contracts.reports import (
     ExecutionReport,
     ExecutionReportInspection,
     ExecutionReportPreview,
+    NamedExecutionReport,
 )
 from lyra.contracts.results import (
     CompleteResultDescription,
+    NamedJobDescription,
     ResultDescription,
     ResultDescriptionInspection,
     ResultDescriptionPreview,
@@ -40,7 +45,7 @@ from lyra.data.inspection import summarize_outputs
 from lyra.data.results import serialize_outputs
 from lyra.runtime.results import ResultStore
 from lyra.server.job_store import InvalidJobResultError
-from lyra.server.result_projection import project_observation
+from lyra.server.result_projection import inspect_outputs, project_observation
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -56,7 +61,7 @@ if TYPE_CHECKING:
 
 
 def inspect_description(
-    description: ResultDescription,
+    description: ResultDescription | NamedJobDescription,
     *,
     public_api_base_url: str,
     budget: ResponseBudget[BaseModel],
@@ -74,7 +79,7 @@ def inspect_description(
 
 
 def inspect_report(
-    report: ExecutionReport,
+    report: ExecutionReport | NamedExecutionReport,
     *,
     public_api_base_url: str,
     budget: ResponseBudget[BaseModel],
@@ -83,7 +88,7 @@ def inspect_report(
     complete = CompleteExecutionReport(report=report)
     preview = ExecutionReportPreview(
         job_id=report.job_id,
-        metric=report.request.metric,
+        metric=report.request.metric if isinstance(report, ExecutionReport) else None,
         status=report.status,
         download_url=absolute_api_url(
             public_api_base_url, report_download_path(report.job_id)
@@ -113,7 +118,9 @@ class ResultService:
         except FileNotFoundError as error:
             raise ResultNotFoundError(job_id, output_name) from error
 
-    def stream_table(self, job_id: str, output_name: str) -> Generator[bytes]:
+    def stream_table(
+        self, job_id: str, output_name: str, *, target: str | None = None
+    ) -> Generator[bytes]:
         """Yield generated Arrow bytes, closing the store on every exit.
 
         Raises:
@@ -123,11 +130,13 @@ class ResultService:
         try:
             with (
                 ResultStore.open(self.result_store_path) as store,
-                closing(store.stream_table(job_id, output_name)) as stream,
+                closing(
+                    store.stream_table(job_id, output_name, target=target)
+                ) as stream,
             ):
                 yield from stream
         except FileNotFoundError as error:
-            raise ResultNotFoundError(job_id, output_name) from error
+            raise ResultNotFoundError(job_id, output_name, target=target) from error
 
     def validate_location_input(self, job_id: str, input_name: str) -> None:
         """Validate input lookup and availability before issuing a download link.
@@ -142,7 +151,9 @@ class ResultService:
         except FileNotFoundError as error:
             raise ResultNotFoundError(job_id, input_name=input_name) from error
 
-    def stream_location_input(self, job_id: str, input_name: str) -> Generator[bytes]:
+    def stream_location_input(
+        self, job_id: str, input_name: str, *, target: str | None = None
+    ) -> Generator[bytes]:
         """Yield generated input Arrow bytes, closing the store on every exit.
 
         Raises:
@@ -152,30 +163,34 @@ class ResultService:
         try:
             with (
                 ResultStore.open(self.result_store_path) as store,
-                closing(store.stream_location_input(job_id, input_name)) as stream,
+                closing(
+                    store.stream_location_input(job_id, input_name, target=target)
+                ) as stream,
             ):
                 yield from stream
         except FileNotFoundError as error:
-            raise ResultNotFoundError(job_id, input_name=input_name) from error
+            raise ResultNotFoundError(
+                job_id, input_name=input_name, target=target
+            ) from error
 
-    def read_description(self, job_id: str) -> ResultDescription:
-        """Return complete retained metadata independently of jobs and plugins.
+    def read_description(self, job_id: str) -> ResultDescription | NamedJobDescription:
+        """Return all retained target descriptions for the HTTP resource.
 
         Raises:
-            ResultNotFoundError: If the configured store does not exist yet.
+            ResultNotFoundError: If there is no retained store.
         """
         validate_job_id(job_id)
         try:
             with ResultStore.open(self.result_store_path) as store:
-                return store.describe_result(job_id)
+                return store.describe_job(job_id)
         except FileNotFoundError as error:
             raise ResultNotFoundError(job_id) from error
 
-    async def describe(self, job_id: str) -> ResultDescription:
+    async def describe(self, job_id: str) -> ResultDescription | NamedJobDescription:
         """Return metadata without blocking the event loop or loading tables/reports."""
         return await asyncio.to_thread(self.read_description, job_id)
 
-    def read_report(self, job_id: str) -> ExecutionReport:
+    def read_report(self, job_id: str) -> ExecutionReport | NamedExecutionReport:
         """Return a complete retained report independently of jobs and plugins.
 
         Raises:
@@ -184,14 +199,11 @@ class ResultService:
         validate_job_id(job_id)
         try:
             with ResultStore.open(self.result_store_path) as store:
-                report = store.read_report(job_id)
-                if not isinstance(report, ExecutionReport):
-                    raise ReportNotFoundError(job_id)
-                return report
+                return store.read_report(job_id)
         except FileNotFoundError as error:
             raise ReportNotFoundError(job_id) from error
 
-    async def report(self, job_id: str) -> ExecutionReport:
+    async def report(self, job_id: str) -> ExecutionReport | NamedExecutionReport:
         """Return a report without blocking the event loop or loading tables."""
         return await asyncio.to_thread(self.read_report, job_id)
 
@@ -209,12 +221,12 @@ class ResultService:
         return observation
 
     def _outputs(
-        self, observation: JobObservation
+        self, observation: JobObservation, target: str | None = None
     ) -> tuple[str, NativeOutputs, dict[str, OutputMetadata]]:
         snapshot = observation.snapshot
         metric = (
-            observation.provenance.accepted.plan.metric
-            if observation.provenance
+            snapshot.targets.get(target)
+            if target is not None and snapshot.targets
             else snapshot.metric
         )
         if snapshot.status != "succeeded" or metric is None:
@@ -222,7 +234,11 @@ class ResultService:
             raise InvalidJobResultError(msg)
         try:
             with ResultStore.open(self.result_store_path) as store:
-                tables, declarations = store.job_outputs(snapshot.job_id, metric)
+                tables, declarations = (
+                    store.job_outputs(snapshot.job_id, metric)
+                    if target is None
+                    else store.job_outputs(snapshot.job_id, metric, target=target)
+                )
                 return metric, tables, declarations
         except (ResultAccessError, OSError, ValueError) as error:
             message = "Invalid retained job result"
@@ -233,29 +249,55 @@ class ResultService:
         return await asyncio.to_thread(self.read_observation, job_id)
 
     def inspect(self, observation: JobObservation) -> ResultInspection:
-        """Return the shared bounded HTTP/MCP result projection.
-
-        Raises:
-            InvalidJobResultError: If required retained values cannot be summarized.
-        """
-        if observation.snapshot.status == "succeeded":
-            _, tables, declarations = self._outputs(observation)
-            try:
-                summaries = summarize_outputs(tables, declarations)
-            except ValueError as error:
-                msg = "Invalid retained job inspection"
-                raise InvalidJobResultError(msg) from error
-            observation = replace(
-                observation, inspection=summaries, declarations=declarations
+        """Return the shared bounded HTTP/MCP result projection."""
+        snapshot = observation.snapshot
+        if snapshot.status != "succeeded":
+            return project_observation(snapshot.job_id, observation)
+        if snapshot.targets is None:
+            return project_observation(snapshot.job_id, self._summarize(observation))
+        output = cast(
+            "TerminalResultOutput", project_observation(snapshot.job_id, observation)
+        )
+        output.result_kind = "targets"
+        output.targets = {
+            name: TargetInspection(
+                metric=metric,
+                outputs=inspect_outputs(self._summarize(observation, name)),
             )
-        return project_observation(observation.snapshot.job_id, observation)
+            for name, metric in snapshot.targets.items()
+        }
+        return output
 
-    def read_result(self, observation: JobObservation) -> TerminalJobResult:
-        """Return public JSON data from a retained result or structured failure.
+    def _summarize(
+        self, observation: JobObservation, target: str | None = None
+    ) -> JobObservation:
+        _, tables, declarations = self._outputs(observation, target)
+        try:
+            summaries = summarize_outputs(tables, declarations)
+        except ValueError as error:
+            msg = "Invalid retained job inspection"
+            raise InvalidJobResultError(msg) from error
+        return replace(observation, inspection=summaries, declarations=declarations)
 
-        Raises:
-            InvalidJobResultError: If the retained outputs cannot be encoded.
-        """
+    def _target_result(
+        self, observation: JobObservation, target: str | None = None
+    ) -> TargetJobOutputs:
+        metric, tables, declarations = self._outputs(observation, target)
+        try:
+            return TargetJobOutputs.model_validate(
+                {
+                    "outputs": serialize_outputs(metric, tables),
+                    "output_metadata": declarations,
+                }
+            )
+        except (MetricResultError, ValueError) as error:
+            msg = "Invalid retained job result"
+            raise InvalidJobResultError(msg) from error
+
+    def read_result(
+        self, observation: JobObservation
+    ) -> TerminalJobResult | NamedJobResult:
+        """Return public JSON data from a retained result or structured failure."""
         snapshot = observation.snapshot
         if snapshot.status == "failed":
             return FailedJobResult(
@@ -263,23 +305,25 @@ class ResultService:
                 error=snapshot.error or {},
                 provenance=observation.provenance,
             )
-        metric, tables, declarations = self._outputs(observation)
-        try:
-            outputs = serialize_outputs(metric, tables)
-        except MetricResultError as error:
-            msg = "Invalid retained job result"
-            raise InvalidJobResultError(msg) from error
-        return TableJobResult.model_validate(
-            {
-                "job_id": snapshot.job_id,
-                "outputs": outputs,
-                "output_metadata": declarations,
-                "provenance": observation.provenance.model_copy(deep=True)
-                if observation.provenance
-                else None,
-            }
+        if snapshot.targets:
+            return NamedJobResult(
+                job_id=snapshot.job_id,
+                targets={
+                    name: self._target_result(observation, name)
+                    for name in snapshot.targets
+                },
+                provenance=observation.provenance,
+            )
+        return TableJobResult(
+            **self._target_result(observation).model_dump(),
+            job_id=snapshot.job_id,
+            provenance=observation.provenance.model_copy(deep=True)
+            if observation.provenance
+            else None,
         )
 
-    async def result(self, observation: JobObservation) -> TerminalJobResult:
+    async def result(
+        self, observation: JobObservation
+    ) -> TerminalJobResult | NamedJobResult:
         """Return the full result using an offloaded result read."""
         return await asyncio.to_thread(self.read_result, observation)

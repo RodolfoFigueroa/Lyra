@@ -15,18 +15,19 @@ from lyra.contracts.errors import (
     ReportNotFoundError,
     ResultIntegrityError,
     ResultNotFoundError,
+    TargetSelectionError,
 )
 from lyra.contracts.references import (
     validate_job_id,
     validate_retrieval_name,
 )
 from lyra.contracts.reports import ExecutionReport, NamedExecutionReport
-from lyra.contracts.results import ResultDescription
+from lyra.contracts.results import NamedJobDescription, ResultDescription
 from lyra.data.arrow_tables import table_batch, table_schema
 from lyra.data.geoparquet import export_retained_geoparquet
 from lyra.runtime.input_selection import InputRows
 from lyra.runtime.location_inputs import _input_traversal
-from lyra.runtime.result_descriptions import ResultDescriptions
+from lyra.runtime.result_descriptions import ResultDescriptions, WrongTargetFormError
 from lyra.runtime.results import RunMetadata, RunResult
 from lyra.runtime.sqlite_store import DamagedDataError, MissingValueError, SQLiteStore
 
@@ -98,9 +99,13 @@ class ResultStore:
         validate_job_id(job_id)
         try:
             yield ResultDescriptions(self._store, target=target)
+        except WrongTargetFormError as error:
+            raise TargetSelectionError(
+                job_id, output_name, input_name=input_name, target=target
+            ) from error
         except MissingValueError as error:
             raise ResultNotFoundError(
-                job_id, output_name, input_name=input_name
+                job_id, output_name, input_name=input_name, target=target
             ) from error
         except (
             DamagedDataError,
@@ -111,8 +116,13 @@ class ResultStore:
             GEOSException,
         ) as error:
             raise ResultIntegrityError(
-                job_id, output_name, input_name=input_name
+                job_id, output_name, input_name=input_name, target=target
             ) from error
+
+    def describe_job(self, job_id: str) -> ResultDescription | NamedJobDescription:
+        """Return descriptions for every target without loading tables or the report."""
+        with self._lookup(job_id, None) as lookup:
+            return lookup.describe_job(job_id)
 
     def describe_result(
         self, job_id: str, *, target: str | None = None
@@ -142,10 +152,10 @@ class ResultStore:
             )
 
     def job_outputs(
-        self, job_id: str, metric: str
+        self, job_id: str, metric: str, *, target: str | None = None
     ) -> tuple["NativeOutputs", dict[str, "OutputMetadata"]]:
         """Return metric outputs and their declarations for a verified job."""
-        with self._lookup(job_id, None) as lookup:
+        with self._lookup(job_id, None, target=target) as lookup:
             return lookup.job_outputs(job_id, metric)
 
     def read_report(self, job_id: str) -> ExecutionReport | NamedExecutionReport:

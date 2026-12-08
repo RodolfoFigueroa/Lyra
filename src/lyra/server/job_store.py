@@ -15,12 +15,12 @@ from rq.serializers import JSONSerializer
 from lyra.contracts.jobs import (
     AdminJobDetail,
     FailedJobResult,
-    JobEnvelope,
     JobId,
     JobLifecycleStatus,
     JobProgress,
     JobRunProvenance,
     JobStatusInfo,
+    WorkerEnvelope,
 )
 from lyra.contracts.references import validate_job_id
 from lyra.contracts.strict import StrictBaseModel
@@ -72,7 +72,7 @@ class JobStore:
             self.settings.queue, connection=self.connection, serializer=JSONSerializer
         )
 
-    def enqueue(self, envelope: JobEnvelope) -> None:
+    def enqueue(self, envelope: WorkerEnvelope) -> None:
         """Enqueue once, without retry, queue-age expiry, or deduplication."""
         settings = self.settings
         self.queue.enqueue_call(
@@ -101,7 +101,7 @@ class JobStore:
             raise InvalidJobResultError(message)
         progress = None
         try:
-            envelope = JobEnvelope.model_validate(job.args[0])
+            envelope = WorkerEnvelope.model_validate(job.args[0])
             provenance = JobRunProvenance(
                 accepted=envelope.accepted, execution=job.meta.get("execution")
             )
@@ -135,7 +135,8 @@ class JobStore:
                 updated_at=job.ended_at or job.started_at or job.created_at,
                 started_at=job.started_at,
                 completed_at=job.ended_at,
-                metric=provenance.accepted.plan.metric,
+                metric=provenance.metric,
+                targets=provenance.targets,
                 error=failure.error if failure else None,
                 progress=progress,
             ),

@@ -15,7 +15,7 @@ from lyra.contracts.jobs import JobCreateRequest
 from lyra.contracts.providers import ProviderDeclaration
 from lyra.runtime.planning._execution_plan import validate_execution_plan
 from lyra.runtime.planning.catalog import CompiledCatalog
-from lyra.runtime.planning.parameters import prepare_parameter_uses
+from lyra.runtime.planning.parameters import ParameterUseError, prepare_parameter_uses
 from lyra.runtime.planning.provider_preparation import validate_provider_selections
 from lyra.sdk.interventions import Intervention, accept_interventions
 
@@ -63,10 +63,23 @@ def prepare_execution(
         raise PreparationError(metric, "request", str(exc)) from exc
 
 
+class TargetPreparationError(PreparationError):
+    """A preparation error located within a caller-named request."""
+
+    def __init__(self, metric: str, name: str, error: ValueError | TypeError) -> None:
+        """Preserve the exact name as a single location segment."""
+        self.location = ["targets", name]
+        if isinstance(error, ParameterUseError):
+            self.location.extend(error.cause.path.split("."))
+        super().__init__(metric, f"target {name!r}", str(error))
+
+
 def prepare_targets(
     catalog: CompiledCatalog,
     targets: Mapping[str, Mapping[str, object]],
-    interventions: Sequence[Intervention] | None,
+    interventions: Sequence[Intervention] | None = None,
+    *,
+    submitted_interventions: Sequence[InterventionSpec] = (),
 ) -> dict[str, PreparedExecution]:
     """Bind each public target to the same accepted interventions.
 
@@ -75,12 +88,12 @@ def prepare_targets(
 
     Raises:
         ValueError: If names or target specifications are invalid.
-        PreparationError: If a target cannot be prepared.
+        TargetPreparationError: If a target cannot be prepared.
     """
     if not isinstance(targets, Mapping) or not targets:
         msg = "Supply a nonempty targets mapping"
         raise ValueError(msg)
-    scenario = _capture_interventions(catalog, (), interventions)
+    scenario = _capture_interventions(catalog, submitted_interventions, interventions)
     plans = {}
     for name, spec in targets.items():
         if not isinstance(name, str) or not name:
@@ -103,8 +116,8 @@ def prepare_targets(
                 normalized_uses=None,
             )
         except (ValueError, TypeError) as exc:
-            raise PreparationError(
-                str(spec.get("metric", "<request>")), f"target {name!r}", str(exc)
+            raise TargetPreparationError(
+                str(spec.get("metric", "<request>")), name, exc
             ) from exc
     return plans
 

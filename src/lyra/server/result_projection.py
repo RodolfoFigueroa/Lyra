@@ -13,10 +13,10 @@ from lyra.contracts.inspection import (
     TruncationOutput,
 )
 from lyra.contracts.job_paths import job_path
-from lyra.contracts.jobs import ResultOutputMetadata
+from lyra.contracts.jobs import NamedAcceptedJob, ResultOutputMetadata
 
 if TYPE_CHECKING:
-    from lyra.contracts.jobs import JobRunProvenance
+    from lyra.contracts.jobs import AcceptedJob
     from lyra.server.job_store import JobObservation
 
 MAX_DISPLAY_CHARACTERS = 500
@@ -105,7 +105,9 @@ def _error_details(
                 for entry in value[:20]
                 if isinstance(entry, dict)
             ]
-        elif key == "dependency_path" and isinstance(value, list):
+        elif (key == "target_paths" and isinstance(value, dict)) or (
+            key == "dependency_path" and isinstance(value, list)
+        ):
             compact[key] = value
         elif isinstance(value, dict | list):
             compact[key] = _compact_input(value)
@@ -136,13 +138,12 @@ def project_observation(
             {
                 "job_id": job_id,
                 "status": snapshot.status,
-                "metric": provenance.accepted.plan.metric
-                if provenance
-                else snapshot.metric,
+                "metric": provenance.metric if provenance else snapshot.metric,
                 "created_at": snapshot.created_at,
                 "updated_at": snapshot.updated_at,
                 "started_at": snapshot.started_at,
                 "progress": progress,
+                "targets": snapshot.targets,
                 "truncation": truncation,
             }
         )
@@ -153,16 +154,14 @@ def project_observation(
             "job_id": job_id,
             "status": status,
             "result_kind": "table" if status == "succeeded" else "failed",
-            "metric": provenance.accepted.plan.metric
-            if provenance
-            else snapshot.metric,
+            "metric": provenance.metric if provenance else snapshot.metric,
             "completed_at": snapshot.completed_at,
             "download": f"/{job_path(job_id)}/result/download",
             "error": _error_details(error, truncation),
             "truncation": truncation,
         }
     )
-    if provenance:
+    if provenance and not isinstance(provenance.accepted, NamedAcceptedJob):
         output.provenance = CompactProvenance(
             metric=provenance.accepted.plan.metric,
             catalog_fingerprint=provenance.accepted.catalog_fingerprint,
@@ -174,11 +173,11 @@ def project_observation(
                     if key == "parameters" and isinstance(value, dict)
                     else _compact_input(value)
                 )
-                for key, value in _submitted_input(provenance).items()
+                for key, value in _submitted_input(provenance.accepted).items()
             },
         )
         truncation.omitted_sections.append("provenance.accepted.plan details")
-        if output.provenance.input != _submitted_input(provenance):
+        if output.provenance.input != _submitted_input(provenance.accepted):
             truncation.omitted_sections.append("provenance.input details")
     output.outputs = inspect_outputs(observation)
     truncation.omitted_sections = list(dict.fromkeys(truncation.omitted_sections))
@@ -211,12 +210,12 @@ def inspect_outputs(observation: JobObservation) -> dict[str, ResultOutputInspec
     return outputs
 
 
-def _submitted_input(provenance: JobRunProvenance) -> dict[str, Any]:
+def _submitted_input(accepted: AcceptedJob) -> dict[str, Any]:
     """Return public selections and retained effective parameters."""
-    request = provenance.accepted.plan.request
+    request = accepted.plan.request
     result = {
         name: value.model_dump(mode="json") for name, value in request.inputs.items()
     }
-    if provenance.accepted.plan.has_parameters:
+    if accepted.plan.has_parameters:
         result["parameters"] = request.parameters
     return result

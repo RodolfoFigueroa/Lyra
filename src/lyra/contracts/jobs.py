@@ -40,7 +40,7 @@ JobLifecycleStatus = Literal[
 TerminalJobStatus = Literal["succeeded", "failed"]
 """Lifecycle state that prevents any further job transitions."""
 
-ResultKind = Literal["table", "failed"]
+ResultKind = Literal["table", "targets", "failed"]
 """Discriminator identifying the shape of a terminal job result."""
 
 
@@ -62,6 +62,23 @@ class AcceptedJob(BaseModel):
     created_at: datetime
 
 
+class NamedAcceptedJob(StrictBaseModel):
+    """Pinned execution plans for every caller-named target."""
+
+    model_config = ConfigDict(frozen=True)
+    targets: dict[Annotated[str, Field(min_length=1)], WorkerRequest] = Field(
+        min_length=1
+    )
+    reuse: bool = Field(default=True, strict=True)
+    catalog_fingerprint: str
+    created_at: datetime
+
+    @property
+    def metrics(self) -> dict[str, str]:
+        """Map caller names to registered metrics."""
+        return {name: plan.metric for name, plan in self.targets.items()}
+
+
 class JobRunProvenance(BaseModel):
     """Accepted state composed with observations from the current execution."""
 
@@ -73,11 +90,29 @@ class JobRunProvenance(BaseModel):
         """Return independent values captured at construction."""
         return deepcopy(value)
 
-    accepted: AcceptedJob
+    accepted: AcceptedJob | NamedAcceptedJob
     execution: ExecutionObservations | None = None
 
+    @property
+    def metric(self) -> str | None:
+        """The registered metric for a single-metric job."""
+        return (
+            self.accepted.plan.metric
+            if isinstance(self.accepted, AcceptedJob)
+            else None
+        )
 
-class JobEnvelope(BaseModel):
+    @property
+    def targets(self) -> dict[str, str] | None:
+        """The accepted name-to-metric mapping for a named job."""
+        return (
+            self.accepted.metrics
+            if isinstance(self.accepted, NamedAcceptedJob)
+            else None
+        )
+
+
+class WorkerEnvelope(BaseModel):
     """The authoritative accepted job stored in queue arguments."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -89,6 +124,12 @@ class JobEnvelope(BaseModel):
         return deepcopy(value)
 
     job_id: JobId
+    accepted: AcceptedJob | NamedAcceptedJob
+
+
+class JobEnvelope(WorkerEnvelope):
+    """Pinned single-metric queue request."""
+
     accepted: AcceptedJob
 
 
@@ -145,17 +186,13 @@ class JobProgress(StrictBaseModel):
         return self
 
 
-class TableJobResult(StrictBaseModel):
+class TargetJobOutputs(StrictBaseModel):
     """Complete named root outputs and their descriptive declarations."""
 
-    kind: Literal["table"] = "table"
-    job_id: JobId
-    status: Literal["succeeded"] = "succeeded"
     outputs: dict[str, list[dict[str, JsonValue]] | dict[str, JsonValue]] = Field(
         min_length=1
     )
     output_metadata: dict[str, OutputMetadata] = Field(min_length=1)
-    provenance: JobRunProvenance | None = None
 
     @model_validator(mode="after")
     def validate_outputs(self) -> Self:
@@ -178,6 +215,25 @@ class TableJobResult(StrictBaseModel):
                 msg = "spatial outputs must be GeoJSON FeatureCollections"
                 raise ValueError(msg)
         return self
+
+
+class TableJobResult(TargetJobOutputs):
+    """Complete outputs from a single metric."""
+
+    kind: Literal["table"] = "table"
+    job_id: JobId
+    status: Literal["succeeded"] = "succeeded"
+    provenance: JobRunProvenance | None = None
+
+
+class NamedJobResult(StrictBaseModel):
+    """Complete outputs and declarations grouped by caller name."""
+
+    kind: Literal["targets"] = "targets"
+    job_id: JobId
+    status: Literal["succeeded"] = "succeeded"
+    targets: dict[str, TargetJobOutputs]
+    provenance: JobRunProvenance | None = None
 
 
 class FailedJobResult(StrictBaseModel):
@@ -239,12 +295,9 @@ class ResultOutputMetadata(ResultOutputStatistics):
     declaration: OutputMetadata
 
 
-class JobCreateRequest(StrictBaseModel):
-    """Shared request for submitting a job through REST or MCP."""
+class TargetRequest(StrictBaseModel):
+    """The registered metric and caller-supplied values for one target."""
 
-    reuse: bool = Field(
-        default=True, strict=True, description="Reuse matching computations."
-    )
     metric: str = Field(min_length=1, description="Metric name to execute.")
     inputs: dict[str, JsonValue] = Field(
         default_factory=dict, description="Named input selections."
@@ -253,12 +306,7 @@ class JobCreateRequest(StrictBaseModel):
         default_factory=dict, description="Calculation parameters."
     )
 
-    interventions: list[InterventionSpec] = Field(
-        default_factory=list,
-        description="Inline additions and removals by provider ID.",
-    )
-
-    @field_validator("metric", "inputs", "parameters", "interventions", mode="before")
+    @field_validator("metric", "inputs", "parameters", mode="before")
     @classmethod
     def validate_sections(cls, value: object) -> object:
         """Validate JSON sections before any coercion.
@@ -268,6 +316,37 @@ class JobCreateRequest(StrictBaseModel):
         """
         check_json_value(value)
         return value
+
+
+class ScenarioOptions(StrictBaseModel):
+    """Options shared by every target in the request."""
+
+    reuse: bool = Field(
+        default=True, strict=True, description="Reuse matching computations."
+    )
+    interventions: list[InterventionSpec] = Field(
+        default_factory=list,
+        description="Inline additions and removals by provider ID.",
+    )
+
+    @field_validator("interventions", mode="before")
+    @classmethod
+    def validate_interventions(cls, value: object) -> object:
+        """Return JSON interventions for typed validation."""
+        check_json_value(value)
+        return value
+
+
+class JobCreateRequest(TargetRequest, ScenarioOptions):
+    """Single-metric request for REST or MCP."""
+
+
+class NamedJobCreateRequest(ScenarioOptions):
+    """One scenario shared by a nonempty mapping of named targets."""
+
+    targets: dict[Annotated[str, Field(min_length=1)], TargetRequest] = Field(
+        min_length=1
+    )
 
 
 class JobLinks(StrictBaseModel):
@@ -286,6 +365,15 @@ class JobCreateResponse(StrictBaseModel):
     links: JobLinks = Field(description="Related job API URLs.")
 
 
+class NamedJobCreateResponse(StrictBaseModel):
+    """Acknowledgement of one queued named job."""
+
+    job_id: JobId
+    targets: dict[str, str]
+    status: Literal["queued"]
+    links: JobLinks
+
+
 class JobStatusInfo(StrictBaseModel):
     """Current status snapshot for a queued or completed job."""
 
@@ -298,6 +386,9 @@ class JobStatusInfo(StrictBaseModel):
     )
     completed_at: datetime | None = Field(
         default=None, description="Time of the terminal lifecycle transition."
+    )
+    targets: dict[str, str] | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     metric: str | None = Field(
         default=None,

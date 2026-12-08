@@ -44,6 +44,9 @@ class ActiveResultOutput(StrictBaseModel):
     started_at: datetime | None = None
     metric: str | None = None
     progress: JobProgress | None = None
+    targets: dict[str, str] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     poll_after_seconds: Literal[2] = 2
     truncation: TruncationOutput = Field(default_factory=TruncationOutput)
 
@@ -56,12 +59,22 @@ class ResultOutputInspection(StrictBaseModel):
     truncation: TruncationOutput = Field(default_factory=TruncationOutput)
 
 
+class TargetInspection(StrictBaseModel):
+    """Inspect the declared outputs of one target."""
+
+    metric: str
+    outputs: dict[str, ResultOutputInspection]
+
+
 class TerminalResultOutput(StrictBaseModel):
     """A compact terminal observation with complete-result access."""
 
     job_id: JobId
     status: Literal["succeeded", "failed"]
-    result_kind: Literal["table", "failed"]
+    targets: dict[str, TargetInspection] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    result_kind: Literal["table", "failed", "targets"]
     metric: str | None = None
     completed_at: datetime | None = None
     download: str
@@ -90,7 +103,11 @@ def trim_inspection(payload: dict[str, Any]) -> bool:
     """
     truncation = payload["truncation"]
     omitted = truncation["omitted_sections"]
-    for output in reversed(list(payload.get("outputs", {}).values())):
+    outputs = list(payload.get("outputs", {}).values())
+    if payload.get("result_kind") == "targets":
+        for target in payload["targets"].values():
+            outputs.extend(target["outputs"].values())
+    for output in reversed(outputs):
         if output["preview"] is not None:
             preview = output["preview"]
             rows = preview if isinstance(preview, list) else preview["features"]

@@ -26,9 +26,10 @@ from lyra.contracts.errors import (
 )
 from lyra.contracts.jobs import (
     FailedJobResult,
-    JobEnvelope,
     JobProgress,
     JobRunProvenance,
+    NamedAcceptedJob,
+    WorkerEnvelope,
 )
 from lyra.contracts.references import validate_job_id
 from lyra.contracts.types import JsonObject
@@ -41,7 +42,7 @@ from lyra.runtime.persistence import persistence_boundary
 from lyra.runtime.planning.computation import executable_contract
 from lyra.runtime.planning.preparation import prepare_execution
 from lyra.runtime.provider_records import ProviderRecords
-from lyra.runtime.publication import commit_evaluation
+from lyra.runtime.publication import commit_evaluation, commit_named_evaluation
 from lyra.runtime.report_collection import ReportCollection
 from lyra.runtime.session_memo import MemoOwner, SessionMemo
 from lyra.runtime.sqlite_store import SQLiteStore
@@ -278,6 +279,10 @@ def _failure_details(exc: Exception) -> JsonObject:
     if isinstance(exc, MetricResultError):
         error.update(failures=list(exc.failures), truncated=exc.truncated)
     if graph_error is not None:
+        if graph_error.target_paths:
+            error["target_paths"] = {
+                name: list(path) for name, path in graph_error.target_paths.items()
+            }
         error.update(
             node=graph_error.node,
             node_kind=graph_error.kind,
@@ -341,7 +346,7 @@ def execute_job(envelope_payload: JsonObject, native: Job) -> JsonObject:
     Raises:
         BoundPlanError: If the accepted job identity differs.
     """
-    job = JobEnvelope.model_validate(envelope_payload)
+    job = WorkerEnvelope.model_validate(envelope_payload)
     if job.job_id != native.id:
         message = "Accepted job identity differs from worker job"
         raise BoundPlanError(message)
@@ -400,10 +405,32 @@ def _revalidate_plan(plan: WorkerRequest, catalog: Catalog) -> PreparedExecution
     return live
 
 
+def _revalidate_targets(
+    accepted: NamedAcceptedJob, catalog: Catalog
+) -> dict[str, PreparedExecution]:
+    scenario = next(iter(accepted.targets.values())).request.interventions
+    plans = {}
+    for name, plan in accepted.targets.items():
+        if plan.request.interventions != scenario:
+            msg = f"Target {name!r} differs from the shared intervention scenario"
+            raise BoundPlanError(msg)
+        try:
+            plans[name] = _revalidate_plan(plan, catalog)
+        except BoundPlanError as error:
+            msg = f"Target {name!r}: {error}"
+            raise BoundPlanError(msg) from error
+    return plans
+
+
 def _execute_bound_job(
-    job: JobEnvelope, native: Job, runtime: WorkerRuntime
+    job: WorkerEnvelope, native: Job, runtime: WorkerRuntime
 ) -> JsonObject:
-    live = _revalidate_plan(job.accepted.plan, runtime.catalog)
+    accepted = job.accepted
+    plans = (
+        _revalidate_targets(accepted, runtime.catalog)
+        if isinstance(accepted, NamedAcceptedJob)
+        else _revalidate_plan(accepted.plan, runtime.catalog)
+    )
     report = ReportCollection(native.id)
     progress = WorkerProgress(native.id, runtime.config.jobs, native)
     with SQLiteStore(runtime.config.result_store_path) as store:
@@ -416,27 +443,59 @@ def _execute_bound_job(
             memo=memo,
             max_parallel_metrics=runtime.config.worker.max_parallel_metrics,
         )
+
+        def evaluate_and_publish() -> None:
+            if isinstance(plans, dict):
+                named = executor.execute_targets(plans, report, reuse=accepted.reuse)
+                provenance = executor.provenance
+                terminal = job_outcome(
+                    native,
+                    JobRunProvenance(
+                        accepted=accepted,
+                        execution=provenance.execution if provenance else None,
+                    ),
+                )
+                with persistence_boundary(native.id):
+                    commit_named_evaluation(
+                        store,
+                        runtime.catalog.compiled,
+                        named,
+                        lambda connection: terminal.publish(
+                            connection, store.layout.terminal_jobs
+                        ),
+                    )
+            else:
+                outcome = executor.execute(
+                    plans, report=report, reuse=accepted.reuse, transient=True
+                )
+                terminal = job_outcome(
+                    native,
+                    JobRunProvenance(
+                        accepted=accepted, execution=outcome.provenance.execution
+                    ),
+                )
+                with persistence_boundary(native.id):
+                    commit_evaluation(
+                        store,
+                        runtime.catalog.compiled,
+                        outcome,
+                        report.complete(),
+                        lambda connection: terminal.publish(
+                            connection, store.layout.terminal_jobs
+                        ),
+                    )
+
         committed = False
         try:
             with memo.evaluating(MemoOwner(), store):
-                outcome = executor.execute(
-                    live, report=report, reuse=job.accepted.reuse, transient=True
-                )
-            terminal_provenance = JobRunProvenance(
-                accepted=job.accepted, execution=outcome.provenance.execution
-            )
-            with persistence_boundary(native.id):
-                commit_evaluation(
-                    store,
-                    runtime.catalog.compiled,
-                    outcome,
-                    report.complete(),
-                    lambda connection: job_outcome(native, terminal_provenance).publish(
-                        connection, store.layout.terminal_jobs
-                    ),
-                )
+                evaluate_and_publish()
         except ExecutionPersistenceError as cause:
-            error = GraphExecutionError(live.node, (live.node,), cause)
+            node = (
+                "publication"
+                if isinstance(accepted, NamedAcceptedJob)
+                else accepted.plan.metric
+            )
+            error = GraphExecutionError(node, (node,), cause)
             error.job_id = native.id
             provenance = executor.provenance
             if provenance is not None:
@@ -480,7 +539,7 @@ def persist_failed_job(native: Job, payload: JsonObject | None = None) -> bool:
 
 
 def _write_failed_job(native: Job, payload: JsonObject | None) -> None:
-    envelope = JobEnvelope.model_validate(
+    envelope = WorkerEnvelope.model_validate(
         native.args[0] if payload is None else payload
     )
     if envelope.job_id != native.id:

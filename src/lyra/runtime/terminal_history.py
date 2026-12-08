@@ -10,7 +10,11 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import SQLAlchemyError
 
-from lyra.contracts.jobs import AdminJobDetail, JobRunProvenance, JobStatusInfo
+from lyra.contracts.jobs import (
+    AdminJobDetail,
+    JobRunProvenance,
+    JobStatusInfo,
+)
 from lyra.contracts.references import validate_job_id
 from lyra.runtime.sqlite_store import SQLiteStore
 
@@ -101,7 +105,8 @@ def terminal_outcome(path: Path, job_id: str) -> TerminalOutcome | None:
     if (
         snapshot.job_id != job_id
         or snapshot.status != row["status"]
-        or snapshot.metric != provenance.accepted.plan.metric
+        or snapshot.targets != provenance.targets
+        or snapshot.metric != provenance.metric
     ):
         msg = "Inconsistent terminal job metadata"
         raise ValueError(msg)

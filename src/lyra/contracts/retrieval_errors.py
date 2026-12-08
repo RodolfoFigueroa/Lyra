@@ -2,13 +2,18 @@
 
 from typing import Literal
 
-from pydantic import ConfigDict, TypeAdapter, ValidationError
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 
 from lyra.contracts import errors
 from lyra.contracts.references import JobId
 from lyra.contracts.strict import StrictBaseModel
 
 _RESULT_ERRORS = {
+    "invalid_target_selection": (
+        errors.TargetSelectionError,
+        422,
+        "Supply target for named jobs and omit it for single-metric jobs.",
+    ),
     "result_not_found": (
         errors.ResultNotFoundError,
         404,
@@ -39,9 +44,12 @@ class ResultErrorPayload(StrictBaseModel):
 
     model_config = ConfigDict(strict=True)
 
-    code: Literal["result_not_found", "result_integrity_error"]
+    code: Literal[
+        "invalid_target_selection", "result_not_found", "result_integrity_error"
+    ]
     message: str
     job_id: JobId
+    target: str | None = Field(default=None, exclude_if=lambda value: value is None)
     output_name: str | None
     input_name: str | None
 
@@ -99,6 +107,7 @@ def error_payload(error: errors.ResultAccessError) -> RetrievalErrorPayload:
                     "message": message,
                     "job_id": error.job_id,
                     "output_name": error.output_name,
+                    "target": error.target,
                     "input_name": error.input_name,
                 }
             )
@@ -144,6 +153,9 @@ def _decode_validated_error(parsed: RetrievalErrorPayload) -> errors.ResultAcces
         return errors.LocationInputUnavailableError(parsed.job_id, parsed.input_name)
     if isinstance(parsed, ResultErrorPayload):
         return _RESULT_ERRORS[parsed.code][0](
-            parsed.job_id, parsed.output_name, input_name=parsed.input_name
+            parsed.job_id,
+            parsed.output_name,
+            input_name=parsed.input_name,
+            target=parsed.target,
         )
     return _REPORT_ERRORS[parsed.code][0](parsed.job_id)
