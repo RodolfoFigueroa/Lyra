@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from lyra.contracts.dependencies import LocationDependency
 from lyra.contracts.errors import PluginDefinitionError
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import CachePolicy, Granularity
 from lyra.contracts.plugins import LocationOperationManifest, MetricManifest
 from lyra.contracts.provider_scope import RecordIdentity
 from lyra.contracts.providers import ProviderDeclaration
@@ -145,9 +145,10 @@ def test_captured_node_policies_revalidated(
         inputs={"main": LocationDependency(provider="tracts")},
         kind=kind,
         target="tracts" if kind == "location_operation" else None,
-        cache=cast("CachePolicy", cache),
+        operation_cache=cast("CachePolicy", cache),
+        granularity=cast("Granularity", cache),
     )
-    with pytest.raises(ValueError, match="cache must"):
+    with pytest.raises(ValueError, match=r"(cache|granularity) must"):
         compile_node_declarations(
             compile_provider_registry(
                 {"test": PluginDefinition(resources={"places": Tracts})}
@@ -164,7 +165,7 @@ def test_captured_operation_owns_source_without_marker() -> None:
         inputs={"main": LocationDependency(provider="tracts")},
         kind="location_operation",
         target="tracts",
-        cache="per_location",
+        operation_cache="per_location",
     )
     compiled = compile_node_declarations(
         compile_provider_registry(
@@ -176,7 +177,7 @@ def test_captured_operation_owns_source_without_marker() -> None:
     assert compiled.scope == "location"
 
 
-@pytest.mark.parametrize("cache", [*INVALID_NODE_POLICIES, "per_location"])
+@pytest.mark.parametrize("cache", [*INVALID_NODE_POLICIES, "off", "per_location"])
 def test_serialized_metric_rejects_invalid_policy_or_scope(cache: object) -> None:
     def handler() -> None:
         pass
@@ -187,13 +188,13 @@ def test_serialized_metric_rejects_invalid_policy_or_scope(cache: object) -> Non
         outputs={"data": value_schema()},
     )(handler)
     manifest = PluginDefinition(metrics=[handler]).describe("summary").manifest
-    payload = manifest.model_dump(mode="json") | {"cache": cache}
+    payload = manifest.model_dump(mode="json") | {"granularity": cache}
     with pytest.raises(ValidationError):
         MetricManifest.model_validate_json(json.dumps(payload))
 
 
-@pytest.mark.parametrize("cache", ["off", "full", "per_location"])
-def test_metric_metadata_roundtrip(cache: CachePolicy) -> None:
+@pytest.mark.parametrize("cache", ["full", "per_location"])
+def test_metric_metadata_roundtrip(cache: Granularity) -> None:
     def handler(main: gpd.GeoDataFrame) -> None:
         pass
 
@@ -202,7 +203,7 @@ def test_metric_metadata_roundtrip(cache: CachePolicy) -> None:
         description="Measure",
         inputs={"main": LocationDependency(provider="tracts", primary=True)},
         outputs={"data": identity_schema()},
-        cache=cache,
+        granularity=cache,
     )(handler)
     manifest = (
         PluginDefinition(metrics=[handler], resources={"places": Tracts})
@@ -267,7 +268,7 @@ def test_captured_unmarked_metric_rejects_per_location() -> None:
         "measure",
         source,
         inputs={"main": LocationDependency(provider="tracts")},
-        cache="per_location",
+        granularity="per_location",
     )
     with pytest.raises(ValueError, match="Unpartitioned"):
         compile_node_declarations(

@@ -132,7 +132,7 @@ def definitions(events: list, *, fail: bool = False) -> dict[str, PluginDefiniti
         name="measure",
         description="Measure",
         code_revision="1",
-        cache="off",
+        granularity="full",
         inputs={"places": LocationDependency(provider="target", primary=True)},
         outputs={"rows": schema()},
     )
@@ -175,7 +175,7 @@ def definitions(events: list, *, fail: bool = False) -> dict[str, PluginDefiniti
         name="hybrid",
         description="Hybrid",
         code_revision="1",
-        cache="off",
+        granularity="full",
         inputs={
             "places": LocationDependency(provider="target", primary=True),
             "rows": Dependency("rows", producer="measure"),
@@ -197,7 +197,7 @@ def definitions(events: list, *, fail: bool = False) -> dict[str, PluginDefiniti
         name="derived",
         description="Derived",
         code_revision="1",
-        cache="off",
+        granularity="full",
         inputs={
             "source": LocationDependency(provider="source"),
             "places": LocationDependency(operation="convert", primary=True).bind(
@@ -221,7 +221,7 @@ def definitions(events: list, *, fail: bool = False) -> dict[str, PluginDefiniti
         name="receiving",
         description="Summarize measurements routed at a dependency input",
         code_revision="1",
-        cache="off",
+        granularity="full",
         inputs={
             "places": LocationDependency(provider="source"),
             "rows": Dependency("rows", producer="measure"),
@@ -239,7 +239,7 @@ def definitions(events: list, *, fail: bool = False) -> dict[str, PluginDefiniti
         name="receiving_primary",
         description="Own targets routed into an explicit operation source",
         code_revision="1",
-        cache="off",
+        granularity="full",
         inputs={
             "source": LocationDependency(provider="source"),
             "places": LocationDependency(operation="identity", primary=True).bind(

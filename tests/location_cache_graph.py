@@ -59,7 +59,7 @@ def setup_graph(
             return frame
 
     @metric(
-        cache="full",
+        granularity="full",
         name="source",
         code_revision="1",
         description="Support",
@@ -84,7 +84,7 @@ def setup_graph(
         return {} if empty else dict.fromkeys(source.location_id, ("0",))
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="consume",
         description="Consume",
@@ -105,7 +105,7 @@ def setup_graph(
         return pd.DataFrame({"value": [len(location)]})
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",

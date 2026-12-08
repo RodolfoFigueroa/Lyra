@@ -44,7 +44,7 @@ def definitions(
     )
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="2" if revised == "source" else "1",
         name="source",
         origins=source_origins,
@@ -56,7 +56,7 @@ def definitions(
         return pd.DataFrame({"value": [7]})
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="2" if revised == "root" else "1",
         name="root",
         origins=root_origins,
@@ -69,7 +69,7 @@ def definitions(
         return data
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="2" if revised == "other" else "1",
         name="other",
         description=description,

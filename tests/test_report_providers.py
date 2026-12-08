@@ -50,7 +50,7 @@ def test_mapping_hit_still_resolves_targets(
     cold = run()
     assert set(provider_outcomes(cold).values()) == {"executed"}
     events.clear()
-    warm = run()
+    warm = run(consumer_revision="2")
     report = warm.report_state
     target = next(use for use, node in report.uses.items() if node.node == "targets")
     assert report.providers[target].outcome == (
@@ -62,7 +62,7 @@ def test_mapping_hit_still_resolves_targets(
 
 def test_downstream_hit_and_empty_requests_skip_acquisition(tmp_path: Path) -> None:
     run, events, _, mapping = configured_workload(
-        tmp_path, WorkloadOptions(metric_cache="full")
+        tmp_path, WorkloadOptions(metric_granularity="full")
     )
     mapping["a"] = ("target",)
     run()
@@ -231,7 +231,8 @@ def test_queries_execute_even_with_cached_overlapping_records(
         runner.catalog,
         {"metric": "root", "inputs": {"source": {"provider": Places.id, "ids": ["a"]}}},
     )
-    for _ in range(2):
+    for count in range(2):
+        runner.catalog.graph.nodes["root"].node.code_revision = str(count)
         report = executor.execute(plan).report_state
         operation = next(use for use in report.uses.values() if use.node == "choose")
         assert operation.target_use_id is not None

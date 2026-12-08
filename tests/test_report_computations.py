@@ -56,5 +56,7 @@ def test_empty_operation_sources_do_not_claim_execution(
 ) -> None:
     run, events, _, _ = workload(tmp_path, policy=policy, derived=derived)
     assert outcomes(run(()))["mapping"] == ["skipped"]
-    assert outcomes(run(()))["mapping"] == ["reused" if policy == "full" else "skipped"]
+    assert outcomes(run(()))["mapping"] == [
+        "skipped" if policy == "per_location" else "reused"
+    ]
     assert events == []

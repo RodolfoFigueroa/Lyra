@@ -50,6 +50,7 @@ class Discovery:
             self._summaries[name] = discovery.MetricSummary(
                 name=name,
                 description=node.description.strip(),
+                granularity=node.granularity,
                 output_granularity={
                     key: output.granularity for key, output in node.outputs.items()
                 },

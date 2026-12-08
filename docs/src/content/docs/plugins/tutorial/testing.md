@@ -83,8 +83,10 @@ Run the script again. The declaration names `lengths` and `conditions` as table 
 Add this test to `tests/test_tutorial.py` to check the saved request and successful execution. The helper runs the block selection and returns its result with the latest diagnostics:
 
 ```python title="tests/test_tutorial.py"
-def run_block_selection():
-    runner = LocalRunner.from_definitions({"city": create_plugin()})
+def run_block_selection(tmp_path):
+    runner = LocalRunner.from_definitions(
+        {"city": create_plugin()}, result_store_path=tmp_path / "results.sqlite"
+    )
     result = runner.run(
         "city_street_maintenance",
         inputs={
@@ -100,8 +102,8 @@ def run_block_selection():
 Use the helper to verify that the report identifies the result and preserves your block selection:
 
 ```python title="tests/test_tutorial.py" {4-5,8}
-def test_report_preserves_block_selection():
-    result, _ = run_block_selection()
+def test_report_preserves_block_selection(tmp_path):
+    result, _ = run_block_selection(tmp_path)
     report = result.report
     assert report.job_id == result.metadata.job_id
     assert report.request.inputs["streets"].ids == ["block-1", "block-2"]
@@ -113,8 +115,8 @@ def test_report_preserves_block_selection():
 Add a separate check for the four input relationships and the completed maintenance handler:
 
 ```python title="tests/test_tutorial.py" {8-12}
-def test_inspection_reports_native_streets():
-    _, provenance = run_block_selection()
+def test_inspection_reports_native_streets(tmp_path):
+    _, provenance = run_block_selection(tmp_path)
     assert provenance is not None
     assert provenance.accepted is not None
     native_counts = {
@@ -148,9 +150,10 @@ class FailingCityProvider(CityStreetProvider):
 Add a test that replaces the provider for this run using `resource_overrides`. Your plugin still registers the original provider; the override makes its data lookup fail during the test:
 
 ```python title="tests/test_tutorial.py" {4,16-20}
-def test_acquisition_failure_identifies_the_root():
+def test_acquisition_failure_identifies_the_root(tmp_path):
     runner = LocalRunner.from_definitions(
         {"city": create_plugin()},
+        result_store_path=tmp_path / "results.sqlite",
         resource_overrides={"city_streets": FailingCityProvider},
     )
     with pytest.raises(GraphExecutionError) as error:

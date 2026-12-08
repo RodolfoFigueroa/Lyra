@@ -52,7 +52,7 @@ def setup_graph(
     broken = [False]
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision=revision,
         name="source",
         description=description,
@@ -63,7 +63,7 @@ def setup_graph(
         return pd.DataFrame({"value": [1]})
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="consumer",
         description="Consumer",
@@ -165,7 +165,7 @@ def test_first_read_hit_skips_dependency_resources(tmp_path: Path) -> None:
             acquisitions.append("setup")
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="Source",
@@ -176,7 +176,7 @@ def test_first_read_hit_skips_dependency_resources(tmp_path: Path) -> None:
         return pd.DataFrame({"value": [1]})
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",

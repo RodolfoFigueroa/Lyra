@@ -51,6 +51,7 @@ def test_receiving_route_selection_and_independent_uses(
 
     @metric(
         name="selection",
+        granularity="per_location",
         description="Compare associated targets against an independent selection",
         code_revision="1",
         inputs={
@@ -114,6 +115,10 @@ def test_receiving_route_selection_and_independent_uses(
     reduced = original.select_primary("places", frozenset(demand))
     outcome = executor.execute(reduced)
     assert outcome.outputs["rows"].value.tolist() == ([2] if demand else [])
+    if not demand:
+        assert not trace.frames.get("summary")
+        assert not trace.frames.get("measure")
+        return
     assert set(trace.frames["summary"][0].location_id) == {"X", "Y", "Z"}
     observed = {
         tuple(values): set(frame.location_id)
@@ -124,10 +129,7 @@ def test_receiving_route_selection_and_independent_uses(
         )
     }
     expected = {"Y", "Z"} if policy == "per_location" else {"X", "Y", "Z"}
-    if demand or policy != "per_location":
-        assert observed[3,] == expected
-    else:
-        assert (3,) not in observed
+    assert observed[3,] == expected
     assert observed[4,] == {"X", "Y", "Z"}
     assert observed[5,] == {"X", "Y", "Z"}
     for completion in outcome.completions:

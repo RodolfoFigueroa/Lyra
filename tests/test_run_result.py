@@ -91,6 +91,7 @@ def test_local_result_descriptions(
     runner = LocalRunner.from_definitions(definitions, result_store_path=path)
     inputs = {"places": {"provider": "target", "ids": ["a"]}}
     first = runner.run("findings", inputs=inputs)
+    runner.catalog.graph.nodes["findings"].node.code_revision = "2"
     second = runner.run_development("findings", inputs=inputs)
     assert isinstance(first, RunResult)
     assert first.tables.keys() == first.metadata.outputs.keys() == outputs.keys()
@@ -110,6 +111,7 @@ def test_local_result_descriptions(
     assert second.tables["a"].attrs["nested"] == [1]
     assert first.tables is first.tables
     assert first.metadata is first.metadata
+    runner.catalog.graph.nodes["findings"].node.code_revision = "3"
     fail = True
     with pytest.raises(GraphExecutionError, match="Deliberate failure"):
         runner.run("findings", inputs=inputs)

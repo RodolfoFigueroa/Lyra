@@ -209,7 +209,7 @@ During execution, Lyra creates the parent directory and initializes storage when
 
 Both `run()` and `run_development()` save results, including empty outputs. Each call gets a fresh job ID, even on a full cache hit. Save `result.metadata.store_path` and `result.metadata.job_id` to [reopen the report or tables](../results/#reopen-a-local-result).
 
-Each node’s [cache policy](../../concepts/caching/) determines whether Lyra can reuse its saved values. A node with caching off executes when invoked, even if Lyra has saved its final output.
+Lyra can reuse complete metric values at their [declared granularity](../../concepts/caching/).
 
 With caching enabled, Lyra reuses values when declared identities and effective inputs match. A complete cache hit skips upstream acquisition that the result no longer needs. `run_development()` follows the same policies and can reuse saved values.
 

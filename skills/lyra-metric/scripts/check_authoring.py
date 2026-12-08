@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 
     import geopandas as gpd
 
+    from lyra.runtime.local import LocalRunner
+
 CONTRACT_REVISION = "lyra-authoring"
 REQUIRED_IMPORTS = {
     "LocationSelection": "lyra.contracts.locations",
@@ -149,14 +151,7 @@ def _native_checks(modules: dict[str, ModuleType], result_store_path: Path) -> N
             )
         },
     )(calculate)
-    runner = modules["lyra.runtime.local"].LocalRunner.from_definitions(
-        {
-            "probe": sdk.PluginDefinition(
-                metrics=[handler], resources={"places_access": provider}
-            )
-        },
-        result_store_path=result_store_path,
-    )
+    runner = _probe_runner(modules, handler, provider, result_store_path)
     inputs = {
         "places": {"provider": provider.id, "ids": ["zone-a", "zone-z", "zone-a"]}
     }
@@ -176,6 +171,9 @@ def _native_checks(modules: dict[str, ModuleType], result_store_path: Path) -> N
     ).tables
     require(output["values"].empty, "native execution: expected empty output")
     require(events == ["calculate"], "empty selection acquired resources")
+    runner = _probe_runner(
+        modules, handler, provider, result_store_path.with_name("invalid.sqlite3")
+    )
     for invalid in (
         gpd.GeoDataFrame(
             {"location_id": ["zone-z", "zone-a"], "value": [3, 7]},
@@ -215,6 +213,18 @@ def _native_checks(modules: dict[str, ModuleType], result_store_path: Path) -> N
         else:
             message = "native validation: accepted invalid producer frame"
             raise ContractMismatchError(message)
+
+
+def _probe_runner(
+    modules: dict[str, ModuleType], handler: object, provider: type, path: Path
+) -> LocalRunner:
+    """Return an isolated runner for the provider contract probe."""
+    definition = modules["lyra.sdk"].PluginDefinition(
+        metrics=[handler], resources={"places_access": provider}
+    )
+    return modules["lyra.runtime.local"].LocalRunner.from_definitions(
+        {"probe": definition}, result_store_path=path
+    )
 
 
 def unit_checks() -> None:

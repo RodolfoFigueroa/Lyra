@@ -1,7 +1,5 @@
 """Small parameterized plugin for retained-execution lifecycle checks."""
 
-from typing import Literal
-
 import pandas as pd
 import pandera.pandas as pa
 from pydantic import Field
@@ -17,14 +15,12 @@ class Options(MetricParameters):
 def definition(
     calls: list,
     *,
-    cache: Literal["full", "off"] = "full",
     private: bool = False,
     empty: bool = False,
 ) -> PluginDefinition:
     @metric(
         name="root",
         description="Result",
-        cache=cache,
         private=private,
         outputs={
             "answer": pa.DataFrameSchema(

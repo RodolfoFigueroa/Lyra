@@ -61,7 +61,7 @@ def workload(trace: Mock) -> dict[str, PluginDefinition]:
     @metric(
         name="root",
         description="Sum the linked records",
-        cache="full",
+        granularity="full",
         inputs={
             "source": LocationDependency(provider="sources"),
             "linked": LocationDependency("follow").bind(source=Input("source")),

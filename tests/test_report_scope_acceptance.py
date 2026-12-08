@@ -160,7 +160,7 @@ def measurement(provider: type[Places], origin: Origin, calls: list) -> Callable
         name=f"{provider.id}_measure",
         description="Concrete measurement",
         code_revision="measure-1",
-        cache="per_location",
+        granularity="per_location",
         origins=[origin, origin],
         inputs={"places": LocationDependency(provider=provider.id, primary=True)},
         outputs={"area": schema(), "count": schema(), "points": schema(spatial=True)},
@@ -184,7 +184,7 @@ def shared_origin_summary(origin: Origin) -> Callable:
     @metric(
         name="summary",
         description="Shared external origin",
-        cache="full",
+        granularity="full",
         origins=[origin],
         inputs={
             "blocks": LocationDependency(provider="blocks"),

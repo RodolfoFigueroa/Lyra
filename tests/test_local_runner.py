@@ -68,7 +68,7 @@ def test_cross_plugin_reuse_context_and_cleanup(
     frames: list[pd.DataFrame] = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="source",
@@ -83,7 +83,7 @@ def test_cross_plugin_reuse_context_and_cleanup(
         return {"a": frame, "b": frame}
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -128,7 +128,7 @@ def test_failure_cleanup(failure: str) -> None:
     directories: list[Path] = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="source",
@@ -145,7 +145,7 @@ def test_failure_cleanup(failure: str) -> None:
         raise RuntimeError(msg)
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -175,7 +175,7 @@ def test_spatial_output_uses_managed_context(tmp_path: Path) -> None:
     observed = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"location": LocationDependency(provider=Provider.id)},
         name="root",
@@ -228,7 +228,7 @@ def test_spatial_output_uses_managed_context(tmp_path: Path) -> None:
 
 def test_installed_loading(monkeypatch: pytest.MonkeyPatch) -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -265,7 +265,7 @@ def test_no_application_imports(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(builtins, "__import__", guarded)
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="source",
@@ -275,7 +275,7 @@ def test_no_application_imports(monkeypatch: pytest.MonkeyPatch) -> None:
         return pd.DataFrame({"value": pd.Series(dtype="int64")})
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -303,7 +303,7 @@ def make_source(
     events: list[object],
 ) -> Callable[..., pd.DataFrame]:
     @metric(
-        cache="full",
+        granularity="full",
         inputs={"location": LocationDependency(provider=provider_id)},
         code_revision="1",
         name=name,
@@ -364,7 +364,7 @@ def test_resolution_scope_bindings_and_cache(
     block_source = make_source("block_source", Blocks.id, Support, events)
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -477,7 +477,7 @@ def test_rejects_before_handler(invalid: str, method: str) -> None:
             events.append("close")
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={
             "lots": LocationDependency(provider=Provider.id),
@@ -574,7 +574,7 @@ def test_resolution_shares_provider_and_scope_controls_cache(tmp_path: Path) -> 
             pytest.fail("Unused resources must remain unacquired")
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"location": LocationDependency(provider=Provider.id)},
         name="root",
@@ -652,7 +652,7 @@ def test_initial_resolution_failure_context_and_cleanup(failure: str) -> None:
             events.append("close")
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"location": LocationDependency(provider=Provider.id)},
         name="root",
@@ -688,7 +688,7 @@ def test_local_repeated_run_reuses_result(tmp_path: Path) -> None:
     calls = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -746,7 +746,7 @@ def test_public_canonical_inspection(tmp_path: Path, routed: str, inputs: int) -
 
 def test_private_development() -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="hidden",
         description="Hidden",
@@ -765,7 +765,7 @@ def test_private_development() -> None:
 
 def test_required_local_edition() -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="named",
         description="Score",
@@ -840,7 +840,7 @@ def test_local_submission_matches_remote_preparation(
     method: str, submission: dict
 ) -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -878,7 +878,7 @@ def test_local_submission_matches_remote_preparation(
 )
 def test_local_submission_rejects_invalid_values(method: str, submission: dict) -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -897,7 +897,7 @@ def test_local_submission_rejects_invalid_values(method: str, submission: dict) 
 @pytest.mark.parametrize("submission", [{}, {"inputs": None}, {"inputs": {}}])
 def test_required_selection_after_omission(method: str, submission: dict) -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",

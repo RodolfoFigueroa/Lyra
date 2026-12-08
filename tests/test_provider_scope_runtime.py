@@ -75,7 +75,7 @@ def definitions(
     )
 
     @metric(
-        cache="full",
+        granularity="full",
         name="source",
         code_revision="1",
         description="Source",
@@ -90,7 +90,7 @@ def definitions(
         return pd.DataFrame({"value": [len(places)]})
 
     @metric(
-        cache="full",
+        granularity="full",
         name="root",
         code_revision="1",
         description="Root",
@@ -194,7 +194,7 @@ def test_opaque_provider_ids_through_managed_execution(
     expected = expected[list(SCHEMA.schema.columns)]
 
     @metric(
-        cache="full",
+        granularity="full",
         name="inspect_records",
         code_revision="1",
         description="Count native provider records",
@@ -233,7 +233,7 @@ def test_opaque_provider_ids_through_managed_execution(
 
 
 @pytest.mark.parametrize("development", [False, True])
-def test_scope_metadata_and_resource_alias_preserve_metric_cache(
+def test_scope_metadata_and_resource_alias_preserve_metric_granularity(
     tmp_path: Path, *, development: bool
 ) -> None:
     events: list[str] = []

@@ -277,6 +277,7 @@ def test_local_execution_initializes_per_run_and_preserves_values(
     runner = local_runner(adapter)
     assert engine.mock_calls == []
     for count in (1, 2):
+        runner.catalog.graph.nodes["elevation_source"].node.code_revision = str(count)
         image = engine.Image.return_value.select.return_value
         image.reduceRegion.return_value.get.return_value.getInfo.side_effect = [
             124.5,

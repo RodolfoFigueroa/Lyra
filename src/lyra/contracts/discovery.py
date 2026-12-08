@@ -1,5 +1,6 @@
 """Serializable metric discovery responses."""
 
+from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.origins import Origin
 from lyra.contracts.outputs import OutputMetadata
 from lyra.contracts.provider_scope import ProviderScope
@@ -13,6 +14,7 @@ class MetricSummary(StrictBaseModel):
 
     name: str
     description: str
+    granularity: Granularity = "full"
     output_granularity: dict[str, str | None]
     accepted_selections: dict[str, list[str]]
 

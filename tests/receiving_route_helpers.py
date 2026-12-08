@@ -221,7 +221,7 @@ def metrics(trace: Trace, policy: CachePolicy, failure: str | None) -> list[Call
         name="producer",
         description="Measure target-owned records",
         code_revision="1",
-        cache=policy,
+        granularity="per_location" if policy == "per_location" else "full",
         inputs={"places": LocationDependency(provider="target", primary=True)},
         outputs={"rows": schema()},
     )
@@ -238,7 +238,7 @@ def metrics(trace: Trace, policy: CachePolicy, failure: str | None) -> list[Call
         name="renamed",
         description="Measure through a renamed receiving argument",
         code_revision="1",
-        cache=policy,
+        granularity="per_location" if policy == "per_location" else "full",
         inputs={"targets": LocationDependency(provider="target", primary=True)},
         outputs={"rows": schema()},
     )
@@ -299,7 +299,7 @@ def definitions(
         name="root",
         description="Summarize target measurements from source records",
         code_revision="1",
-        cache="off",
+        granularity="full",
         inputs={"places": LocationDependency(provider="source"), "data": dependency},
         outputs={"total": RESULT},
     )

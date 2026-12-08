@@ -80,7 +80,7 @@ def runner(
     @metric(
         name="measure",
         description="Measure places",
-        cache="per_location",
+        granularity="per_location",
         inputs={"places": LocationDependency(provider="places", primary=True)},
         outputs={"rows": schema()},
     )

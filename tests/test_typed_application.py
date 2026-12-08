@@ -62,7 +62,7 @@ def definitions_for_graph(
     )
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="Source",
@@ -112,7 +112,7 @@ def definitions_for_graph(
         return {} if empty else {key: (key,) for key in location.location_id}
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -151,7 +151,7 @@ def definitions_for_graph(
         return {"answer": rows, "vacant": vacant}
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="spatial",
         description="Spatial",

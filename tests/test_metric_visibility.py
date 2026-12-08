@@ -25,7 +25,7 @@ def test_private_dependency_reuse_and_development_access(tmp_path: Path) -> None
     )
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="Source",
@@ -37,7 +37,7 @@ def test_private_dependency_reuse_and_development_access(tmp_path: Path) -> None
         return pd.DataFrame({"value": [1]})
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",

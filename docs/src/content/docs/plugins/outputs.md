@@ -194,9 +194,9 @@ You own returned frames and nested metadata; editing them doesn’t change retai
 
 Check any consumer assumptions beyond the producer contract, such as required properties or supported geometry. [Graph execution errors](../../concepts/graphs/#stop-at-the-first-failure) identify the failing node and dependency path.
 
-With `cache="per_location"`, the handler may receive only locations with cache misses. That batch must pass every check independently, and combining its rows with retained partitions must also satisfy the checks. Use `cache="full"` for constraints such as uniqueness of a code across locations.
+With `granularity="per_location"`, the handler may receive only locations with cache misses. That batch must pass every check independently, and combining its rows with retained partitions must also satisfy the checks. Use `granularity="full"` for constraints such as uniqueness of a code across locations.
 
-Change the metric’s `code_revision` when a validation change can reject previously accepted output. Update origin or provider identities when datasets change. Change the node ID or `code_revision` when declarations or callbacks change outputs. Your calculation must remain deterministic even with caching off; validation can’t prove that property. See [reuse across executions](../../concepts/graphs/#reuse-tables-across-executions).
+Change the metric’s `code_revision` when a validation change can reject previously accepted output. Update origin or provider identities when datasets change. Change the node ID or `code_revision` when declarations or callbacks change outputs. The calculation must produce the same logical values for identical effective inputs and revisions. See [reuse across executions](../../concepts/graphs/#reuse-tables-across-executions).
 
 Schema validity and serialization support are distinct requirements. Ordinary tables become records; spatial tables become GeoJSON in WGS84. Missing values become null.
 

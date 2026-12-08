@@ -64,7 +64,7 @@ from city_example.data import load_city, street_frame
 from city_example.provider import CityStreetProvider
 
 
-def make_runner(source):
+def make_runner(source, tmp_path):
     class FakeCityProvider(CityStreetProvider):
         def setup(self):
             pass
@@ -74,6 +74,7 @@ def make_runner(source):
 
     return LocalRunner.from_definitions(
         {"city": create_plugin()},
+        result_store_path=tmp_path / "results.sqlite",
         resource_overrides={"city_streets": FakeCityProvider},
     )
 ```
@@ -89,9 +90,13 @@ request = {
 }
 
 
-def test_city_graph():
+def test_city_graph(tmp_path):
     source = Mock(return_value=street_frame(load_city()).iloc[[0]])
-    tables = make_runner(source).run("city_street_maintenance", inputs=request).tables
+    tables = (
+        make_runner(source, tmp_path)
+        .run("city_street_maintenance", inputs=request)
+        .tables
+    )
     assert tables["maintenance"].maintenance_length_m.tolist() == [100.0]
     source.assert_called_once()
     assert source.call_args.args[0] == ["street-1"]
@@ -100,10 +105,12 @@ def test_city_graph():
 Append an acquisition failure and verify the node context:
 
 ```python title="test_graph.py" {2-6}
-def test_city_source_failure():
+def test_city_source_failure(tmp_path):
     source = Mock(side_effect=ValueError("Fixture source is unavailable"))
     with pytest.raises(GraphExecutionError) as error:
-        make_runner(source).run("city_street_maintenance", inputs=request).tables
+        make_runner(source, tmp_path).run(
+            "city_street_maintenance", inputs=request
+        ).tables
     assert error.value.node == "city_street_maintenance"
     assert error.value.path == ("city_street_maintenance",)
 ```

@@ -135,7 +135,6 @@ def graph(
     calls: list[str] = []
 
     @metric(
-        cache=cache,
         code_revision="1",
         name="source",
         description="Source",
@@ -146,7 +145,6 @@ def graph(
         return data.frame.copy(deep=True)
 
     @metric(
-        cache=cache,
         code_revision="1",
         name="step",
         description="Step",
@@ -164,7 +162,6 @@ def graph(
     binding = "rows" if shape == "fanout" else "forwarded"
 
     @metric(
-        cache=cache,
         code_revision=consumer_revision,
         name="left",
         description="Left",
@@ -180,7 +177,6 @@ def graph(
         return pd.DataFrame({"count": [len(rows)]})
 
     @metric(
-        cache=cache,
         code_revision=consumer_revision,
         name="right",
         description="Right",
@@ -196,7 +192,6 @@ def graph(
         return pd.DataFrame({"count": [len(rows)]})
 
     @metric(
-        cache=cache,
         code_revision=consumer_revision,
         name="root",
         description="Root",

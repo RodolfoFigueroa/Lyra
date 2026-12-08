@@ -129,7 +129,7 @@ def score_variant(variant: str, factor: float) -> tuple[Callable[..., object], .
     @metric(
         code_revision="1",
         name=f"street_rating_{variant}",
-        cache="full",
+        granularity="full",
         description="Street ratings using an independently selected street context.",
         inputs=locations | {"scores": Dependency("scores", producer=producer)},
         outputs={"scores": STREET_SCORES},

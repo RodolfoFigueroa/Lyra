@@ -50,7 +50,7 @@ def test_shared_and_distinct_uses_with_cached_consumer(
     @metric(
         name="middle",
         description="Cached consumer",
-        cache="full",
+        granularity="full",
         code_revision="middle-1",
         inputs={
             "rows": Dependency(
@@ -105,6 +105,7 @@ def test_shared_and_distinct_uses_with_cached_consumer(
     )
     for warm in (False, True):
         events.clear()
+        runner.catalog.graph.nodes["root"].node.code_revision = str(warm)
         result = runner.run_development("root")
         report = result.report
         nodes = graph(report)
@@ -116,17 +117,15 @@ def test_shared_and_distinct_uses_with_cached_consumer(
         assert different.use_id != first.use_id
         assert first.inputs["rows"].source_use_id == direct.use_id
         assert len(nodes) == 5
-        assert (
-            direct.outcome == "executed"
+        assert direct.outcome == (
+            "reused" if warm else "executed"
         )  # A hit in middle does not skip another consumer's work.
         assert first.outcome == different.outcome == ("reused" if warm else "executed")
         assert nodes[different.inputs["rows"].source_use_id].outcome == (
             "skipped" if warm else "executed"
         )
         assert sorted(events) == (
-            [("leaf", 5)]
-            if warm
-            else [("leaf", 5), ("leaf", 7), ("middle", 5), ("middle", 7)]
+            [] if warm else [("leaf", 5), ("leaf", 7), ("middle", 5), ("middle", 7)]
         )
         assert (
             report.request.parameters
@@ -157,8 +156,7 @@ def test_shared_and_distinct_uses_with_cached_consumer(
             ),
         }
         assert result.tables["result"].value.tolist() == [12]
-    # Explanation must not add a retention obligation for uncached intermediates.
-    assert "leaf" not in {row["node_id"] for row in database.rows["stored_results"]}
+    assert "leaf" in {row["node_id"] for row in database.rows["stored_results"]}
 
 
 @pytest.mark.parametrize("ids", [["a", "b"], ["empty"], []])
@@ -177,6 +175,7 @@ def test_published_selector_stages_and_partial_reuse(
     ]
     for warm in (False, True):
         events.clear()
+        runner.catalog.graph.nodes["consumer"].node.code_revision = str(warm)
         result = runner.run(
             "consumer",
             inputs={"source": {"provider": "sources", "ids": ids}},

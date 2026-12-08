@@ -52,7 +52,7 @@ def canonical_workload(
         return {key: (key,) for key in source.location_id}
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="one",
         description="One",
@@ -63,7 +63,7 @@ def canonical_workload(
         return value_frame(len(left))
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="two",
         description="Two",

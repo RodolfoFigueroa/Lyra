@@ -61,7 +61,7 @@ def test_complete_values_transport_execution_and_identity() -> None:
     schema = value_schema()
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="producer",
         description="Producer",
@@ -73,7 +73,7 @@ def test_complete_values_transport_execution_and_identity() -> None:
         return value_frame()
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -192,7 +192,7 @@ def test_execution_uses_accepted_factory_values() -> None:
         tags: list[str] = Field(default_factory=defaults, description="Tags")
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="leaf",
         description="Leaf",
@@ -203,7 +203,7 @@ def test_execution_uses_accepted_factory_values() -> None:
         return value_frame()
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -248,7 +248,7 @@ def test_live_defaults_survive_submission_and_worker(
         filters: Filters = Field(default_factory=Filters, description="Filters")
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",

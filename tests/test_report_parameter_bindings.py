@@ -183,7 +183,7 @@ def test_cached_root_retains_forwarding_for_bypassed_dependency(tmp_path: Path) 
     @metric(
         name="root",
         description="Root",
-        cache="full",
+        granularity="full",
         code_revision="1",
         outputs={"data": schema},
         inputs={

@@ -10,7 +10,7 @@ from pandera.engines.geopandas_engine import Geometry
 from shapely.geometry import Point
 from typing_extensions import override
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.result_store import ResultStore
 from lyra.runtime.sqlite_store import SQLiteStore
@@ -78,11 +78,11 @@ def check(value: pd.DataFrame, ids: set[str], *, empty: bool) -> None:
         assert value.attrs["nested"] == {"values": [1]}
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("derived", [False, True])
 @pytest.mark.parametrize("empty", [False, True])
 def test_mutating_consumers_and_repeated_reads(
-    tmp_path: Path, policy: CachePolicy, *, derived: bool, empty: bool
+    tmp_path: Path, policy: Granularity, *, derived: bool, empty: bool
 ) -> None:
     produced = []
     acquired = []
@@ -117,7 +117,7 @@ def test_mutating_consumers_and_repeated_reads(
     @metric(
         name="leaf",
         description="Produce native nullable spatial rows",
-        cache=policy,
+        granularity=policy,
         inputs={"places": LocationDependency(provider="places", primary=True)},
         outputs={"data": output_schema()},
     )
@@ -189,7 +189,6 @@ def test_mutating_consumers_and_repeated_reads(
         )
         check(result.tables["data"], set(ids), empty=empty)
         expected_work = {
-            "off": [[{"a"}], [{"a", "b"}], [{"a", "b"}]],
             "full": [[{"a"}], [{"a", "b"}], []],
             "per_location": [[{"a"}], [{"b"}], []],
         }

@@ -12,7 +12,7 @@ from pydantic import Field
 from typing_extensions import override
 
 from lyra.contracts.interventions import AcceptedIntervention
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import CachePolicy, Granularity
 from lyra.contracts.origins import Origin
 from lyra.data.interventions import Intervention
 from lyra.runtime.execution import ExecutionOutcome, GraphExecutor
@@ -54,7 +54,7 @@ def selector_definitions(
     *,
     policy: CachePolicy = "per_location",
     target_cache: bool = True,
-    metric_cache: CachePolicy = "off",
+    metric_granularity: Granularity = "full",
     identity: Identity = DEFAULT_IDENTITY,
 ) -> tuple[dict[str, PluginDefinition], list, list]:
     events = []
@@ -159,7 +159,7 @@ def selector_definitions(
     @metric(
         name="consumer",
         description="Consume selected records",
-        cache=metric_cache,
+        granularity=metric_granularity,
         inputs={
             "source": LocationDependency(provider=Source.id),
             "places": LocationDependency(
@@ -201,13 +201,13 @@ def workload(
     *,
     policy: CachePolicy = "per_location",
     target_cache: bool = True,
-    metric_cache: CachePolicy = "off",
+    metric_granularity: Granularity = "full",
     identity: Identity = DEFAULT_IDENTITY,
 ) -> tuple[Callable[..., ExecutionOutcome], list, list]:
     definitions, events, seen = selector_definitions(
         policy=policy,
         target_cache=target_cache,
-        metric_cache=metric_cache,
+        metric_granularity=metric_granularity,
         identity=identity,
     )
     runner = LocalRunner.from_definitions(definitions)

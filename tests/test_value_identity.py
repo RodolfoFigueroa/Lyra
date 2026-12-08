@@ -89,40 +89,33 @@ def test_effective_parameter_keys_and_output_contract_independence() -> None:
         )
         order: list[str] = Field(default=["x", "y"], description="Ordered values")
 
-    keys = []
-    for policy in ("off", "full"):
+    @metric(
+        name="measure",
+        description="Measure",
+        outputs={"value": value_schema()},
+    )
+    def measure(parameters: Parameters) -> pd.DataFrame:
+        del parameters
+        pytest.fail("Identity construction invoked a handler")
 
-        @metric(
-            name="measure",
-            description="Measure",
-            cache=policy,
-            outputs={"value": value_schema()},
-        )
-        def measure(parameters: Parameters) -> pd.DataFrame:
-            del parameters
-            pytest.fail("Identity construction invoked a handler")
+    catalog = compile_live_catalog({"test": PluginDefinition(metrics=[measure])})
 
-        catalog = compile_live_catalog({"test": PluginDefinition(metrics=[measure])})
+    def key(parameters: dict, catalog: CompiledCatalog = catalog) -> str:
+        return bind_execution(
+            catalog,
+            prepare_execution(catalog, {"metric": "measure", "parameters": parameters}),
+        ).identity
 
-        def key(parameters: dict, catalog: CompiledCatalog = catalog) -> str:
-            return bind_execution(
-                catalog,
-                prepare_execution(
-                    catalog, {"metric": "measure", "parameters": parameters}
-                ),
-            ).identity
-
-        assert key({}) == key({"value": None, "order": ["x", "y"]})
-        assert key({}) != key({"order": ["y", "x"]})
-        assert len({key({"value": value}) for value in ("1", 1, True, 1.0, None)}) == 5
-        keys.append(key({}))
-        node = catalog.graph.nodes["measure"].node
-        assert node.kind == "metric"
-        node.outputs["value"].meaning = "New schema metadata"
-        assert key({}) == keys[-1]
-        node.code_revision = "2"
-        assert key({}) != keys[-1]
-    assert keys[0] == keys[1]
+    assert key({}) == key({"value": None, "order": ["x", "y"]})
+    assert key({}) != key({"order": ["y", "x"]})
+    assert len({key({"value": value}) for value in ("1", 1, True, 1.0, None)}) == 5
+    original = key({})
+    node = catalog.graph.nodes["measure"].node
+    assert node.kind == "metric"
+    node.outputs["value"].meaning = "New schema metadata"
+    assert key({}) == original
+    node.code_revision = "2"
+    assert key({}) != original
 
 
 def test_descriptor_roles_revisions_and_compact_upstream_keys() -> None:

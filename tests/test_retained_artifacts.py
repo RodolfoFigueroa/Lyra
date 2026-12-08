@@ -70,15 +70,13 @@ def test_jobs_share_values_with_local_and_survive_expiry(
     monkeypatch.setattr(runtime.jobs.connection, "ttl", Mock(return_value=-2))
     assert runtime.jobs.read_status(native.id) == running
     assert_committed(runtime.results, native.id)
-    # A restart and changed cache policy cannot remove previously published results.
-    install_definitions(
-        tmp_path, monkeypatch, {"plugin": definition(calls, cache="off")}
-    )
+    # A restart keeps previously published results available.
+    install_definitions(tmp_path, monkeypatch, {"plugin": definition(calls)})
     native = native_job(monkeypatch)
     envelope = accepted_envelope(job_id=native.id, metric="root", inputs={})
     third = worker.run_metric_task(envelope.model_dump(mode="json"))
     assert third["job_id"] not in refs
-    assert calls == [[1], [1]]
+    assert calls == [[1]]
     assert_retained(runtime.config.result_store_path, refs)
     assert not list(tmp_path.rglob("*.arrow"))
     assert database.engine.dispose.call_count >= 5
@@ -88,7 +86,7 @@ def test_jobs_share_values_with_local_and_survive_expiry(
 def test_required_publication_failure_fails_job_and_closes_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, database: Database, failure: str
 ) -> None:
-    install_definitions(tmp_path, monkeypatch, {"plugin": definition([], cache="off")})
+    install_definitions(tmp_path, monkeypatch, {"plugin": definition([])})
     native = native_job(monkeypatch)
     envelope = accepted_envelope(job_id=native.id, metric="root", inputs={})
     execute = database.execute

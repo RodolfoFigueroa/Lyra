@@ -10,7 +10,7 @@ from shapely.geometry import Point
 
 from lyra.contracts.dependencies import Dependency, LocationDependency
 from lyra.contracts.errors import MetricResultError, PluginDefinitionError
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.planning.native_bindings import bind_native_definitions
 from lyra.sdk.plugin import PluginDefinition, metric
 from lyra.sdk.results import normalize_native_result
@@ -21,8 +21,7 @@ from tests.node_declaration_helpers import Tracts
 
 
 @pytest.mark.parametrize("count", [0, 1, 2])
-@pytest.mark.parametrize("cache", ["off", "full"])
-def test_unmarked_inputs_are_unpartitioned(count: int, cache: CachePolicy) -> None:
+def test_unmarked_inputs_are_unpartitioned(count: int) -> None:
     def no_inputs() -> None:
         pass
 
@@ -42,7 +41,6 @@ def test_unmarked_inputs_are_unpartitioned(count: int, cache: CachePolicy) -> No
         description="Summary",
         inputs=inputs,
         outputs={"data": pa.DataFrameSchema({"value": column(int)}, strict=True)},
-        cache=cache,
     )((no_inputs, one_input, two_inputs)[count])
     plugin = PluginDefinition(metrics=[handler], resources={"tracts": Tracts})
     definition = plugin.declarations[0]
@@ -52,11 +50,13 @@ def test_unmarked_inputs_are_unpartitioned(count: int, cache: CachePolicy) -> No
     assert manifest.kind == "metric"
     assert manifest.scope == "unpartitioned"
     assert manifest.primary_input is None
-    assert manifest.cache == cache
+    assert manifest.granularity == "full"
 
 
-@pytest.mark.parametrize("cache", ["off", "full", "per_location"])
-def test_primary_governs_every_output_and_survives_binding(cache: CachePolicy) -> None:
+@pytest.mark.parametrize("granularity", ["full", "per_location"])
+def test_primary_governs_every_output_and_survives_binding(
+    granularity: Granularity,
+) -> None:
     def findings(main: gpd.GeoDataFrame, reference: gpd.GeoDataFrame) -> None:
         pass
 
@@ -70,7 +70,7 @@ def test_primary_governs_every_output_and_survives_binding(cache: CachePolicy) -
             "reference": LocationDependency(provider="tracts"),
         },
         outputs={"first": schema, "second": schema},
-        cache=cache,
+        granularity=granularity,
     )(findings)
     plugin = PluginDefinition(metrics=[findings], resources={"tracts": Tracts})
     bound = bind_native_definitions({"test": plugin})["test"]
@@ -78,7 +78,7 @@ def test_primary_governs_every_output_and_survives_binding(cache: CachePolicy) -
     metadata = bound.describe("findings").model_dump(mode="json")["manifest"]
     assert metadata["scope"] == "location"
     assert metadata["primary_input"] == "main"
-    assert metadata["cache"] == cache
+    assert metadata["granularity"] == granularity
     rows = pd.DataFrame(
         {"location_id": ["A", "A", "B"], "row_key": ["roof", "door", "roof"]}
     )
@@ -130,23 +130,23 @@ def test_nested_bindings_cannot_set_primary(*, provider: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    "cache", [True, False, None, 1, "FULL", "per-location", [], {}]
+    "granularity", ["off", True, False, None, 1, "FULL", "per-location", [], {}]
 )
-def test_malformed_cache_policies_fail(cache: object) -> None:
+def test_malformed_granularities_fail(granularity: object) -> None:
     def handler() -> None:
         pass
 
-    with pytest.raises(PluginDefinitionError, match="cache must"):
+    with pytest.raises(PluginDefinitionError, match="granularity must"):
         metric(
             name="bad",
             code_revision="1",
             description="Bad",
             outputs={"data": identity_schema()},
-            cache=cast("CachePolicy", cache),
+            granularity=cast("Granularity", granularity),
         )(handler)
 
 
-def test_per_location_requires_primary_and_default_cache_is_off() -> None:
+def test_per_location_requires_primary_and_default_granularity_is_full() -> None:
     def handler(main: gpd.GeoDataFrame) -> None:
         pass
 
@@ -158,7 +158,7 @@ def test_per_location_requires_primary_and_default_cache_is_off() -> None:
             description="Bad",
             inputs=options,
             outputs={"data": identity_schema()},
-            cache="per_location",
+            granularity="per_location",
         )(handler)
     options["main"] = LocationDependency(provider="tracts", primary=True)
     metric(
@@ -168,7 +168,7 @@ def test_per_location_requires_primary_and_default_cache_is_off() -> None:
         inputs=options,
         outputs={"data": identity_schema()},
     )(handler)
-    assert PluginDefinition(metrics=[handler]).declarations[0].cache == "off"
+    assert PluginDefinition(metrics=[handler]).declarations[0].granularity == "full"
 
 
 @pytest.mark.parametrize(

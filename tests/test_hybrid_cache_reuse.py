@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from lyra.contracts.accepted import PreparedExecution
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime import locations
 from lyra.runtime.execution import ExecutionOutcome, GraphExecutor
 from lyra.runtime.local import LocalRunner
@@ -72,7 +72,7 @@ class HybridState:
 def hybrid_graph(
     tmp_path: Path,
     state: HybridState,
-    policy: CachePolicy,
+    policy: Granularity,
     *,
     explicit: bool,
     derived: bool,
@@ -80,7 +80,7 @@ def hybrid_graph(
     @metric(
         name="areas",
         description="Areas",
-        cache=policy,
+        granularity=policy,
         inputs={"main": LocationDependency(provider="target", primary=True)},
         outputs={"data": schema()},
     )
@@ -117,7 +117,7 @@ def hybrid_graph(
     @metric(
         name="summary",
         description="Whole original producer binding",
-        cache="full",
+        granularity="full",
         inputs={
             "main": LocationDependency(provider="target"),
             "areas": Dependency("data", producer="areas"),
@@ -136,7 +136,7 @@ def hybrid_graph(
     @metric(
         name="comparison",
         description="Hybrid comparison",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "main": LocationDependency(provider="target", primary=True),
             "reference": LocationDependency(provider="target"),
@@ -197,7 +197,7 @@ def consumer_keys(result: ExecutionOutcome) -> dict[str | None, str]:
     )
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize(
     "mode", [(False, False), (False, True), (True, False), (True, True)]
 )
@@ -205,7 +205,7 @@ def consumer_keys(result: ExecutionOutcome) -> dict[str | None, str]:
 def test_hybrid_partial_hits(
     tmp_path: Path,
     database: Database,
-    policy: CachePolicy,
+    policy: Granularity,
     references: tuple[str, str],
     mode: tuple[bool, bool],
 ) -> None:
@@ -244,7 +244,7 @@ def test_hybrid_partial_hits(
 def check_context_changes(
     executor: GraphExecutor,
     state: HybridState,
-    policy: CachePolicy,
+    policy: Granularity,
     keys: dict[str | None, str],
     *,
     derived: bool,
@@ -270,12 +270,12 @@ def check_context_changes(
 
 
 @pytest.mark.parametrize("retain", [False, True])
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_empty_primary_skips_independent_work(
     tmp_path: Path,
     database: Database,
     monkeypatch: pytest.MonkeyPatch,
-    policy: CachePolicy,
+    policy: Granularity,
     *,
     retain: bool,
 ) -> None:
@@ -306,9 +306,9 @@ def test_empty_primary_skips_independent_work(
     assert all((result.committed_report is not None) == retain for result in results)
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_shared_consumers_and_partial_demand(
-    tmp_path: Path, database: Database, policy: CachePolicy
+    tmp_path: Path, database: Database, policy: Granularity
 ) -> None:
     state = HybridState(("x", "y"))
     runner = hybrid_graph(tmp_path, state, policy, explicit=True, derived=True)

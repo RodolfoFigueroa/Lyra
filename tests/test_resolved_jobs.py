@@ -59,7 +59,7 @@ class TransformingParameters(Parameters):
 
 def test_effective_parameters_round_trip() -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -102,7 +102,7 @@ Queued = tuple[
 
 def queued_root(seen: list[tuple], *, nullable: bool = False) -> Callable:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -144,7 +144,7 @@ def queued(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Queued]:
     monkeypatch.setattr(Provider, "resolve", sentinel)
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"location": LocationDependency(provider=Provider.id)},
         name="source",
@@ -300,7 +300,7 @@ def test_location_free_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr("lyra.sdk.locations.LocationProvider.__init__", sentinel)
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",

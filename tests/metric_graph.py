@@ -134,7 +134,7 @@ def build_workload(frames: list[pd.DataFrame], shape: Shape) -> Workload:
         pending = [frame]
 
         @metric(
-            cache="full",
+            granularity="full",
             code_revision="1",
             name=name,
             description=name,
@@ -152,7 +152,7 @@ def build_workload(frames: list[pd.DataFrame], shape: Shape) -> Workload:
 
     def add_step(name: str, parent: str, step: int) -> None:
         @metric(
-            cache="full",
+            granularity="full",
             code_revision="1",
             name=name,
             description=name,
@@ -184,7 +184,7 @@ def build_workload(frames: list[pd.DataFrame], shape: Shape) -> Workload:
 
 def _fanout_root(schema: pa.DataFrameSchema, calls: list[str]) -> Callable[..., object]:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Aggregate four branches",
@@ -212,7 +212,7 @@ def _fanout_root(schema: pa.DataFrameSchema, calls: list[str]) -> Callable[..., 
 
 def _joined_root(schema: pa.DataFrameSchema, calls: list[str]) -> Callable[..., object]:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Join three inputs",

@@ -12,7 +12,7 @@ from rq.job import JobStatus
 from typing_extensions import override
 
 from lyra.contracts.config import JobsConfig
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.resources import IOConfig
 from lyra.data.relational import StorageDescription
 from lyra.data.results import NativeOutputs
@@ -35,7 +35,7 @@ pytestmark = pytest.mark.usefixtures("database")
 
 
 def graph(
-    tmp_path: Path, events: list, fault: list[str], policy: CachePolicy
+    tmp_path: Path, events: list, fault: list[str], policy: Granularity
 ) -> GraphExecutor:
     class Support(BaseIO[IOConfig]):
         @override
@@ -51,7 +51,7 @@ def graph(
     @metric(
         name="source",
         description="Source",
-        cache=policy,
+        granularity=policy,
         inputs={"places": LocationDependency(provider="target", primary=True)},
         outputs={"data": schema()},
     )
@@ -64,7 +64,7 @@ def graph(
     @metric(
         name="consumer",
         description="Consumer",
-        cache="full",
+        granularity="full",
         inputs={
             "places": LocationDependency(provider="target", primary=True),
             "data": Dependency("data", producer="source"),
@@ -184,10 +184,9 @@ def test_policy_round_trip_retains_complete_and_partition_values(
     events: list = []
     keys = set()
     complete_key = None
-    policies: list[tuple[CachePolicy, bool]] = [
-        ("off", True),
+    policies: list[tuple[Granularity, bool]] = [
+        ("full", True),
         ("full", False),
-        ("off", True),
         ("per_location", True),
         ("full", False),
         ("per_location", False),
@@ -214,11 +213,11 @@ def test_policy_round_trip_retains_complete_and_partition_values(
     assert len(keys) == 3
 
 
-def test_downstream_hit_bypasses_off_source_and_disabled_provider(
+def test_downstream_hit_bypasses_source_and_disabled_provider(
     tmp_path: Path,
 ) -> None:
     events: list = []
-    executor = graph(tmp_path, events, [], "off")
+    executor = graph(tmp_path, events, [], "full")
     run(executor)
     events.clear()
     result = run(executor)
@@ -227,8 +226,7 @@ def test_downstream_hit_bypasses_off_source_and_disabled_provider(
         ("consumer", "cache_hit")
     ]
     run(executor, "source")
-    assert ("source", frozenset({"a", "b"})) in events
-    assert "resolve:target" in events
+    assert events == []
 
 
 def test_partial_reuse_observed_and_resources_closed(tmp_path: Path) -> None:
@@ -275,7 +273,7 @@ def test_expired_job_does_not_expire_values(
 def test_intermediate_inputs_reused_as_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    policy: CachePolicy,
+    policy: Granularity,
     *,
     failed: bool,
 ) -> None:

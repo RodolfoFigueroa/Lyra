@@ -459,7 +459,7 @@ def test_operation_publication_after_staging_cleanup(
             ),
         },
         outputs={"data": SCHEMA},
-        cache="full",
+        granularity="full",
     )
     def counts(
         seeds: gpd.GeoDataFrame,

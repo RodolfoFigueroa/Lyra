@@ -22,9 +22,11 @@ from lyra.contracts.dependencies import (
 from lyra.contracts.locations import LocationContract
 from lyra.contracts.metric_scope import (
     CachePolicy,
+    Granularity,
     OutputScope,
     primary_input,
     validate_cache,
+    validate_granularity,
 )
 from lyra.contracts.operations import OPERATION_MAPPING_ADAPTER
 from lyra.contracts.origins import Origin
@@ -200,17 +202,17 @@ class MetricManifest(_NodeManifest):
     kind: Literal["metric"] = "metric"
     scope: OutputScope = "unpartitioned"
     primary_input: str | None = None
-    cache: CachePolicy = "off"
+    granularity: Granularity = "full"
     origins: Annotated[frozenset[Origin], Field(strict=False)] = frozenset()
     private: bool = False
     outputs: dict[str, OutputMetadata] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def validate_cache_scope(self) -> Self:
-        """Return a manifest with a cache strategy eligible for its output scope.
+    def validate_metric_scope(self) -> Self:
+        """Return the manifest after validating granularity and ownership.
 
         Raises:
-            ValueError: If ownership or cache eligibility is inconsistent.
+            ValueError: If ownership or computation granularity is inconsistent.
         """
         owner = primary_input(
             {
@@ -223,7 +225,7 @@ class MetricManifest(_NodeManifest):
         if self.primary_input != owner or self.scope != scope:
             message = "Metric scope and primary input must match declared ownership"
             raise ValueError(message)
-        validate_cache(self.cache, scope)
+        validate_granularity(self.granularity, scope)
         return self
 
     @property
@@ -278,7 +280,7 @@ class LocationOperationManifest(_NodeManifest):
         Raises:
             ValueError: If the declaration is invalid.
         """
-        validate_cache(self.cache, "location")
+        validate_cache(self.cache)
         if self.canonical and len(self.location_inputs) != 1:
             message = "Canonical operations require exactly one named location input"
             raise ValueError(message)

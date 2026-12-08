@@ -22,7 +22,7 @@ def test_full_hit_bypasses_source_and_preserves_groups(
     run()
     assert ("mapping", frozenset({"a", "b"})) in events
     events.clear()
-    run(("b", "a"), {"count": 2})
+    run(("b", "a"), {"count": 2}, consumer_revision="2")
     assert events == ([] if empty else [("targets", frozenset({"shared"}))])
     assert set(zip(seen[-1].source_location_id, seen[-1].location_id, strict=True)) == (
         set() if empty else {("a", "shared"), ("b", "shared")}
@@ -69,7 +69,7 @@ def test_invalid_mapping_cannot_publish_empty_success(
         run()
     returned.clear()
     events.clear()
-    run()
+    run(consumer_revision="2")
     assert ("mapping", frozenset({"a", "b"})) in events
 
 
@@ -77,7 +77,7 @@ def test_off_executes_complete_selection(tmp_path: Path) -> None:
     run, events, _, _ = workload(tmp_path, policy="off")
     run()
     events.clear()
-    run()
+    run(consumer_revision="2")
     assert ("sources", frozenset({"a", "b"})) in events
     assert ("mapping", frozenset({"a", "b"})) in events
 
@@ -90,7 +90,7 @@ def test_target_records_follow_provider_policy(
     mapping.update(a=("shared",), b=("shared",))
     run()
     events.clear()
-    run()
+    run(consumer_revision="2")
     assert events == ([] if target_cache else [("targets", frozenset({"shared"}))])
     assert len(seen[-1]) == 2
 

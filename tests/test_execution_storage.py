@@ -10,7 +10,7 @@ import pytest
 from pydantic import Field
 from shapely.geometry import Point
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.execution import GraphExecutionError, GraphExecutor
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.metric_tables import MetricTables
@@ -49,7 +49,7 @@ def test_owned_tables_and_captured_completion(
         name="findings",
         description="Findings",
         code_revision="1",
-        cache="full",
+        granularity="full",
         inputs={"places": LocationDependency(provider="target", primary=True)},
         outputs={"a": declaration, "b": declaration},
     )
@@ -157,7 +157,8 @@ def test_operation_mapping_reuse_resolves_targets(
     runner = LocalRunner.from_definitions(
         definitions, result_store_path=tmp_path / "results.sqlite3"
     )
-    for _ in range(2):
+    for revision in ("1", "2"):
+        runner.catalog.graph.nodes["count"].node.code_revision = revision
         runner.run(
             "count", inputs={"source": {"provider": "source", "ids": ["a", "b", "c"]}}
         )
@@ -192,10 +193,7 @@ def test_operation_mapping_reuse_resolves_targets(
 
 
 @pytest.mark.usefixtures("database")
-@pytest.mark.parametrize("cache_policy", ["off", "full"])
-def test_cache_policy_and_trusted_write_validation(
-    tmp_path: Path, cache_policy: CachePolicy
-) -> None:
+def test_full_reuse_and_trusted_write_validation(tmp_path: Path) -> None:
     checks = []
     calls = []
 
@@ -212,7 +210,6 @@ def test_cache_policy_and_trusted_write_validation(
         description="Total",
         code_revision="1",
         outputs={"total": declaration},
-        cache=cache_policy,
     )
     def total() -> pd.DataFrame:
         calls.append(True)
@@ -225,19 +222,20 @@ def test_cache_policy_and_trusted_write_validation(
     runner.run("total", inputs={})
     assert checks == [True]  # A trusted write must not rerun producer checks.
     runner.run("total", inputs={})
-    assert len(calls) == (1 if cache_policy == "full" else 2)
+    assert len(calls) == 1
     assert len(checks) == len(calls)  # Each fresh output runs the check exactly once.
 
 
-@pytest.mark.parametrize("policy", ["off", "full"])
 @pytest.mark.parametrize("empty", [False, True])
 def test_unpartitioned_terminal_retention(
-    database: Database, tmp_path: Path, policy: CachePolicy, *, empty: bool
+    database: Database, tmp_path: Path, *, empty: bool
 ) -> None:
     calls = []
 
     @metric(
-        name="terminal", description="Terminal", outputs={"total": RESULT}, cache=policy
+        name="terminal",
+        description="Terminal",
+        outputs={"total": RESULT},
     )
     def terminal() -> pd.DataFrame:
         calls.append(True)
@@ -263,7 +261,7 @@ def test_unpartitioned_terminal_retention(
     pd.testing.assert_frame_equal(
         frames["total"], first.outputs["total"].astype({"total": "Int64"})
     )
-    assert len(calls) == (2 if policy == "off" else 1)
+    assert len(calls) == 1
     assert len(database.rows["stored_results"]) == 1
     key = first.completions[0].computations[0][1]
     saved = MetricTables(SQLiteStore(tmp_path / "values.sqlite")).lookup(
@@ -275,7 +273,10 @@ def test_unpartitioned_terminal_retention(
     assert not database.rows.get("stored_partitions")
 
     @metric(
-        name="terminal", description="Terminal", outputs={"total": RESULT}, cache="off"
+        name="terminal",
+        description="Terminal",
+        outputs={"total": RESULT},
+        granularity="full",
     )
     def terminal_off() -> pd.DataFrame:
         return terminal()
@@ -311,7 +312,7 @@ def test_invalid_unpartitioned_outputs_never_publish(
         name="invalid",
         description="Invalid",
         outputs={"a": RESULT, "b": RESULT},
-        cache="full",
+        granularity="full",
     )
     def invalid() -> dict:
         frame = pd.DataFrame({"total": [1]})
@@ -332,13 +333,13 @@ def test_invalid_unpartitioned_outputs_never_publish(
     assert not database.rows.get("stored_results")
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("spatial", [False, True])
 @pytest.mark.parametrize("empty_partition", [False, True])
 def test_scoped_computation_publication(
     database: Database,
     tmp_path: Path,
-    policy: CachePolicy,
+    policy: Granularity,
     *,
     spatial: bool,
     empty_partition: bool,
@@ -349,7 +350,7 @@ def test_scoped_computation_publication(
     @metric(
         name="scoped",
         description="Scoped",
-        cache=policy,
+        granularity=policy,
         inputs={"places": LocationDependency(provider="target", primary=True)},
         outputs={"a": declaration, "b": declaration},
     )
@@ -396,8 +397,6 @@ def test_scoped_computation_publication(
         [frozenset({"a", "b"}), frozenset({"c"})]
         if policy == "per_location"
         else [frozenset({"a", "b"}), frozenset({"b", "c"})]
-        if policy == "full"
-        else [frozenset({"a", "b"})] + [frozenset({"b", "c"})] * 3
     )
     assert len({result.metadata.job_id for result in results}) == 6
     # Retention must store each computation once, with no assembled value copy.
@@ -469,14 +468,14 @@ class ContextParameters(MetricParameters):
 
 @pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_scoped_shared_context_and_parameters(
-    database: Database, tmp_path: Path, policy: CachePolicy
+    database: Database, tmp_path: Path, policy: Granularity
 ) -> None:
     calls = []
 
     @metric(
         name="contextual",
         description="Contextual",
-        cache=policy,
+        granularity=policy,
         inputs={
             "places": LocationDependency(provider="target", primary=True),
             "reference": LocationDependency(provider="target"),

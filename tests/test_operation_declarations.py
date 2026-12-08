@@ -63,7 +63,7 @@ def test_positional_source_and_discovery(
     declaration = bound.declarations[0]
     assert declaration.primary_input == "sources"
     assert declaration.scope == "location"
-    assert declaration.cache == cache
+    assert declaration.operation_cache == cache
     assert declaration.parameters is Parameters
     assert declaration.target == Places.id
     assert declaration.outputs == {}

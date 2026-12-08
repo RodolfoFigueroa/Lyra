@@ -31,7 +31,9 @@ def test_managed_atomic_success(
 ) -> None:
     calls = []
 
-    @metric(name="total", description="Total", outputs={"total": RESULT}, cache="full")
+    @metric(
+        name="total", description="Total", outputs={"total": RESULT}, granularity="full"
+    )
     def total() -> pd.DataFrame:
         # Handlers must never execute under a storage publication transaction.
         assert not database.in_transaction

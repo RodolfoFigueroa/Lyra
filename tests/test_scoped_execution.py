@@ -127,7 +127,7 @@ def test_bindings_retain_scope_through_chain_and_reuse(
     free_calls: list[str] = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="free",
         description="Free",
@@ -138,7 +138,7 @@ def test_bindings_retain_scope_through_chain_and_reuse(
         return value_frame()
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={
             "location": LocationDependency(provider="example:areas_block"),
@@ -157,7 +157,7 @@ def test_bindings_retain_scope_through_chain_and_reuse(
         return support
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={
             "lots": LocationDependency(provider="example:areas_block"),
@@ -187,7 +187,7 @@ def test_bindings_retain_scope_through_chain_and_reuse(
         return data
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source_lot",
         description="Lot source",
@@ -203,7 +203,7 @@ def test_bindings_retain_scope_through_chain_and_reuse(
         return source(location, parameters, support)
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="middle_other",
         description="Mixed inputs",
@@ -229,7 +229,7 @@ def test_bindings_retain_scope_through_chain_and_reuse(
         return middle(lots, ignored, parameters, data, other)
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={
             "blocks": LocationDependency(provider="example:areas_block"),
@@ -350,7 +350,7 @@ def test_bindings_retain_scope_through_chain_and_reuse(
 
 def test_automatic_scoped_forwarding_and_producer_defaults() -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={
             "location": LocationDependency(provider="example:areas_block"),
@@ -365,7 +365,7 @@ def test_automatic_scoped_forwarding_and_producer_defaults() -> None:
         return value_frame()
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={
             "location": LocationDependency(provider="example:areas_block"),

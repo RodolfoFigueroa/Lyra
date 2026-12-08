@@ -48,7 +48,7 @@ def test_complete_hit_precedes_acquisition(
     @metric(
         name="complete",
         description="Complete",
-        cache="full",
+        granularity="full",
         inputs={
             "places": LocationDependency(provider="target", primary=location_scoped),
             "value": Dependency("value", producer="source"),
@@ -123,7 +123,6 @@ def test_downstream_hit_bypasses_uncached_dependency(
         name="source",
         description="Source",
         outputs={"value": RESULT},
-        cache="full" if intermediate else "off",
         inputs={"places": LocationDependency(provider="target")},
     )
     def source(
@@ -141,7 +140,6 @@ def test_downstream_hit_bypasses_uncached_dependency(
     @metric(
         name="complete",
         description="Complete",
-        cache="off" if intermediate else "full",
         outputs={"value": RESULT},
         inputs={
             "places": LocationDependency(provider="target"),
@@ -163,6 +161,8 @@ def test_downstream_hit_bypasses_uncached_dependency(
     assert runner.run("complete", inputs=empty).tables["value"].total.tolist() == [1]
     assert calls == ["source", ()]
     broken = True
+    if intermediate:
+        runner.catalog.graph.nodes["complete"].node.code_revision = "2"
     runner.run("complete", inputs=empty)
     assert calls == (["source", (), ()] if intermediate else ["source", ()])
     with pytest.raises(GraphExecutionError, match=failure):
@@ -179,7 +179,7 @@ def test_publication_race_uses_fresh_output_in_current_run(
         name="source",
         description="Concurrent producer",
         outputs={"value": RESULT},
-        cache="full",
+        granularity="full",
     )
     def source() -> pd.DataFrame:
         return pd.DataFrame({"total": [next(values)]})
@@ -218,7 +218,12 @@ def test_hit_checks_output_names_against_current_declaration(tmp_path: Path) -> 
     calls = []
 
     def run(name: str) -> RunResult:
-        @metric(name="count", description="Count", cache="full", outputs={name: RESULT})
+        @metric(
+            name="count",
+            description="Count",
+            granularity="full",
+            outputs={name: RESULT},
+        )
         def count() -> pd.DataFrame:
             calls.append(name)
             return pd.DataFrame({"total": [1]})

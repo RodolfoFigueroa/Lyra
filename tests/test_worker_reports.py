@@ -53,7 +53,9 @@ def test_worker_local_and_development_report_parity(
 ) -> None:
     calls = []
 
-    @metric(name="root", description="Root", outputs={"answer": VALUES}, cache="full")
+    @metric(
+        name="root", description="Root", outputs={"answer": VALUES}, granularity="full"
+    )
     def root(*, parameters: Parameters, context: RunContext) -> pd.DataFrame:
         calls.append((context.job_id, parameters.value))
         return pd.DataFrame(

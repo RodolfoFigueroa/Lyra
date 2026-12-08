@@ -12,7 +12,7 @@ from lyra.contracts.errors import (
     ExecutionPersistenceError,
     LocationInputUnavailableError,
 )
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.provider_scope import RecordReferences
 from lyra.contracts.results import LocationInputDescription
 from lyra.runtime.execution import GraphExecutionError, GraphExecutor
@@ -45,7 +45,7 @@ pytestmark = pytest.mark.usefixtures("database", "worker_state")
 
 
 def definitions(
-    events: list, *, cache: bool, metric_cache: CachePolicy = "off"
+    events: list, *, cache: bool, metric_granularity: Granularity = "full"
 ) -> dict[str, PluginDefinition]:
     class Places(LocationProvider):
         id = "places"
@@ -68,7 +68,7 @@ def definitions(
 
     @metric(
         name="count",
-        cache=metric_cache,
+        granularity=metric_granularity,
         description="Independent reference inputs with no primary",
         inputs={
             "left": LocationDependency(provider="places"),
@@ -113,6 +113,7 @@ def test_direct_references(
         == "Captured places"
     )
     events.clear()
+    runner.catalog.graph.nodes["count"].node.code_revision = "2"
     run("count", inputs=inputs)
     assert bool(events) is not cache
     del runner
@@ -208,7 +209,7 @@ def test_worker_input_publication_failure(
 @pytest.mark.parametrize("empty", [False, True])
 def test_resolved_native_capture(tmp_path: Path, *, empty: bool) -> None:
     local = LocalRunner.from_definitions(
-        definitions([], cache=False, metric_cache="full")
+        definitions([], cache=False, metric_granularity="full")
     )
     catalog = local.catalog
     contract = catalog.provider_registry["places"].contract.reference
@@ -238,7 +239,7 @@ def test_complete_hit_restores_inputs_without_geometry(
 ) -> None:
     events: list = []
     path = tmp_path / "reuse.sqlite"
-    plugins = definitions(events, cache=False, metric_cache="full")
+    plugins = definitions(events, cache=False, metric_granularity="full")
     inputs = {
         "left": {"provider": "places", "ids": ["a", "b"]},
         "right": {"provider": "places", "ids": ["shared"]},
@@ -287,7 +288,7 @@ def test_skipped_input_inventory(
     @metric(
         name="skipped",
         description="Empty primary",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "primary": LocationDependency(provider="places", primary=True),
             "reference": LocationDependency(provider="places"),

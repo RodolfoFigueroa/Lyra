@@ -1,6 +1,7 @@
 """Partition reuse preserves requested owners, shared context, and completion."""
 
 from pathlib import Path
+from typing import Literal
 from unittest.mock import Mock, patch
 
 import geopandas as gpd
@@ -9,10 +10,11 @@ import pandera.pandas as pa
 import pytest
 from shapely.geometry import Point
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.execution import GraphExecutionError, GraphExecutor
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.locations import LocationResolver
+from lyra.runtime.planning.discovery import Discovery
 from lyra.runtime.planning.preparation import prepare_execution
 from lyra.runtime.result_store import ResultStore
 from lyra.runtime.results import RunResult
@@ -58,7 +60,7 @@ def test_partial_reuse(
     @metric(
         name="partial",
         description="Partial",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "places": LocationDependency(provider="target", primary=True),
             "reference": LocationDependency(provider="source"),
@@ -83,17 +85,9 @@ def test_partial_reuse(
         return {"a": frame} if broken else {"a": frame, "b": frame.copy()}
 
     definitions = provider_execution_definitions([])
-    target = definitions["providers"].resources["target_binding"]
-    assert issubclass(target, LocationProvider)
-    original = target.resolve
-
-    def resolve(self: LocationProvider, ids: list[str]) -> gpd.GeoDataFrame:
-        acquisitions.append(frozenset(ids))
-        return original(self, ids)
-
-    monkeypatch.setattr(target, "resolve", resolve)
-    monkeypatch.setattr(target, "cache", policies[1])
+    _trace_acquisitions(definitions, monkeypatch, acquisitions, cache=policies[1])
     definitions["partial"] = PluginDefinition(metrics=[partial])
+
     runner = LocalRunner.from_definitions(
         definitions, result_store_path=tmp_path / "values"
     )
@@ -137,6 +131,7 @@ def test_partial_reuse(
         (zero, set()),
     ):
         _assert_result(result, owners - empty_owners, owners)
+    _compare_fresh(runner, second)
     broken = True
     with pytest.raises(GraphExecutionError):
         run(["b", "d"])
@@ -147,6 +142,44 @@ def test_partial_reuse(
     calls.clear()
     run(["b"], refs=["a"])
     _assert_work(calls, {"b"}, {"a"})
+
+
+def _trace_acquisitions(
+    definitions: dict[str, PluginDefinition],
+    monkeypatch: pytest.MonkeyPatch,
+    acquisitions: list,
+    *,
+    cache: bool,
+) -> None:
+    target = definitions["providers"].resources["target_binding"]
+    assert issubclass(target, LocationProvider)
+    original = target.resolve
+
+    def resolve(self: LocationProvider, ids: list[str]) -> gpd.GeoDataFrame:
+        acquisitions.append(frozenset(ids))
+        return original(self, ids)
+
+    monkeypatch.setattr(target, "resolve", resolve)
+    monkeypatch.setattr(target, "cache", cache)
+
+
+def _compare_fresh(runner: LocalRunner, second: RunResult) -> None:
+    fresh_executor = GraphExecutor(runner.catalog, Mock())
+    fresh = fresh_executor.execute(
+        prepare_execution(
+            runner.catalog,
+            {
+                "metric": "partial",
+                "inputs": {
+                    "places": {"provider": "target", "ids": ["b", "c"]},
+                    "reference": {"provider": "source", "ids": ["a", "b", "c"]},
+                },
+            },
+        )
+    )
+    assert fresh.outputs.keys() == second.tables.keys()
+    for name, expected in fresh.outputs.items():
+        assert_logical_equal(second.tables[name], expected)
 
 
 def _assert_work(
@@ -210,7 +243,7 @@ def test_each_fresh_miss_batch_is_validated_once(
     @metric(
         name="sample",
         description="Sample requested owners",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "places": LocationDependency(provider="target", primary=True),
             "reference": LocationDependency(provider="source"),
@@ -280,7 +313,7 @@ def test_prepared_partial_hit_materializes_only_missing_route_targets(
     @metric(
         name="sample",
         description="Compute routed partitions",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "places": LocationDependency(provider="source", primary=True),
             "targets": LocationDependency(operation="map_places").bind(
@@ -339,21 +372,29 @@ def test_prepared_partial_hit_materializes_only_missing_route_targets(
 
 @pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_prepared_subset_keeps_complete_and_partitioned_compute_scopes(
-    tmp_path: Path, policy: CachePolicy
+    tmp_path: Path, policy: Granularity
 ) -> None:
     computed = []
+
+    options: dict[Literal["granularity"], Granularity] = (
+        {"granularity": "per_location"} if policy == "per_location" else {}
+    )
 
     @metric(
         name="findings",
         description="Emit one row per supplied owner",
         inputs={"main": LocationDependency(provider="target", primary=True)},
-        cache=policy,
         outputs={"rows": schema()},
+        **options,
     )
     def findings(main: gpd.GeoDataFrame) -> pd.DataFrame:
         computed.append(set(main.location_id))
         return pd.DataFrame(
-            {"location_id": main.location_id, "row_key": "one", "value": 1}
+            {
+                "location_id": main.location_id,
+                "row_key": "one",
+                "value": len(main) if policy == "full" else 1,
+            }
         )
 
     definitions = provider_execution_definitions([])
@@ -369,10 +410,15 @@ def test_prepared_subset_keeps_complete_and_partitioned_compute_scopes(
             "inputs": {"main": {"provider": "target", "ids": ["a", "b"]}},
         },
     )
+    assert Discovery(runner.catalog).inspect("findings").metric.granularity == policy
+    assert executor.validate_plan(request).granularity == policy
     original = runner.catalog.implementations["subset"].prepare_resolved_invocation(
         "findings", dict(executor.acquire_sources(request))
     )
-    reduced = original.select_primary("main", frozenset({"b"}))
-    assert executor.execute(reduced).outputs["rows"].location_id.tolist() == ["b"]
+    for owner in ("b", "a"):
+        reduced = original.select_primary("main", frozenset({owner}))
+        table = executor.execute(reduced).outputs["rows"]
+        assert table.location_id.tolist() == [owner]
+        assert table.value.tolist() == [2 if policy == "full" else 1]
     assert set(executor.execute(original).outputs["rows"].location_id) == {"a", "b"}
     assert computed == ([{"a", "b"}] if policy == "full" else [{"b"}, {"a"}])

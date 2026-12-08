@@ -36,7 +36,7 @@ def runner(
         name="measurement",
         description="One measurement per location",
         code_revision=revision,
-        cache="per_location",
+        granularity="per_location",
         inputs={"places": LocationDependency(provider="source", primary=True)},
         outputs={"rows": declaration},
     )

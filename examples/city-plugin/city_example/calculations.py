@@ -30,7 +30,7 @@ def calculate_maintenance(
         One row per street, including zero workload for streets above the threshold.
     """
     result = lengths.merge(conditions, on="street_id", validate="one_to_one")
-    result["needs_maintenance"] = result["condition_score"] < threshold
+    result["needs_maintenance"] = (result["condition_score"] < threshold).astype(bool)
     result["maintenance_length_m"] = result["length_m"].where(
         result["needs_maintenance"], 0.0
     )

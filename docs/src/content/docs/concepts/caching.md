@@ -6,7 +6,7 @@ contentPlan: concepts/caching
 sidebar: { label: "How Persistent Caching Works" }
 ---
 
-Lyra saves final outputs from local runs and worker jobs in SQLite. A saved result doesn’t prove that Lyra skipped a calculation: each node’s cache policy controls reuse. Caching defaults to `off`; `full` and eligible `per_location` declarations allow reuse when computation identities match.
+Lyra saves final outputs from local runs and worker jobs in SQLite. Lyra can reuse complete metric values when their computation identities match. The metric’s granularity determines what counts as a complete value.
 
 ## Reuse tables across executions
 
@@ -32,26 +32,26 @@ A shared input contains its complete bound selection. Each dependent partition i
 
 ### Complete and per-location computations
 
-The cache policy determines whether a key identifies a complete computation or one location’s computation. Both `off` and `full` cover the complete selection initially bound to the calculation. Selections A/B/C and A/B/D have different keys. A consumer selecting only A still depends on the complete upstream computation.
+The default metric granularity, `"full"`, covers the complete selection initially bound to the calculation. Selections A/B/C and A/B/D have different keys. A consumer selecting only A still depends on the complete upstream computation.
 
 `per_location` assigns a key to each primary location, qualified by its provider scope. That key includes applicable dependencies and complete shared inputs. Operations partition by source location; metrics partition by the locations in their primary input. Running several partitions in one handler call doesn’t change their keys.
 
 For `per_location`, Lyra computes only primary partitions without saved values and combines them with retained partitions. Related dependencies supply groups for those missing primary locations. Independent reference inputs and unpartitioned dependencies remain complete.
 
-An upstream producer with `off` or `full` caching keeps its complete original selection. The consumer can receive fewer groups without narrowing that producer’s computation.
+An upstream metric with full granularity keeps its complete original selection. The consumer can receive fewer groups without narrowing that producer’s computation.
 
-## Choose a cache policy
+## Choose computation granularity
 
-Choose a cache policy on each declaration. Lyra accepts these settings and validates them before acquiring resources:
+Lyra validates these declarations before acquiring resources.
 
-| Declaration | Accepted `cache` values | Default |
+| Declaration | Accepted values | Default |
 | --- | --- | --- |
-| Metric with a primary location input | `"off"`, `"full"`, `"per_location"` | `"off"` |
-| Metric without a primary input | `"off"`, `"full"` | `"off"` |
-| Operation | `"off"`, `"full"`, `"per_location"` | `"off"` |
-| Provider | `False`, `True` | `False` |
+| Metric `granularity` with a primary input | `"full"`, `"per_location"` | `"full"` |
+| Metric `granularity` without a primary input | `"full"` | `"full"` |
+| Operation `cache` | `"off"`, `"full"`, `"per_location"` | `"off"` |
+| Provider `cache` | `False`, `True` | `False` |
 
-Mark exactly one metric location input `primary=True` to assign output rows to its locations. The marker doesn’t enable caching or promise independent computation. An operation’s sole source is automatically primary.
+Mark exactly one metric location input `primary=True` to assign output rows to its locations. Declare computation granularity separately. An operation’s sole source is automatically primary.
 
 Each primary partition contains the output rows for one primary location. Choose `per_location` only if adding or removing other primary locations cannot change that partition’s result. The handler’s miss batch must pass every declared check on its own, and its rows must still satisfy those checks when combined with retained partitions. Uniqueness of `(location_id, row_key)` meets this requirement. Use `full` when a code must be unique across all selected locations. This promise includes dependencies and complete shared context. Lyra trusts your declaration without running independence proofs.
 
@@ -63,7 +63,7 @@ For an operation with a target selector, the independence promise covers selecti
 
 ## Overlapping selections
 
-Overlapping requests can reuse the partitions they share. Consider a registered `block_area` metric with a primary `blocks` input and `cache="per_location"`. Starting with an empty store, request A/B, then B/C twice:
+Overlapping requests can reuse the partitions they share. Consider a registered `block_area` metric with a primary `blocks` input and `granularity="per_location"`. Starting with an empty store, request A/B, then B/C twice:
 
 ```python
 first = runner.run(
@@ -85,19 +85,18 @@ Lyra combines the handler’s output with retained partitions to return each com
 
 The table shows which records each handler needs. Row order and the number of handler calls can vary.
 
-With `cache="full"` and an initially empty store, the second call computes the complete B/C selection; the third reuses it. With `cache="off"`, each invoked computation receives its complete bound selection.
+With the default `granularity="full"`, the second call computes B/C together and the third reuses that complete result.
 
 A partial comparison may need only C’s records and related area, but independent reference inputs remain complete. If the references select X/Y, both reference locations and their areas remain available. Changing those references to X/Z changes the comparison keys.
 
-For an upstream producer with an original A/B/C selection, the policy determines how much work it can skip:
+For an upstream metric originally bound to A/B/C, granularity determines the work needed to supply C.
 
-| Upstream policy | Work for a consumer that needs only C |
+| Metric granularity | Work for a consumer that needs only C |
 | --- | --- |
-| `off` | Compute A/B/C |
 | `full` | Reuse the complete A/B/C computation, or compute A/B/C on a miss |
 | `per_location` | Reuse C, or compute C on a miss |
 
-The consumer receives C’s related groups under every policy. Independent references and unpartitioned dependencies still supply their complete context.
+The consumer receives C’s related groups at either granularity. Independent references and unpartitioned dependencies still supply their complete context.
 
 ## Store and validate cached results
 
@@ -109,7 +108,7 @@ When reading stored values, Lyra restores declared types and geometry CRS, inclu
 
 Damaged required data causes an integrity error. Lookup doesn’t fabricate an empty result or rerun a handler to repair it.
 
-The first successful publication owns the stored rows for a key. Downstream metrics and the local caller receive the validated rows their invocation computed. If concurrent handlers produce different values for the same identity, a later retained read returns the first committed rows. An invoked `off` node executes even when its value is retained. Disabling caching preserves stored values, while repeated references within one graph can share that run’s validated results.
+The first successful publication owns the stored rows for a key. Downstream metrics and the local caller receive the validated rows their invocation computed. If concurrent handlers produce different values for the same identity, a later retained read returns the first committed rows. Repeated references within one graph can share that run’s validated results.
 
 Metric publication commits all newly computed partitions from one successful
 invocation together, including every named output, completion record, and retained
@@ -121,7 +120,7 @@ they do not mark the failed metric as complete.
 
 ## Keep cached results current
 
-Your plugin must return the same logical values and membership for the same identity and effective inputs, even with caching off. Represent differences that affect outputs through declared identities or effective parameters.
+Your plugin must return the same logical values and membership for the same identity and effective inputs. Represent differences that affect outputs through declared identities or effective parameters.
 
 The optional `code_revision` token identifies an implementation. Omission and `None` have the same stable identity. Lyra preserves nonblank string tokens exactly: `"2"` and `"02"` differ.
 

@@ -52,7 +52,7 @@ def test_diamond_multi_output_identity_and_job_local_reuse(
         plain = plain.iloc[:0]
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="leaf",
         description="leaf",
@@ -63,7 +63,7 @@ def test_diamond_multi_output_identity_and_job_local_reuse(
         return plain
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="source",
@@ -76,7 +76,7 @@ def test_diamond_multi_output_identity_and_job_local_reuse(
         return {"places": spatial, "counts": table}
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="left",
         description="left",
@@ -93,7 +93,7 @@ def test_diamond_multi_output_identity_and_job_local_reuse(
         return copied
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="right",
         description="right",
@@ -111,7 +111,7 @@ def test_diamond_multi_output_identity_and_job_local_reuse(
         return table
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -130,7 +130,7 @@ def test_diamond_multi_output_identity_and_job_local_reuse(
         return {"summary": a, "details": b}
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="unused",
         description="unused",
@@ -172,7 +172,7 @@ def test_effective_arguments_control_reuse() -> None:
     calls: list[str] = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="source",
@@ -183,7 +183,7 @@ def test_effective_arguments_control_reuse() -> None:
         return value_frame()
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="middle",
         description="middle",
@@ -195,7 +195,7 @@ def test_effective_arguments_control_reuse() -> None:
         return table
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -224,7 +224,7 @@ def test_spatial_arguments_forward_unchanged_and_distinguish_invocations() -> No
     locations: list[gpd.GeoDataFrame] = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={
             "location": LocationDependency(provider="test:units"),
@@ -238,7 +238,7 @@ def test_spatial_arguments_forward_unchanged_and_distinguish_invocations() -> No
         return value_frame()
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={
             "location": LocationDependency(provider="test:units"),
@@ -291,7 +291,7 @@ def test_deep_failures_stop_execution_and_next_run_starts_fresh(failure: str) ->
     original = RuntimeError("source unavailable")
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="leaf",
         description="leaf",
@@ -305,7 +305,7 @@ def test_deep_failures_stop_execution_and_next_run_starts_fresh(failure: str) ->
         return None if broken and failure == "result" else value_frame()
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="middle",
         description="middle",
@@ -318,7 +318,7 @@ def test_deep_failures_stop_execution_and_next_run_starts_fresh(failure: str) ->
         return table
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="early",
         description="early",
@@ -329,7 +329,7 @@ def test_deep_failures_stop_execution_and_next_run_starts_fresh(failure: str) ->
         return value_frame()
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -389,7 +389,7 @@ def test_context_identity_and_job_association() -> None:
         return context
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="source",
@@ -401,7 +401,7 @@ def test_context_identity_and_job_association() -> None:
         return value_frame()
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -422,7 +422,7 @@ def test_context_identity_and_job_association() -> None:
 
 def test_source_can_be_execution_root() -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="source",
@@ -446,7 +446,7 @@ def test_same_output_from_distinct_producers_executes_and_reuses() -> None:
     calls = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="first",
         description="First",
@@ -457,7 +457,7 @@ def test_same_output_from_distinct_producers_executes_and_reuses() -> None:
         return pd.DataFrame({"value": [1]})
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="second",
         description="Second",
@@ -468,7 +468,7 @@ def test_same_output_from_distinct_producers_executes_and_reuses() -> None:
         return pd.DataFrame({"value": [2]})
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="consumer",
         description="Consumer",

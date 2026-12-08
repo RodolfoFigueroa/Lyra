@@ -88,7 +88,7 @@ def operation(
                 "kind",
                 "scope",
                 "primary_input",
-                "cache",
+                "granularity",
                 "outputs",
                 "private",
                 "origins",

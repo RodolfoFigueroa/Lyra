@@ -81,7 +81,10 @@ def test_shared_cross_plugin_resource_and_fresh_runs(
         resource_config={"files": ResourceConfig(config={"path": path})},
     )
     with caplog.at_level(logging.INFO):
-        for _ in range(2):
+        for count in range(2):
+            runner.catalog.graph.nodes["resource_source"].node.code_revision = str(
+                count
+            )
             assert runner.run("resource_root", inputs={}).tables[
                 "answer"
             ].value.tolist() == ["hello"]

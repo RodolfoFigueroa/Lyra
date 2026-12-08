@@ -133,7 +133,7 @@ def chain(
     consumer = metric(
         name="consumer",
         description="Consume chain",
-        cache="per_location",
+        granularity="per_location",
         inputs=inputs,
         outputs={"data": schema()},
     )(handler)
@@ -159,13 +159,16 @@ def chain(
         ids: tuple[str, ...] = ("a", "b", "c"),
         count: int = 2,
         *,
+        root_revision: str = "1",
         interventions: list[Intervention] | None = None,
     ) -> ExecutionOutcome:
+        node = "outer" if mode == "branch" else "consumer"
+        runner.catalog.graph.nodes[node].node.code_revision = root_revision
         return executor.execute(
             prepare_execution(
                 runner.catalog,
                 {
-                    "metric": "outer" if mode == "branch" else "consumer",
+                    "metric": node,
                     "parameters": {"count": count},
                     "inputs": {
                         "source" if explicit else "places": {
@@ -314,7 +317,7 @@ def test_separate_branch_still_acquires_required_sources(
     run, events, _ = chain(tmp_path, policy, mode="branch")
     run()
     events.clear()
-    run()
+    run(root_revision="2")
     assert ("sources", frozenset({"a", "b", "c"})) in events
     assert ("outer", frozenset({"a", "b", "c"})) in events
     assert not any(name in {"first", "second", "consumer"} for name, _ in events)

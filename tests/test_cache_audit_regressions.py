@@ -47,9 +47,9 @@ def test_off_mapping_has_no_unneeded_storage(
         tmp_path, WorkloadOptions(policy="off", derived=derived, retain_result=retain)
     )
     mapping.update(a=("t",), b=())
-    for _ in range(2):
+    for count in range(2):
         events.clear()
-        result = run(ids)
+        result = run(ids, consumer_revision=str(count))
         assert (result.committed_report is not None) == retain
         assert ("mapping", frozenset(ids)) in events if ids else not events
         assert set(seen[-1].location_id) == ({"t"} if ids else set())
@@ -59,7 +59,7 @@ def test_off_mapping_has_no_unneeded_storage(
         if r["node_id"] in {"consumer", "derived"}
     ]
     assert {r["node_id"] for r in metric_rows} == (
-        {"derived" if derived else "consumer"} if retain else set()
+        {"derived" if derived else "consumer"}
     )
     metric_keys = {r["value_key"] for r in metric_rows}
     assert not [
@@ -75,24 +75,28 @@ def test_operation_policy_round_trip(tmp_path: Path, database: Database) -> None
     partitions = set()
     sequence: list[tuple[CachePolicy, bool]] = [
         ("off", True),
-        ("full", True),
+        ("full", False),
         ("full", False),
         ("off", True),
         ("per_location", True),
         ("full", False),
         ("per_location", False),
     ]
-    for policy, executes in sequence:
+    for index, (policy, executes) in enumerate(sequence):
         run, events, seen, mapping = configured_workload(
             tmp_path, WorkloadOptions(policy=policy)
         )
         mapping.update(a=("t",), b=())
-        run()
+        run(consumer_revision=str(index))
         assert (("mapping", frozenset({"a", "b"})) in events) == executes
         assert set(
             zip(seen[-1].source_location_id, seen[-1].location_id, strict=True)
         ) == {("a", "t")}
-        keys = {r["value_key"] for r in database.rows.get("stored_results", [])}
+        keys = {
+            r["value_key"]
+            for r in database.rows.get("stored_results", [])
+            if r["node_id"] == "mapping"
+        }
         assert retained <= keys
         if policy == "full" and not complete:
             complete = keys
@@ -109,7 +113,7 @@ def test_full_reuses_mapping_retained_for_downstream_cache(
     database: Database,
 ) -> None:
     run, _, _, mapping = configured_workload(
-        tmp_path, WorkloadOptions(policy="off", metric_cache="full")
+        tmp_path, WorkloadOptions(policy="off", metric_granularity="full")
     )
     mapping.update(a=("t",), b=())
     run()
@@ -138,7 +142,7 @@ def test_prepared_metric_hit_needs_only_supplied_records(
     run, events, seen, mapping = configured_workload(
         tmp_path,
         WorkloadOptions(
-            policy=policy, derived=True, independent=True, metric_cache="full"
+            policy=policy, derived=True, independent=True, metric_granularity="full"
         ),
     )
     mapping.update(a=("t",), b=())
@@ -164,7 +168,7 @@ def test_metric_hit_resolves_only_the_missing_correspondence(
         WorkloadOptions(
             policy="per_location",
             independent=True,
-            metric_cache="full",
+            metric_granularity="full",
             derived=prepared,
         ),
     )
@@ -215,7 +219,7 @@ def test_shared_mapping_retention_upgrades_without_execution(
     cached = metric(
         name="cached",
         description="Cached consumer",
-        cache="full",
+        granularity="full",
         inputs={"places": LocationDependency(provider=Places.id)},
         outputs={"data": SCHEMA},
     )(leaf)
@@ -252,7 +256,8 @@ def test_shared_mapping_retention_upgrades_without_execution(
         },
         result_store_path=tmp_path / "values.sqlite",
     )
-    for _ in range(2):
+    for count in range(2):
+        runner.catalog.graph.nodes["root"].node.code_revision = str(count)
         events.clear()
         result = runner.run(
             "root", inputs={"source": {"provider": Places.id, "ids": ["a", "b"]}}
@@ -296,7 +301,7 @@ def test_derived_empty_primary_skips_other_membership(
     @metric(
         name="root",
         description="Empty derived primary",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "source": LocationDependency(provider=Places.id),
             "shared": LocationDependency(operation="unused").bind(

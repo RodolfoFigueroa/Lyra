@@ -126,7 +126,7 @@ def test_registration_execution_and_inspection_are_independent() -> None:
     assert again.accepted is not None
     assert again.accepted.request.parameters == {}
     runner.run("root")
-    assert seen == [{"nested": {"tags": ["bound"]}, "options": {}}] * 4
+    assert seen == [{"nested": {"tags": ["bound"]}, "options": {}}] * 3
 
 
 def test_job_construction_captures_accepted_metadata() -> None:

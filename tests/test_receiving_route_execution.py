@@ -18,6 +18,7 @@ from lyra.runtime.provider_records import ProviderRecords
 from lyra.runtime.results import ResultStore
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk.parameters import MetricParameters
+from tests.frame_assertions import assert_logical_equal
 from tests.geoparquet_integration_helpers import assert_remote_outputs
 from tests.receiving_route_helpers import Trace, definitions, request
 from tests.retrieval_client_helpers import NativeAPI, native_api
@@ -67,6 +68,7 @@ def test_receiving_routes_and_root_routes(binding: str, *, development: bool) ->
     assert len({id(value) for _, value in trace.events}) == 1
 
     # The same canonical chain is also valid directly at the root boundary.
+    runner.catalog.graph.nodes["producer"].node.code_revision = "2"
     direct = run("producer", inputs=original["inputs"], parameters={"weights": [3]})
     assert direct.tables["rows"].value.tolist() == [30, 30, 30]
     scope = direct.metadata.outputs["rows"].owner_scope
@@ -147,8 +149,9 @@ def test_accepted_route_defaults_and_cache_survive_handler_mutation(
     first = executor.execute(plan)
     trace.parameters.clear()
     trace.events.clear()
+    runner.catalog.graph.nodes["root"].node.code_revision = "2"
     second = executor.execute(plan)
-    pd.testing.assert_frame_equal(first.outputs["total"], second.outputs["total"])
+    assert_logical_equal(first.outputs["total"], second.outputs["total"])
     assert second.outputs["total"].total.tolist() == [90]
     assert trace.parameters == []
     assert "measure" not in [name for name, _ in trace.events]

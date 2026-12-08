@@ -103,7 +103,7 @@ def test_metric_fidelity_reaches_consumer(
     calls = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="Source",
@@ -114,7 +114,7 @@ def test_metric_fidelity_reaches_consumer(
         return produced
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="consumer",
         description="Consumer",
@@ -169,7 +169,7 @@ def scoped_plugin(
     @metric(
         name=name,
         description="Scoped acceptance values",
-        cache="full",
+        granularity="full",
         inputs={"places": LocationDependency(provider=scope.provider_id, primary=True)},
         outputs={"rows": scoped_schema()},
     )

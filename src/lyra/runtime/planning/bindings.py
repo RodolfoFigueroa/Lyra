@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from lyra.contracts.accepted import AcceptedSource, PreparedExecution
     from lyra.contracts.interventions import AcceptedIntervention
     from lyra.contracts.locations import LocationContractReference
+    from lyra.contracts.metric_scope import Granularity
     from lyra.contracts.origins import Origin
     from lyra.contracts.plugins import NodeManifest
     from lyra.runtime.native_inputs import NativeLocationInput
@@ -149,7 +150,7 @@ class BoundInvocation:
     primary_input: str | None
     identity: str
     descriptor: ComputationIdentity
-    per_location: bool
+    granularity: Granularity
     outputs: Mapping[str, str]
 
     report_token: object = field(default_factory=object, compare=False, repr=False)
@@ -167,6 +168,11 @@ class BoundInvocation:
         descriptor = deepcopy(self.descriptor)
         object.__setattr__(self, "_key_descriptor", descriptor)
         object.__setattr__(self, "original_key", descriptor.key)
+
+    @property
+    def per_location(self) -> bool:
+        """Whether primary locations can be computed independently."""
+        return self.granularity == "per_location"
 
     def computation_key(self, groups: frozenset[str] | None = None) -> str:
         """Return a canonical key using compact references to named inputs."""
@@ -414,6 +420,11 @@ class _Binder:
             key: self.edge_use((name, scope), resolve, bindings, edge, f"inputs.{key}")
             for key, edge in self.catalog.graph.dependencies[name].items()
         }
+        granularity = (
+            node.granularity
+            if node.kind == "metric"
+            else ("per_location" if node.cache == "per_location" else "full")
+        )
         descriptor = ComputationIdentity(
             kind="metric" if node.kind == "metric" else "operation",
             node_id=name,
@@ -422,7 +433,7 @@ class _Binder:
             parameters=effective,
             primary_input=node.primary_input,
             computation_scope="per_location"
-            if node.cache == "per_location"
+            if granularity == "per_location"
             else "complete",
             inputs={key: value.identity for key, value in locations.items()}
             | {
@@ -447,7 +458,7 @@ class _Binder:
             node.primary_input,
             descriptor.key,
             descriptor,
-            node.cache == "per_location",
+            granularity,
             MappingProxyType({key: node.inputs[key].output for key in dependencies}),
         )
         return replace(invocation, identity=invocation.demand().identity)

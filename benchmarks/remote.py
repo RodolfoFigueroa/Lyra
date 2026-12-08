@@ -87,9 +87,11 @@ class BoundWorkerSuite:
 
 
 class ReceivingWorkerSuite:
-    """Execute serialized receiving routes and persist outputs with caches off."""
+    """Execute serialized receiving routes against a fresh result store."""
 
-    version = "1"
+    version = "2"
+    number = 1
+    warmup_time = 0
     params: ClassVar[list[int]] = [1, 1000]
     param_names: ClassVar[list[str]] = ["rows"]
 

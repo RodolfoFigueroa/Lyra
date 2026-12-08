@@ -57,7 +57,7 @@ The requested metric returns all its declared outputs. Intermediate tables remai
 
 ## Reuse tables across executions
 
-Enable a node’s cache policy to allow reuse across runs. Lyra saves required final outputs automatically, regardless of cache policy. [How persistent caching works](../caching/) explains when reuse skips a handler and what preparation still requires.
+Lyra can reuse a complete metric computation across runs. Lyra saves required final outputs automatically, regardless of cache policy. [How persistent caching works](../caching/) explains when reuse skips a handler and what preparation still requires.
 
 ## Stop at the first failure
 

@@ -40,7 +40,7 @@ def test_location_reports_and_resource_cleanup(
         name="measure",
         description="Measure places",
         private=private,
-        cache="per_location",
+        granularity="per_location",
         inputs={"places": LocationDependency(provider="target", primary=True)},
         outputs={"data": schema()},
     )
@@ -119,7 +119,7 @@ def test_changed_declarations_preserve_reports_and_detached_operation_details(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "retained.sqlite"
-    definitions, events, _ = selector_definitions(metric_cache="full")
+    definitions, events, _ = selector_definitions(metric_granularity="full")
     runner = LocalRunner.from_definitions(definitions, result_store_path=path)
     inputs = {"source": {"provider": "sources", "ids": ["a", "b"]}}
     original = runner.run("consumer", inputs=inputs)

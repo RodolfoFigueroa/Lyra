@@ -145,7 +145,6 @@ def workload(
         return pd.DataFrame({"count": [len(location)]})
 
     @metric(
-        cache=options.cache,
         name="left",
         code_revision=options.consumer_revision,
         description="Left",
@@ -156,7 +155,6 @@ def workload(
         return consume(location, "left")
 
     @metric(
-        cache=options.cache,
         name="right",
         code_revision=options.consumer_revision,
         description="Right",
@@ -167,7 +165,6 @@ def workload(
         return consume(location, "right")
 
     @metric(
-        cache=options.cache,
         name="root",
         code_revision=options.consumer_revision,
         description="Root",

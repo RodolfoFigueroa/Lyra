@@ -124,7 +124,7 @@ def workload(
         name="root",
         description="Consume correspondences",
         code_revision="1",
-        cache="off",
+        granularity="full",
         inputs={
             "seed": LocationDependency(provider=Sources.id),
             "chosen": LocationDependency(
@@ -201,13 +201,10 @@ def test_managed_operations_round_trip(
         assert len(native.mock_calls) == calls_before_submission
         execute_queued(runtime, monkeypatch, values, len(set(ids)))
     assert seen == (
-        (["selector", "mapping"] if selected else ["mapping"])
-        * (2 if policy == "full" else 4)
-        if ids
-        else []
+        (["selector", "mapping"] if selected else ["mapping"]) * 2 if ids else []
     )
-    assert native.to_pyarrow_batches.call_count == (4 if ids else 0)
-    assert native.disconnect.call_count == (4 if ids else 0)
+    assert native.to_pyarrow_batches.call_count == (2 if ids else 0)
+    assert native.disconnect.call_count == (2 if ids else 0)
 
 
 def execute_queued(
@@ -262,7 +259,7 @@ def test_selector_identity_precedes_acquisition(change: str) -> None:
                     },
                     target_provider=str(node.target),
                     target_selector=node.target_selector,
-                    cache=node.cache,
+                    cache=node.operation_cache,
                 )(undecorated(node.function))
                 for node in definitions["operations"].declarations
             ]

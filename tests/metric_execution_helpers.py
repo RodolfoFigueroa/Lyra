@@ -8,6 +8,7 @@ import pandera.pandas as pa
 from pandera.engines.geopandas_engine import Geometry
 from shapely.geometry import Point
 
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.arguments import PreparedResolvedInvocation
 from lyra.runtime.execution import GraphExecutor
 from lyra.runtime.local import LocalRunner
@@ -63,12 +64,14 @@ def declaration(
     outputs: dict[str, pa.DataFrameSchema],
     *,
     primary: bool = True,
+    granularity: Granularity = "full",
     dependencies: dict[str, Dependency] | None = None,
 ) -> Callable:
     return metric(
         name="findings",
         description="Findings",
         code_revision="1",
+        granularity=granularity,
         inputs={
             "main": LocationDependency(provider="tracts", primary=primary),
             "reference": LocationDependency(provider="tracts"),

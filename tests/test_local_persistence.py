@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -67,13 +67,12 @@ def test_paths_are_captured_lazily(
 
 @pytest.mark.parametrize("private", [False, True])
 @pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("cache", ["full", "off"])
 def test_consecutive_runs_retain_distinct_detached_results(
-    *, private: bool, empty: bool, cache: Literal["full", "off"], database: Database
+    *, private: bool, empty: bool, database: Database
 ) -> None:
     calls = []
     runner = LocalRunner.from_definitions(
-        {"test": definition(calls, cache=cache, private=private, empty=empty)}
+        {"test": definition(calls, private=private, empty=empty)}
     )
     run = runner.run_development if private else runner.run
     first = run("root")
@@ -98,7 +97,7 @@ def test_consecutive_runs_retain_distinct_detached_results(
     assert first.metadata.job_id != second.metadata.job_id
     assert second.metadata.parameters == {"items": [1]}
     assert second.tables["answer"].value.tolist() == ([] if empty else [1])
-    assert len(calls) == (1 if cache == "full" else 2)
+    assert len(calls) == (1)
     with SQLiteStore(second.metadata.store_path) as store:
         description, saved_report, tables = ResultDescriptions(store).read_complete(
             first.metadata.job_id
@@ -115,7 +114,7 @@ def test_consecutive_runs_retain_distinct_detached_results(
 def test_required_publication_failure_closes_store(
     failure: str, monkeypatch: pytest.MonkeyPatch, database: Database, *, private: bool
 ) -> None:
-    runner = LocalRunner.from_definitions({"test": definition([], cache="off")})
+    runner = LocalRunner.from_definitions({"test": definition([])})
     writer = {
         "setup": SQLiteStore,
         "value": MetricTables,
@@ -142,7 +141,7 @@ def test_required_publication_failure_closes_store(
     assert not provenance.execution.succeeded
 
 
-def test_disabling_cache_preserves_retained_results(
+def test_different_parameters_preserve_retained_results(
     tmp_path: Path, database: Database
 ) -> None:
     calls = []
@@ -152,9 +151,9 @@ def test_disabling_cache_preserves_retained_results(
     )
     first = enabled.run("root")
     disabled = LocalRunner.from_definitions(
-        {"test": definition(calls, cache="off")}, result_store_path=path
+        {"test": definition(calls)}, result_store_path=path
     )
-    second = disabled.run("root")
+    second = disabled.run("root", parameters={"items": [2]})
     assert len(calls) == 2
     third = enabled.run("root")
     assert len(calls) == 2

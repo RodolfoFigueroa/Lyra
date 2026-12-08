@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import Point
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.native_inputs import NativeLocationInput
 from lyra.runtime.planning.preparation import prepare_execution
 from lyra.sdk import Dependency, Input, LocationDependency, metric
@@ -15,12 +15,12 @@ from lyra.sdk.storage_schema import empty_frame
 from tests.metric_execution_helpers import declaration, schema, setup
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("binding_style", ["matching", "explicit", "renamed"])
 @pytest.mark.parametrize("references", [("x", "y"), ("a", "b")])
 @pytest.mark.parametrize("zero_rows", [False, True])
 def test_related_selection_and_complete_independent_uses(
-    policy: CachePolicy,
+    policy: Granularity,
     binding_style: str,
     references: tuple[str, ...],
     *,
@@ -50,7 +50,7 @@ def test_related_selection_and_complete_independent_uses(
         name="producer",
         description="Measurements with independent context",
         code_revision="1",
-        cache=policy,
+        granularity=policy,
         inputs={
             primary_name: LocationDependency(provider="tracts", primary=True),
             "shared": LocationDependency(provider="tracts"),
@@ -67,6 +67,7 @@ def test_related_selection_and_complete_independent_uses(
 
     @declaration(
         {"data": schema()},
+        granularity="per_location",
         dependencies={"measurements": related, "references": independent},
     )
     def findings(

@@ -73,8 +73,8 @@ Bind a [dependency](../../concepts/graphs/) by its producer name and named outpu
 
 Set `private=True` on an intermediate metric to exclude it from public discovery and submissions. Lyra still executes private metrics as dependencies. To test a private metric, call `runner.run_development()` with its name and [named ID selections](../../use/local-execution/#supply-id-selections).
 
-## Choose a cache policy
+## Choose computation granularity
 
-Mark one location input `primary=True` to [assign output rows to its locations](../outputs/#declare-location-ownership). This leaves caching off. Choose `cache="full"` to reuse a computation for the complete selected input set.
+Mark one location input `primary=True` to [assign output rows to its locations](../outputs/#declare-location-ownership). By default, `granularity="full"` computes the complete bound selection, even when a consumer needs rows for only one location.
 
-Choose `cache="per_location"` only if each primary location’s result is independent of the other primary locations in the batch. The [cache policy examples](../../concepts/caching/#overlapping-selections) explain which locations the handler receives when selections overlap.
+Choose `granularity="per_location"` only if each primary location’s result is independent of the other primary locations in the batch. With other effective inputs fixed, each location must produce the same rows whether evaluated alone or in a batch. The [overlapping selection examples](../../concepts/caching/#overlapping-selections) explain which locations the handler receives when selections overlap.

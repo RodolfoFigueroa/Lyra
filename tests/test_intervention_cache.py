@@ -71,7 +71,7 @@ def test_partition_reuse_depends_on_complete_effective_shared_input(
     @metric(
         name="comparison",
         description="Compare each place with a complete reference selection",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "places": LocationDependency(provider=Survey.id, primary=True),
             "references": LocationDependency(provider=Reference.id),

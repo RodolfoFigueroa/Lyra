@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from lyra.contracts.accepted import PreparedExecution
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.execution import GraphExecutor
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.location_inputs import InputBindings
@@ -26,12 +26,12 @@ pytestmark = pytest.mark.usefixtures("database")
 
 
 @pytest.mark.parametrize("main_ids", [("a", "b"), ("a", "b", "c")])
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize("references", [("x", "y"), ("a", "b")])
 def test_dependency_demand(
     tmp_path: Path,
-    policy: CachePolicy,
+    policy: Granularity,
     references: tuple[str, str],
     main_ids: tuple[str, ...],
     *,
@@ -45,7 +45,7 @@ def test_dependency_demand(
     @metric(
         name="areas",
         description="Areas",
-        cache=policy,
+        granularity=policy,
         inputs={"main": LocationDependency(provider="target", primary=True)},
         outputs={"data": schema()},
     )
@@ -53,13 +53,13 @@ def test_dependency_demand(
         ids = set(main.location_id)
         calls.append(ids)
         producer_calls.append(ids)
-        # Full/off output deliberately depends on the complete bound batch.
+        # Full output deliberately depends on the complete bound batch.
         return rows(ids, 1 if policy == "per_location" else len(ids))
 
     @metric(
         name="summary",
         description="Whole batch context",
-        cache="full",
+        granularity="full",
         inputs={"main": LocationDependency(provider="target")},
         outputs={"data": SCHEMA},
     )
@@ -70,7 +70,7 @@ def test_dependency_demand(
     @metric(
         name="independent",
         description="Non-primary binding",
-        cache=policy,
+        granularity=policy,
         inputs={
             "main": LocationDependency(provider="target"),
             "reference": LocationDependency(provider="target", primary=True),
@@ -94,7 +94,7 @@ def test_dependency_demand(
     @metric(
         name="comparison",
         description="Compare areas",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "main": LocationDependency(provider="target", primary=True),
             "reference": LocationDependency(provider="target"),

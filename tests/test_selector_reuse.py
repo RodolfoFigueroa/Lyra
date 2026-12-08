@@ -34,7 +34,7 @@ def test_complete_hits_skip_selection(
     assert not any(event[0] == "exact" for event in events)
     expected = seen[-1]
     events.clear()
-    run(tuple(reversed(ids)))
+    run(tuple(reversed(ids)), parameters={"metric_count": 3})
     assert callbacks(events) == []
     assert seen[-1] == expected
     assert [event for event in events if event[0] == "exact"] == (
@@ -84,7 +84,9 @@ def test_miss_queries_complete_batch_even_with_retained_records(
 def test_downstream_hit_bypasses_all_acquisition(
     tmp_path: Path, *, target_cache: bool
 ) -> None:
-    run, events, _ = workload(tmp_path, metric_cache="full", target_cache=target_cache)
+    run, events, _ = workload(
+        tmp_path, metric_granularity="full", target_cache=target_cache
+    )
     run()
     events.clear()
     run(parameters={"metric_count": 2})
@@ -163,7 +165,7 @@ def test_candidate_records_support_later_exact_requests(
 def test_effective_target_controls_selector_hits_and_empty_groups(
     tmp_path: Path, policy: CachePolicy
 ) -> None:
-    run, events, seen = workload(tmp_path, policy=policy, metric_cache="full")
+    run, events, seen = workload(tmp_path, policy=policy, metric_granularity="full")
     ids = ("a", "empty")
     target = Intervention(id="plan", revision="1", catalog="targets", remove=["x", "y"])
     source = replace(target, catalog="sources")

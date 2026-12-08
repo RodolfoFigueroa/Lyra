@@ -20,9 +20,11 @@ from pydantic import TypeAdapter
 from lyra.contracts.errors import PluginDefinitionError
 from lyra.contracts.metric_scope import (
     CachePolicy,
+    Granularity,
     OutputScope,
     primary_input,
     validate_cache,
+    validate_granularity,
 )
 from lyra.contracts.origins import Origin
 from lyra.contracts.outputs import OutputMetadata
@@ -126,7 +128,8 @@ class NodeDefinition:
     origins: frozenset[Origin] = frozenset()
     private: bool = False
     canonical: bool = False
-    cache: CachePolicy = "off"
+    operation_cache: CachePolicy = "off"
+    granularity: Granularity = "full"
 
     @property
     def primary_input(self) -> str | None:
@@ -140,7 +143,7 @@ class NodeDefinition:
 
 
 class _MetricOptions(TypedDict, total=False):
-    cache: CachePolicy
+    granularity: Granularity
     inputs: Mapping[str, Dependency | LocationDependency]
     origins: Sequence[Origin]
     private: bool
@@ -168,7 +171,7 @@ def metric(
     Raises:
         PluginDefinitionError: If unsupported options are supplied.
     """
-    if options.keys() - {"inputs", "origins", "private", "cache"}:
+    if options.keys() - {"inputs", "origins", "private", "granularity"}:
         message = "Unsupported metric options"
         raise PluginDefinitionError(message)
     return _declare(
@@ -179,7 +182,7 @@ def metric(
         inputs=options.get("inputs", {}),
         origins=options.get("origins", ()),
         private=options.get("private", False),
-        cache=options.get("cache", "off"),
+        granularity=options.get("granularity", "full"),
     )
 
 
@@ -224,6 +227,7 @@ def location_operation(
 
 
 class _DeclarationOptions(TypedDict, total=False):
+    granularity: Granularity
     cache: CachePolicy
     target: str
     target_selector: Callable[..., object] | None
@@ -295,6 +299,7 @@ def _compile_definition(
                 "Operations require one provider source with a concrete requirement"
             )
             raise ValueError(message)
+        validate_cache(spec.options.get("cache", "off"))
         owned = {key: replace(value, primary=True) for key, value in owned.items()}
         parameters = _operation_arguments(
             spec.name, function, spec.options.get("target_selector")
@@ -309,14 +314,11 @@ def _compile_definition(
             raise ValueError(message)
     if parameters is not None:
         build_parameter_schema(spec.name, parameters)
-    validate_cache(
-        spec.options.get("cache", "off"),
-        "location" if primary_input(owned) else "unpartitioned",
-    )
+    owner = primary_input(owned)
     compiled = {key: compile_output(schema) for key, schema in spec.outputs.items()}
     if target is None:
-        owner = primary_input(owned)
         scope = "location" if owner is not None else "unpartitioned"
+        validate_granularity(spec.options.get("granularity", "full"), scope)
         for schema, _ in compiled.values():
             validate_metric_output(schema, scope)
     for output_name in compiled:
@@ -352,7 +354,8 @@ def _compile_definition(
         ),
         private=spec.options.get("private", False),
         canonical=spec.options.get("canonical", False),
-        cache=spec.options.get("cache", "off"),
+        granularity=spec.options.get("granularity", "full"),
+        operation_cache=spec.options.get("cache", "off"),
     )
     _validate_capabilities(definition)
     return definition
@@ -502,7 +505,7 @@ class PluginDefinition:
                     target_provider=declaration.target,
                     has_target_selector=declaration.target_selector is not None,
                     primary_input=declaration.primary_input,
-                    cache=declaration.cache,
+                    cache=declaration.operation_cache,
                 )
             else:
                 manifest = MetricManifest(
@@ -512,7 +515,7 @@ class PluginDefinition:
                     private=declaration.private,
                     scope=declaration.scope,
                     primary_input=declaration.primary_input,
-                    cache=declaration.cache,
+                    granularity=declaration.granularity,
                 )
             implementations[declaration.name] = NodeImplementation(
                 declaration.function,

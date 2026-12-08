@@ -97,7 +97,7 @@ def provider_execution_definitions(
         return {key: (key,) for key in places.location_id}
 
     @metric(
-        cache="full",
+        granularity="full",
         name="count",
         code_revision="1",
         description="Count values",
@@ -117,7 +117,7 @@ def provider_execution_definitions(
         return pd.DataFrame({"total": [int(places.value.sum())]})
 
     @metric(
-        cache="full",
+        granularity="full",
         name="derived",
         code_revision="1",
         description="Forward derived records",

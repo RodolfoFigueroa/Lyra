@@ -8,7 +8,7 @@ import pandas as pd
 import pandera.pandas as pa
 import pytest
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.execution import GraphExecutor
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.native_inputs import NativeLocationInput
@@ -29,7 +29,7 @@ from tests.metric_execution_helpers import schema
 
 @pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_derived_primary_selects_the_same_sources_for_native_and_planned_execution(
-    policy: CachePolicy,
+    policy: Granularity,
 ) -> None:
     @location_operation(
         name="owners",
@@ -43,7 +43,7 @@ def test_derived_primary_selects_the_same_sources_for_native_and_planned_executi
     @metric(
         name="count_sources",
         description="Count sources contributing to an owner",
-        cache=policy,
+        granularity=policy,
         inputs={
             "source": LocationDependency(provider=Places.id),
             "owner": LocationDependency(operation="owners", primary=True).bind(
@@ -101,11 +101,11 @@ def test_derived_primary_selects_the_same_sources_for_native_and_planned_executi
     assert actual.completions == expected.completions
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("demand", [("B",), ("A", "B"), ()])
 @pytest.mark.parametrize("chain", [False, True])
 def test_related_operation_groups(
-    policy: CachePolicy, demand: tuple[str, ...], *, chain: bool
+    policy: Granularity, demand: tuple[str, ...], *, chain: bool
 ) -> None:
     seen = []
 
@@ -141,7 +141,7 @@ def test_related_operation_groups(
         name="measure",
         description="Related measurements",
         code_revision="1",
-        cache=policy,
+        granularity=policy,
         inputs={
             "main": LocationDependency(provider=Places.id, primary=True),
             "references": binding,
@@ -167,6 +167,7 @@ def test_related_operation_groups(
 
     @metric(
         name="root",
+        granularity="per_location",
         description="Consumer",
         code_revision="1",
         inputs={
@@ -199,7 +200,7 @@ def test_related_operation_groups(
     outcome = GraphExecutor(runner.catalog, Mock()).execute(invocation)
     assert set(outcome.outputs["data"].location_id) == set(demand)
     owners = set(demand) if policy == "per_location" else {"A", "B"}
-    if owners:
+    if demand and owners:
         pairs = {
             (source, target)
             for source in owners
@@ -223,7 +224,7 @@ def test_hybrid_summary_retains_complete_context(ids: tuple[str, ...]) -> None:
         name="areas",
         description="Areas",
         code_revision="1",
-        cache="per_location",
+        granularity="per_location",
         inputs={"main": LocationDependency(provider=Places.id, primary=True)},
         outputs={"data": schema()},
     )
@@ -249,6 +250,7 @@ def test_hybrid_summary_retains_complete_context(ids: tuple[str, ...]) -> None:
 
     @metric(
         name="root",
+        granularity="per_location",
         description="Flags",
         code_revision="1",
         inputs={
@@ -283,7 +285,7 @@ def test_hybrid_summary_retains_complete_context(ids: tuple[str, ...]) -> None:
     reduced = invocation.select_primary("main", demand)
     outcome = GraphExecutor(runner.catalog, Mock()).execute(reduced)
     assert set(outcome.outputs["data"].location_id) == set(demand)
-    assert seen == [set(ids)]
+    assert seen == ([set(ids)] if demand else [])
     permuted = replace(
         invocation,
         parameters=None,
@@ -299,8 +301,8 @@ def test_hybrid_summary_retains_complete_context(ids: tuple[str, ...]) -> None:
         assert changed.select_primary("main", demand).identity != reduced.identity
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
-def test_operation_primary_keeps_every_incoming_owner_pair(policy: CachePolicy) -> None:
+@pytest.mark.parametrize("policy", ["full", "per_location"])
+def test_operation_primary_keeps_every_incoming_owner_pair(policy: Granularity) -> None:
     seen = []
 
     @location_operation(
@@ -318,7 +320,7 @@ def test_operation_primary_keeps_every_incoming_owner_pair(policy: CachePolicy) 
         name="measure",
         description="Target owners",
         code_revision="1",
-        cache=policy,
+        granularity=policy,
         inputs={"targets": LocationDependency(provider=Places.id, primary=True)},
         outputs={"data": schema()},
     )
@@ -336,6 +338,7 @@ def test_operation_primary_keeps_every_incoming_owner_pair(policy: CachePolicy) 
 
     @metric(
         name="root",
+        granularity="per_location",
         description="Source comparison",
         code_revision="1",
         inputs={

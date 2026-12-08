@@ -111,7 +111,7 @@ Use the receiving-route benchmarks to measure conversions at dependency inputs:
 | `ReceivingExecutionSuite` | Direct forwarding or an explicit typed filter before conversion | Execute the prepared graph, including acquisition and all handlers; exclude request preparation |
 | `ReceivingWorkerSuite` | An explicit typed filter before conversion | Revalidate the serialized accepted request, execute the graph, and persist the result |
 
-Both suites use 1 or 1,000 source records and in-process providers with caching off. These workloads start their measurement history at version 1 because receiving routes have no pre-repair baseline.
+Both suites use 1 or 1,000 source records and in-process providers with caching off. The worker suite uses one execution per sample with warmup disabled so that every measurement includes the metric handlers.
 
 Fixtures use deterministic data and repeatable handlers. In-process providers and queue services keep external acquisition offline, so benchmarks need no live services or credentials.
 
@@ -218,7 +218,7 @@ Use these benchmarks to compare execution and retrieval when requested locations
 | Partial | Compute locations 0–99 | Request locations 50–149; compute missing locations 100–149 |
 | Invalidated | Compute locations 0–99, then change the root metric’s code revision | Request locations 0–99 with the new revision |
 
-The direct graph contains one per-location metric. The hybrid graph adds an operation that maps each source to one target. It also includes an unpartitioned count over fixed reference records X/Y, with `cache="full"`. Changing the root revision leaves upstream identities unchanged.
+The direct graph contains one per-location metric. The hybrid graph adds an operation that maps each source to one target. It also includes an unpartitioned count over fixed reference records X/Y, with `granularity="full"`. Changing the root revision leaves upstream identities unchanged.
 
 Timing includes request acceptance, cache lookup, handlers, publication, and result assembly. Setup prepares the request and cache state before timing begins.
 

@@ -61,7 +61,7 @@ def test_overlapping_requests_compute_only_missing_sources(
         expected.add(("c", "shared"))
     assert pairs(seen[-1]) == expected
     events.clear()
-    result = run(("c", "b"))
+    result = run(("c", "b"), consumer_revision="2")
     assert [
         (o.node, o.outcome)
         for o in result.provenance.execution.observations
@@ -97,7 +97,7 @@ def test_invalid_fresh_groups_preserve_previous_completions(
         if row["node_id"] == "mapping"
     ] == before
     events.clear()
-    run()
+    run(consumer_revision="2")
     assert events == [("targets", frozenset({"shared"}))]
     assert pairs(seen[-1]) == {("b", "shared")}
     events.clear()

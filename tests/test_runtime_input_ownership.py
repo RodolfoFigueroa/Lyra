@@ -167,7 +167,8 @@ def test_provider_and_consumers_share_scope_and_isolate_records(
     retained: list[gpd.GeoDataFrame] = []
 
     runner = runner_fixture(failure, events, instances, retained)
-    for _ in range(2):
+    for count in range(2):
+        runner.catalog.graph.nodes["root"].node.code_revision = str(count)
         events.clear()
         retained.clear()
         if failure is None:

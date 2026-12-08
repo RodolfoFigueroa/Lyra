@@ -304,7 +304,7 @@ def test_operation_stages_only_for_a_needed_selector(
         name="highest",
         description="Maximum selected integer",
         code_revision="1",
-        cache="full",
+        granularity="full",
         inputs={
             "seeds": LocationDependency(provider=Sources.id),
             "other": LocationDependency(provider=Sources.id),

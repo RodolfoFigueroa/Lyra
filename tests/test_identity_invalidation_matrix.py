@@ -65,7 +65,7 @@ def definitions(
     @metric(
         name="block_value",
         description="Block value",
-        cache="per_location",
+        granularity="per_location",
         inputs={"places": LocationDependency(provider="blocks", primary=True)},
         outputs={"result": schema()},
         origins=[Origin(id="raster", revision="2" if change == "raster" else "1")],
@@ -77,7 +77,7 @@ def definitions(
     @metric(
         name="tract_value",
         description="Tract value",
-        cache="per_location",
+        granularity="per_location",
         inputs={"places": LocationDependency(provider="tracts", primary=True)},
         outputs={"result": schema()},
     )
@@ -88,7 +88,7 @@ def definitions(
     @metric(
         name="block_dependent",
         description="Dependent block value",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "places": LocationDependency(provider="blocks", primary=True),
             "data": Dependency("result", producer="block_value"),
@@ -102,7 +102,7 @@ def definitions(
     @metric(
         name="uses",
         description="Distinct uses",
-        cache="full",
+        granularity="full",
         inputs={
             "left": LocationDependency(provider="blocks"),
             "right": LocationDependency(provider="blocks"),

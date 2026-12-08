@@ -12,6 +12,7 @@ from lyra.contracts.jobs import JobEnvelope
 from lyra.runtime.execution import GraphExecutionError
 from lyra.runtime.local import LocalRunner
 from lyra.server import worker
+from tests.frame_assertions import assert_logical_equal
 from tests.queue_helpers import read_retained
 from tests.submission_execution_helpers import definitions, submit
 from tests.worker_graph_integration_helpers import install_definitions, native_job
@@ -96,7 +97,7 @@ def test_submission_native_round_trip(
         assert read_retained(key).metadata.outputs == local.metadata.outputs
         for output, frame in local.tables.items():
             pd.testing.assert_frame_equal(tables[output], frame.convert_dtypes())
-            pd.testing.assert_frame_equal(development.tables[output], frame)
+            assert_logical_equal(development.tables[output], frame)
         assert original == envelope.model_dump(mode="json")
     if ids:
         assert_lifecycles(events, routed=provider == "source")
@@ -106,8 +107,8 @@ def test_submission_native_round_trip(
 
 def assert_lifecycles(events: list, *, routed: bool) -> None:
     opened = [resource for event, resource in events if event == "open"]
-    assert len(opened) == 4
-    assert len({id(resource) for resource in opened}) == 4
+    assert len(opened) == 2
+    assert len({id(resource) for resource in opened}) == 2
     assert all(not resource.open for resource in opened)
     for resource in opened:
         lifecycle = [event for event, instance in events if instance is resource]

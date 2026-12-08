@@ -61,7 +61,7 @@ def test_nested_ownership_table_conversion_and_reuse(
     trace = []
 
     @native_metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="records",
         description="Records",
@@ -101,7 +101,7 @@ def test_nested_ownership_table_conversion_and_reuse(
         return {key: (key,) for key in source.location_id}
 
     @native_metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="consume",
         description="Consume",
@@ -128,7 +128,7 @@ def test_nested_ownership_table_conversion_and_reuse(
     )
 
     @native_metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -308,7 +308,7 @@ def test_shared_provider_local_and_worker(
         return {key: (key,) for key in source.location_id}
 
     @native_metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"location": LocationDependency(provider=Provider.id)},
         name="consume",
@@ -321,7 +321,7 @@ def test_shared_provider_local_and_worker(
         return pd.DataFrame({"value": [len(location)]})
 
     @native_metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -418,7 +418,7 @@ def test_operation_parameters_content_and_run_owned_results(*, empty: bool) -> N
 
     def consumer(name: str, count: int) -> Callable[[gpd.GeoDataFrame], pd.DataFrame]:
         @native_metric(
-            cache="full",
+            granularity="full",
             code_revision="1",
             inputs={"location": LocationDependency(provider=f"example:places{count}")},
             name=name,
@@ -436,7 +436,7 @@ def test_operation_parameters_content_and_run_owned_results(*, empty: bool) -> N
     consume_two = consumer("consume_two", 2)
 
     @native_metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -511,7 +511,7 @@ def test_preparation_failure_and_next_run_start_fresh() -> None:
         return {key: (key,) for key in source.location_id}
 
     @native_metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"location": LocationDependency(provider=Places.id)},
         name="consume",
@@ -525,7 +525,7 @@ def test_preparation_failure_and_next_run_start_fresh() -> None:
         return value_frame()
 
     @native_metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -646,7 +646,7 @@ def test_empty_selection_never_acquires_provider(
         return {key: (key,) for key in source.location_id}
 
     @native_metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Empty root selection",

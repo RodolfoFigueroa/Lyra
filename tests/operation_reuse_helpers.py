@@ -9,7 +9,7 @@ import geopandas as gpd
 import pandas as pd
 from typing_extensions import override
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import CachePolicy, Granularity
 from lyra.runtime.execution import ExecutionOutcome, GraphExecutor
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.planning.preparation import prepare_execution
@@ -32,7 +32,7 @@ class WorkloadOptions:
     policy: CachePolicy = "full"
     derived: bool = False
     independent: bool = False
-    metric_cache: CachePolicy = "off"
+    metric_granularity: Granularity = "full"
     retain_result: bool = False
 
 
@@ -54,7 +54,10 @@ def configured_workload(
 ) -> tuple[Callable[..., ExecutionOutcome], list, list, dict]:
     target_cache, policy = options.target_cache, options.policy
     derived, independent = options.derived, options.independent
-    metric_cache, retain_result = options.metric_cache, options.retain_result
+    metric_granularity, retain_result = (
+        options.metric_granularity,
+        options.retain_result,
+    )
     events = []
     seen = []
     mapping = {}
@@ -99,7 +102,7 @@ def configured_workload(
 
     @metric(
         name="consumer",
-        cache=metric_cache,
+        granularity=metric_granularity,
         description="Consume target records",
         inputs={"places": LocationDependency(provider=Target.id)},
         outputs={"result": SCHEMA},
@@ -110,7 +113,7 @@ def configured_workload(
 
     @metric(
         name="derived",
-        cache=metric_cache,
+        granularity=metric_granularity,
         description="Consume explicitly bound operation records",
         inputs={
             "source": LocationDependency(provider=Source.id),
@@ -142,6 +145,7 @@ def configured_workload(
         parameters: dict | None = None,
         *,
         prepared: bool = False,
+        consumer_revision: str = "1",
     ) -> ExecutionOutcome:
         request = {
             "metric": "derived" if derived else "consumer",
@@ -154,6 +158,9 @@ def configured_workload(
         }
         if parameters is not None:
             request["parameters"] = parameters
+        runner.catalog.graph.nodes[
+            request["metric"]
+        ].node.code_revision = consumer_revision
         plan = prepare_execution(runner.catalog, request)
         if prepared:
             plugin = runner.catalog.implementations["test"]

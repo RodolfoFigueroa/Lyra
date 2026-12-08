@@ -133,7 +133,7 @@ The arrows show required data, not parallel execution: Lyra executes dependencie
    from maintenance_metric import plugin as direct_plugin
 
 
-   def test_dependencies_preserve_the_direct_result():
+   def test_dependencies_preserve_the_direct_result(tmp_path):
        request = {
            "inputs": {
                "streets": {
@@ -143,8 +143,12 @@ The arrows show required data, not parallel execution: Lyra executes dependencie
            },
            "parameters": {"condition_threshold": 40},
        }
-       direct = LocalRunner.from_definitions({"city": direct_plugin})
-       graph = LocalRunner.from_definitions({"city": create_plugin()})
+       direct = LocalRunner.from_definitions(
+           {"city": direct_plugin}, result_store_path=tmp_path / "direct.sqlite"
+       )
+       graph = LocalRunner.from_definitions(
+           {"city": create_plugin()}, result_store_path=tmp_path / "graph.sqlite"
+       )
        expected = direct.run("city_street_maintenance", **request).tables["maintenance"]
        actual = graph.run("city_street_maintenance", **request).tables["maintenance"]
        assert actual.equals(expected)

@@ -84,7 +84,7 @@ if TYPE_CHECKING:
     from lyra.contracts.interventions import AcceptedIntervention
     from lyra.contracts.locations import LocationContractReference
     from lyra.contracts.metric_scope import OutputScope
-    from lyra.contracts.plugins import MetricManifest
+    from lyra.contracts.plugins import LocationOperationManifest, MetricManifest
     from lyra.contracts.reports import ExecutionReport
     from lyra.contracts.resources import ResourceConfig
     from lyra.data.results import NativeOutputs
@@ -612,8 +612,9 @@ class GraphExecutor:
         path = path or (bound.node,)
         # Off producers still supply membership needed to identify cached consumers.
         # Final result retention alone does not require these intermediate mappings.
-        retain_membership = retain_membership or reuse_allowed(
-            self.graph.nodes[bound.node].node.cache
+        node = self.graph.nodes[bound.node].node
+        retain_membership = (
+            retain_membership or node.kind == "metric" or reuse_allowed(node.cache)
         )
         locations = {}
         names = list(bound.locations)
@@ -710,7 +711,7 @@ class GraphExecutor:
         demand = bound.demand(selected if bound.per_location else None)
         source = next(iter(bound.locations.values()))
         keys = demand.computation_keys or {}
-        node = self.graph.nodes[bound.node].node
+        operation = cast("LocationOperationManifest", self.graph.nodes[bound.node].node)
         store = self.provider_records.store if self.provider_records else self.store
         pairs = OperationPairs(store) if store is not None else None
         if store is not None and not store.path.exists():
@@ -738,7 +739,7 @@ class GraphExecutor:
                 if pairs is not None
                 and (
                     (selected is None and retain_membership)
-                    or reuse_allowed(node.cache)
+                    or reuse_allowed(operation.cache)
                 )
                 else None
             )
@@ -751,7 +752,7 @@ class GraphExecutor:
             completed.report.observe_memory_reuse(bound, keys.values())
             # A later consumer may require retention of work already done in memory.
             if pairs is not None and publication_required(
-                node.cache, required=retain_membership or self.retain_result
+                operation.cache, required=retain_membership or self.retain_result
             ):
                 with persistence_boundary(completed.report.job_id):
                     pairs.publish(tuple(selections), complete.groups)
@@ -874,25 +875,13 @@ class GraphExecutor:
             )
         bound = self._resolve_bound(bound, completed)
         primary = bound.locations.get(bound.primary_input or "")
-        if node.cache == "off" and groups is not None and primary is not None:
-            # Explicit native root demand limits handler inputs. Its dependencies
-            # still refer to the complete original bindings.
-            selected = primary.select(groups)
-            bound = replace(
-                bound,
-                locations={
-                    name: value.related(selected) or value
-                    for name, value in bound.locations.items()
-                },
-            )
-            primary = selected
         completed.bound_root = bound
         with invocation_boundary(bound.node, (bound.node,)):
             outputs = self._bound_metric(bound, groups, (bound.node,), completed)
         completed.root_identity = bound.demand(
             groups if bound.per_location else None
         ).identity
-        if node.cache == "full" and groups is not None:
+        if node.granularity == "full" and groups is not None:
             outputs = {
                 name: frame.loc[frame.location_id.isin(groups)].reset_index(drop=True)
                 for name, frame in outputs.items()
@@ -1067,11 +1056,7 @@ class GraphExecutor:
             DamagedDataError: If stored outputs differ from the declared inventory.
         """
         store = self.provider_records.store if self.provider_records else self.store
-        tables = (
-            MetricTables(store)
-            if store is not None and reuse_allowed(node.cache)
-            else None
-        )
+        tables = MetricTables(store) if store is not None else None
         if keys and tables is not None and not tables.store.path.exists():
             tables.store.initialize()
         decision = _MetricDecision()
@@ -1322,16 +1307,13 @@ class GraphExecutor:
                     "started",
                 )
             )
-        retain = tables is not None and publication_required(
-            entry.node.cache, required=len(path) == 1 and self.retain_result
-        )
         with persistence_boundary(completed.report.job_id):
             captured = capture_inputs(
-                store, self.catalog, invocation, selections, enabled=retain
+                store, self.catalog, invocation, selections, enabled=tables is not None
             )
         remember_inputs(invocation, captured, completed.input_selections)
         outputs = plugin.invoke(invocation, dependencies, context_factory)
-        if retain and tables is not None:
+        if tables is not None:
             with persistence_boundary(completed.report.job_id):
                 tables.publish(
                     selections,
@@ -1388,8 +1370,12 @@ class GraphExecutor:
             target_use_id=completed.report.target_use_id(invocation.bound_use),
         )
         store = self.provider_records.store if self.provider_records else self.store
-        if store is not None and publication_required(
-            entry.node.cache, required=retain_membership or self.retain_result
+        if (
+            store is not None
+            and entry.node.kind == "location_operation"
+            and publication_required(
+                entry.node.cache, required=retain_membership or self.retain_result
+            )
         ):
             with persistence_boundary(completed.report.job_id):
                 OperationPairs(store).publish(selections, dict(result.groups))

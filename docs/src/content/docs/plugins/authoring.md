@@ -129,7 +129,7 @@ Change the token or node ID whenever your implementation changes outputs. Includ
 
 The [computation key](../../concepts/caching/#reuse-tables-across-executions) also includes scopes and complete effective inputs. Defaults and nulls participate, so omitting a parameter matches supplying its default. Parameter list order matters; location and origin order don’t.
 
-Return the same logical values for the same identity and effective inputs, even with caching off. Represent configuration and external-data changes through parameters or declared identities. Writing a key again preserves its existing value.
+Return the same logical values for the same identity and effective inputs. Represent configuration and external-data changes through parameters or declared identities. Writing a key again preserves its existing value.
 
 ## Make intermediate metrics private
 

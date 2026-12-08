@@ -50,7 +50,7 @@ def test_selector_stages_and_mapping_reuse(
     cold = operation_node(run(ids))
     assert stages(cold) == (("executed",) * 3 if ids else ("skipped",) * 3)
     events.clear()
-    warm = run(ids)
+    warm = run(ids, parameters={"metric_count": 3})
     node = operation_node(warm)
     assert stages(node) == ("skipped",) * 3
     assert node.outcome == ("reused" if ids or policy == "full" else "skipped")
@@ -94,7 +94,7 @@ def test_mapping_without_selector(tmp_path: Path, *, derived: bool) -> None:
 def test_downstream_hit_keeps_target_details(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    definitions, events, _ = selector_definitions(metric_cache="full")
+    definitions, events, _ = selector_definitions(metric_granularity="full")
     runner = LocalRunner.from_definitions(definitions)
     store = SQLiteStore(tmp_path / "values.sqlite")
     executor = GraphExecutor(

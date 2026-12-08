@@ -9,6 +9,7 @@ import sys
 import tomllib
 from copy import deepcopy
 from importlib import import_module
+from inspect import signature
 from pathlib import Path
 from textwrap import dedent
 from typing import TYPE_CHECKING
@@ -604,8 +605,8 @@ def test_published_graph_examples_run_without_services(
     monkeypatch.setitem(sys.modules, "documented_graph_test", module)
     spec.loader.exec_module(module)
 
-    module.test_city_graph()
-    module.test_city_source_failure()
+    module.test_city_graph(tmp_path / "success")
+    module.test_city_source_failure(tmp_path / "failure")
 
 
 def test_published_dependency_example_runs_with_a_fake_source(
@@ -844,7 +845,11 @@ def verify_city_tutorial_workspace(
             )
             for name, test in vars(module).items():
                 if name.startswith("test_") and callable(test):
-                    test()
+                    test(
+                        **{"tmp_path": project / name}
+                        if "tmp_path" in signature(test).parameters
+                        else {}
+                    )
 
     if chapter == 8:
         verify_city_tutorial_manifest(project, capsys)
@@ -1062,6 +1067,7 @@ def test_published_location_graph(
     runner = LocalRunner.from_definitions(
         {"metrics": module.plugin, "geography": module.provider},
         resource_overrides={"lots": FakeLots},
+        result_store_path=tmp_path / "lots.sqlite",
     )
     request = deepcopy(module.request)
     if invalid_id is not None:

@@ -66,7 +66,7 @@ def retained_workload(
     root = metric(
         name="root",
         description="Partitions with a complete independent reference selection",
-        cache="per_location",
+        granularity="per_location",
         inputs=inputs,
         outputs={
             "data": pa.DataFrameSchema(

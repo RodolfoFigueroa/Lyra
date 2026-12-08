@@ -76,7 +76,7 @@ def workload(
 
     def source(name: str) -> None:
         @metric(
-            cache="full",
+            granularity="full",
             code_revision=code_revision,
             name=name,
             description=f"Population measurement {name}",
@@ -90,7 +90,7 @@ def workload(
 
     def step(name: str, parent: str) -> None:
         @metric(
-            cache="full",
+            granularity="full",
             code_revision=code_revision,
             name=name,
             description=name,
@@ -138,7 +138,7 @@ def _combine(
     """Return a four-branch aggregation handler."""
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Combine shared branches",

@@ -77,7 +77,7 @@ def test_worker_graph_to_public_consumers(
     native_tables: list[gpd.GeoDataFrame] = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="Fixed region source",
@@ -95,7 +95,7 @@ def test_worker_graph_to_public_consumers(
         return {"places": spatial, "counts": plain}
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="upstream",
         description="Transform native geometry",
@@ -120,7 +120,7 @@ def test_worker_graph_to_public_consumers(
         return copied
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="branch",
         description="Consume transformed geometry as a table",
@@ -136,7 +136,7 @@ def test_worker_graph_to_public_consumers(
         return data
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Mixed fixed-region result",

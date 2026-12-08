@@ -51,7 +51,7 @@ def cache_workload(*, hybrid: bool, revision: str = "1") -> CacheWorkload:
     @metric(
         name="context",
         description="Complete reference count",
-        cache="full",
+        granularity="full",
         inputs={"reference": LocationDependency(provider=Provider.id)},
         outputs={
             "total": pa.DataFrameSchema(
@@ -105,7 +105,7 @@ def cache_workload(*, hybrid: bool, revision: str = "1") -> CacheWorkload:
         name="root",
         description="Partition values",
         code_revision=revision,
-        cache="per_location",
+        granularity="per_location",
         inputs=inputs,
         outputs={"data": schema},
     )(combined if hybrid else direct)

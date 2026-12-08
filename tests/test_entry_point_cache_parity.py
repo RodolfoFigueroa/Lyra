@@ -33,7 +33,7 @@ def comparison_definitions(events: list, work: list) -> dict[str, PluginDefiniti
     @metric(
         name="areas",
         description="Independent areas",
-        cache="per_location",
+        granularity="per_location",
         inputs={"places": LocationDependency(provider="target", primary=True)},
         outputs={"rows": schema()},
     )
@@ -46,7 +46,7 @@ def comparison_definitions(events: list, work: list) -> dict[str, PluginDefiniti
     @metric(
         name="comparison",
         description="Compare with complete references",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "places": LocationDependency(provider="target", primary=True),
             "reference": LocationDependency(provider="target"),
@@ -73,7 +73,7 @@ def comparison_definitions(events: list, work: list) -> dict[str, PluginDefiniti
     @metric(
         name="complete",
         description="Complete selection",
-        cache="full",
+        granularity="full",
         inputs={"places": LocationDependency(provider="target", primary=True)},
         outputs={"rows": schema()},
     )
@@ -87,7 +87,7 @@ def comparison_definitions(events: list, work: list) -> dict[str, PluginDefiniti
         name="private",
         description="Private cached root",
         private=True,
-        cache="full",
+        granularity="full",
         inputs={"places": LocationDependency(provider="target", primary=True)},
         outputs={"rows": schema()},
     )
@@ -218,7 +218,7 @@ def test_selector_reuse_parity(
         exact = [event for event in events if event[0] == "exact"]
         assert exact == (
             []
-            if target_cache or index == 0
+            if target_cache or index != 1
             else [("exact", frozenset({"b-2"} if index == 1 else {"b-2", "c-2"}))]
         )
     assert len(references) == 3

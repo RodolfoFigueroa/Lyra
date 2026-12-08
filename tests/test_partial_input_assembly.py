@@ -49,7 +49,7 @@ def test_related_shared_target_groups(
     @metric(
         name="consumer",
         description="Related pairs",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "source": LocationDependency(provider="source", primary=True),
             "mapped": LocationDependency(operation="mapping").bind(
@@ -142,7 +142,7 @@ def test_sibling_inputs_follow_shared_owners_through_retention(
     @metric(
         name="consumer",
         description="Related owners",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "source": LocationDependency(provider="source"),
             "owners": LocationDependency(operation="owners", primary=True).bind(

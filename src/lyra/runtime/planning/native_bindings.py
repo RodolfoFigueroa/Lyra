@@ -68,7 +68,8 @@ def bind_self_contained(definition: PluginDefinition) -> PluginDefinition:
                 value.kind,
                 value.target,
                 tuple(value.origins),
-                cache=value.cache,
+                granularity=value.granularity,
+                operation_cache=value.operation_cache,
                 target_selector=value.target_selector,
             ),
             MappingProxyType(locations),
@@ -98,7 +99,8 @@ def bind_native_definitions(
             kind=value.kind,
             target=value.target,
             origins=tuple(value.origins),
-            cache=value.cache,
+            granularity=value.granularity,
+            operation_cache=value.operation_cache,
             target_selector=value.target_selector,
         )
         for definition in definitions.values()

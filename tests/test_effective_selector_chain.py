@@ -138,7 +138,7 @@ def chain_definition(
     @metric(
         name="chain",
         description="Inspect immediate correspondences at each hop",
-        cache="full",
+        granularity="full",
         inputs={
             "seeds": LocationDependency(provider="seeds"),
             "middle": LocationDependency("start").bind(seeds=Input("seeds")),

@@ -58,7 +58,7 @@ def test_fixed_graph_routes_and_shares_context_services(
     contexts: list[RunContext] = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="source",
@@ -74,7 +74,7 @@ def test_fixed_graph_routes_and_shares_context_services(
         return pd.DataFrame({"value": [7]}, index=[99])
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="upstream",
         description="upstream",
@@ -91,7 +91,7 @@ def test_fixed_graph_routes_and_shares_context_services(
         return data
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -161,7 +161,7 @@ def test_source_discovery_submission_and_database_execution(
     resource = database_override(database_adapter)
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="source",
@@ -202,7 +202,7 @@ def test_graph_failure_is_atomic(
     calls = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="source",
@@ -216,7 +216,7 @@ def test_graph_failure_is_atomic(
         return pd.DataFrame({"value": [1]})
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="middle",
         description="middle",
@@ -228,7 +228,7 @@ def test_graph_failure_is_atomic(
         return data
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -414,7 +414,7 @@ def test_submission_enqueues_one_native_job_without_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="root",
@@ -491,7 +491,7 @@ def test_database_free_spatial_submission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reference: str
 ) -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"location": LocationDependency(provider=Provider.id)},
         name="root",
@@ -543,7 +543,7 @@ def test_worker_jobs_share_persistent_cache(
     calls: list[str] = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="source",
         description="Source",
@@ -554,7 +554,7 @@ def test_worker_jobs_share_persistent_cache(
         return pd.DataFrame({"value": [7]})
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -587,7 +587,7 @@ def test_repeated_submission_to_worker(
     calls = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -629,7 +629,7 @@ def test_repeated_submission_to_worker(
 
 def test_file_graph_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="file_source",
         description="file source",
@@ -641,7 +641,7 @@ def test_file_graph_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         return pd.read_csv(path)
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="file metric",
@@ -680,7 +680,7 @@ def test_serialized_worker_plan(
     calls = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",
@@ -796,7 +796,7 @@ def test_incompatible_plan_failure_replaces_worker_success(
     calls = []
 
     @metric(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="root",
         description="Root",

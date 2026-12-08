@@ -105,7 +105,8 @@ def test_shared_native_backend_and_fresh_execution(
         resource_config=configuration,
     )
     driver.assert_not_called()
-    for _ in range(2):
+    for count in range(2):
+        runner.catalog.graph.nodes["count_blocks"].node.code_revision = str(count)
         result = runner.run("count_blocks", inputs={})
         assert result.tables["counts"].value.tolist() == [7, 7]
     assert driver.call_count == 2

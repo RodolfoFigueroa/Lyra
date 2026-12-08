@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 from pydantic import Field
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.origins import Origin
 from lyra.runtime.arguments import PreparedResolvedInvocation
 from lyra.runtime.execution import RunState
@@ -31,12 +31,12 @@ from tests.metric_execution_helpers import schema, setup
 
 
 def bound_invocation(
-    ids: tuple[str, ...], policy: CachePolicy = "per_location"
+    ids: tuple[str, ...], policy: Granularity = "per_location"
 ) -> PreparedResolvedInvocation:
     @metric(
         name="findings",
         description="Partitioned values",
-        cache=policy,
+        granularity=policy,
         inputs={
             "main": LocationDependency(provider="tracts", primary=True),
             "reference": LocationDependency(provider="tracts"),
@@ -91,11 +91,8 @@ def test_partition_keys_ignore_batch_but_include_shared_context() -> None:
     ].ids == ("A", "B")
 
 
-@pytest.mark.parametrize("policy", ["off", "full"])
-def test_selected_group_references_original_complete_computation(
-    policy: CachePolicy,
-) -> None:
-    original = bound_invocation(("A", "B", "C"), policy)
+def test_selected_group_references_original_complete_computation() -> None:
+    original = bound_invocation(("A", "B", "C"), "full")
     selected = original.select_primary("main", frozenset({"A"}))
     assert selected.computation_keys == original.computation_keys
     assert selected.reference("data", frozenset({"A"})) == {
@@ -104,7 +101,7 @@ def test_selected_group_references_original_complete_computation(
         "groups": ["A"],
     }
     assert (
-        bound_invocation(("A", "B", "D"), policy).computation_keys
+        bound_invocation(("A", "B", "D"), "full").computation_keys
         != original.computation_keys
     )
 
@@ -130,11 +127,11 @@ def test_empty_partition_keys_and_qualified_empty_complete_keys() -> None:
     assert revised.computation_keys != complete.computation_keys
 
 
-def runtime_keys(policy: CachePolicy, *, explicit: bool) -> list[str]:
+def runtime_keys(policy: Granularity, *, explicit: bool) -> list[str]:
     @metric(
         name="producer",
         description="Producer",
-        cache=policy,
+        granularity=policy,
         inputs={"main": LocationDependency(provider="tracts", primary=True)},
         outputs={"data": schema()},
     )
@@ -149,7 +146,7 @@ def runtime_keys(policy: CachePolicy, *, explicit: bool) -> list[str]:
     @metric(
         name="findings",
         description="Consumer",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "main": LocationDependency(provider="tracts", primary=True),
             "data": dependency,
@@ -181,8 +178,8 @@ def runtime_keys(policy: CachePolicy, *, explicit: bool) -> list[str]:
     return keys
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
-def test_runtime_keys_retain_scope_and_equivalent_bindings(policy: CachePolicy) -> None:
+@pytest.mark.parametrize("policy", ["full", "per_location"])
+def test_runtime_keys_retain_scope_and_equivalent_bindings(policy: Granularity) -> None:
     assert runtime_keys(policy, explicit=False) == runtime_keys(policy, explicit=True)
 
 
@@ -289,7 +286,7 @@ def test_unpartitioned_dependency_keeps_whole_reference_context() -> None:
     @metric(
         name="findings",
         description="Partition with shared summary",
-        cache="per_location",
+        granularity="per_location",
         inputs={
             "main": LocationDependency(provider="tracts", primary=True),
             "summary": Dependency("data", producer="summary"),
@@ -379,7 +376,7 @@ def test_empty_producer_revision_reaches_consuming_computation(*, nested: bool) 
             name="producer",
             description="Partition producer",
             code_revision=revision,
-            cache="per_location",
+            granularity="per_location",
             inputs={"main": LocationDependency(provider="tracts", primary=True)},
             outputs={"data": schema()},
         )
@@ -390,7 +387,7 @@ def test_empty_producer_revision_reaches_consuming_computation(*, nested: bool) 
         @metric(
             name="middle",
             description="Partition forwarding",
-            cache="per_location",
+            granularity="per_location",
             inputs={
                 "main": LocationDependency(provider="tracts", primary=True),
                 "data": Dependency("data", producer="producer"),
@@ -404,7 +401,7 @@ def test_empty_producer_revision_reaches_consuming_computation(*, nested: bool) 
         @metric(
             name="findings",
             description="Consume empty output",
-            cache="full",
+            granularity="full",
             inputs={
                 "main": LocationDependency(provider="tracts"),
                 "data": Dependency("data", producer="middle" if nested else "producer"),
@@ -430,7 +427,7 @@ def test_empty_producer_revision_reaches_consuming_computation(*, nested: bool) 
 
 @pytest.mark.parametrize("policy", ["per_location", "full"])
 def test_empty_operation_context_preserves_revisions_and_scope(
-    policy: CachePolicy,
+    policy: Granularity,
 ) -> None:
     references = []
     for ids in (("A", "B"), ("A", "C")):
@@ -443,7 +440,7 @@ def test_empty_operation_context_preserves_revisions_and_scope(
             locations={"source": source},
             dependencies={},
             bindings={},
-            per_location=policy == "per_location",
+            granularity=policy,
             descriptor=replace(
                 bound.descriptor,
                 kind="operation",
@@ -487,10 +484,10 @@ def test_empty_operation_context_preserves_revisions_and_scope(
     assert (references[0] == references[1]) == (policy == "per_location")
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("ids", [(), ("A", "B", "C")])
 def test_bound_demand_matches_materialized_keys_without_acquisition(
-    policy: CachePolicy, ids: tuple[str, ...]
+    policy: Granularity, ids: tuple[str, ...]
 ) -> None:
     # The provider and handler are forbidden at the identity boundary.
     with patch(
@@ -518,8 +515,8 @@ def test_bound_demand_matches_materialized_keys_without_acquisition(
             bound.demand(frozenset({"outside"}))
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
-def test_bound_selection_permutations_and_shared_context(policy: CachePolicy) -> None:
+@pytest.mark.parametrize("policy", ["full", "per_location"])
+def test_bound_selection_permutations_and_shared_context(policy: Granularity) -> None:
     original = bound_invocation(("A", "B"), policy).bound_use
     permuted = bound_invocation(("B", "A"), policy).bound_use
     assert original is not None
@@ -600,7 +597,7 @@ def test_empty_executions_keep_fresh_report_identity_without_handlers() -> None:
     @metric(
         name="findings",
         description="Empty selection",
-        cache="per_location",
+        granularity="per_location",
         inputs={"main": LocationDependency(provider="tracts", primary=True)},
         outputs={"data": schema()},
     )
@@ -719,7 +716,7 @@ def canonical_partition(bound: BoundInvocation, groups: frozenset[str] | None) -
 @pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("ids", [(), ("A", "B"), ("B", "A")])
 def test_partition_snapshot_matches_canonical_contract(
-    policy: CachePolicy, ids: tuple[str, ...]
+    policy: Granularity, ids: tuple[str, ...]
 ) -> None:
     bound = bound_invocation(ids, policy).bound_use
     assert bound is not None
@@ -864,7 +861,7 @@ def test_identity_cache_lifetime_follows_graph(*, failure: bool) -> None:
     ],
 )
 def test_fixed_canonical_keys(
-    policy: CachePolicy, ids: tuple[str, ...], expected: str
+    policy: Granularity, ids: tuple[str, ...], expected: str
 ) -> None:
     bound = bound_invocation(ids, policy).bound_use
     assert bound is not None
@@ -872,7 +869,7 @@ def test_fixed_canonical_keys(
 
 
 @pytest.mark.parametrize("policy", ["full", "per_location"])
-def test_multihop_identity_matches_independent_contract(policy: CachePolicy) -> None:
+def test_multihop_identity_matches_independent_contract(policy: Granularity) -> None:
     bound = bound_invocation(("A", "B"), policy).bound_use
     assert bound is not None
     source = bound.locations["main"]

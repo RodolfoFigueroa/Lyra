@@ -89,7 +89,7 @@ def test_graphs_share_the_configured_queue(
     for payload in pending:
         native_job(monkeypatch, job_id=payload["job_id"])
         assert worker.run_metric_task(payload) == {"job_id": payload["job_id"]}
-    assert executed == [(ids[0], "source"), (ids[0], "derived"), (ids[1], "source")]
+    assert executed == [(ids[0], "source"), (ids[0], "derived")]
 
 
 def _check_admin_observations(
