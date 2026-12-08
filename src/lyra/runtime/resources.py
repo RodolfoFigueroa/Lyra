@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from lyra.contracts.errors import ResourceConfigurationError
 from lyra.contracts.resources import ResourceConfig, SecretReference
+from lyra.sdk.resource_lifecycle import EvaluationCleanup, EvaluationScoped
 from lyra.sdk.resources import (
     BaseIO,
     Resource,
@@ -81,6 +82,7 @@ class ResourceScope:
         self.dependencies = validate_resource_graph(self.providers)
         self.configuration = configuration or {}
         self.instances: dict[str, BaseIO[Any]] = {}
+        self._evaluation_cleanup = EvaluationCleanup()
         self._ready: set[str] = set()
         self._active = False
         self._closed = False
@@ -127,6 +129,8 @@ class ResourceScope:
         for attribute, dependency in dependencies.items():
             setattr(instance, attribute, dependency)
         instance.setup()
+        if isinstance(instance, EvaluationScoped):
+            instance.bind_evaluation(self._evaluation_cleanup)
         self._ready.add(name)
         return instance
 
@@ -144,7 +148,8 @@ class ResourceScope:
         token = _active_scope.set(self)
         failed = False
         try:
-            yield
+            with self._evaluation_cleanup:
+                yield
         except BaseException:
             failed = True
             raise

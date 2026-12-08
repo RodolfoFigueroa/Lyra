@@ -1,4 +1,4 @@
-"""Local Parquet sources with an execution-owned spatial DuckDB backend."""
+"""Local Parquet sources with reusable DuckDB backends and evaluation-owned staging."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import re
 from glob import has_magic
 from importlib import import_module
 from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
@@ -28,6 +29,7 @@ from lyra.sdk.managed_provider import (
 )
 from lyra.sdk.provider_schema import ProviderSchema
 from lyra.sdk.query_schema import ProviderQuery, compile_query_schema
+from lyra.sdk.resource_lifecycle import EvaluationCleanup, EvaluationScoped
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -35,6 +37,8 @@ if TYPE_CHECKING:
     import geopandas as gpd
     import ibis.expr.types as ir
     from ibis.backends.duckdb import Backend
+
+    from lyra.contracts.interventions import AcceptedIntervention
 
 
 @udf.scalar.builtin(name="ST_AsWKB")
@@ -177,8 +181,8 @@ class ParquetConfig(IOConfig):
         return value
 
 
-class ParquetLocationProvider(ManagedLocationProvider[ParquetConfig]):
-    """Own a local file relation and its native DuckDB backend for one execution.
+class ParquetLocationProvider(ManagedLocationProvider[ParquetConfig], EvaluationScoped):
+    """Keep a local file relation and its DuckDB backend across evaluation scopes.
 
     File checks and spatial extension initialization occur only during setup.
     Authors declare the record schema; managed acquisition supplies resolution.
@@ -189,6 +193,9 @@ class ParquetLocationProvider(ManagedLocationProvider[ParquetConfig]):
     def __init__(self, config: ParquetConfig, secrets: Mapping[str, str]) -> None:
         """Retain configuration without file access or backend imports."""
         super().__init__(config, secrets)
+        self._lock = RLock()
+        self._staging: EvaluationCleanup | None = None
+        self._retired = False
         self._backend: Backend | None = None
         self._relation: ir.Table | None = None
 
@@ -241,6 +248,27 @@ class ParquetLocationProvider(ManagedLocationProvider[ParquetConfig]):
             raise RuntimeError(message)
         return self._relation
 
+    def bind_evaluation(self, cleanup: EvaluationCleanup) -> None:
+        """Bind staging to this evaluation while retaining the eligible base view.
+
+        Raises:
+            RuntimeError: If another evaluation is already bound.
+        """
+        if self._staging is not None:
+            message = "Parquet provider already has an active evaluation"
+            raise RuntimeError(message)
+        if self._retired:
+            self.setup()
+            self._retired = False
+        self._staging = cleanup
+        cleanup.callback(self.resource_name, self._end_evaluation)
+
+    def _end_evaluation(self) -> None:
+        self._effective_relation = None
+        self._staging = None
+        if self._retired:
+            self.close()
+
     def close(self) -> None:
         """Attempt cleanup once, including after partial backend setup failure."""
         backend, self._backend = self._backend, None
@@ -248,6 +276,20 @@ class ParquetLocationProvider(ManagedLocationProvider[ParquetConfig]):
         super().close()
         if backend is not None and hasattr(backend, "con"):
             backend.disconnect()
+
+    def select_effective(
+        self,
+        expression: ir.Table,
+        schema: ProviderSchema,
+        intervention: AcceptedIntervention,
+    ) -> gpd.GeoDataFrame:
+        """Build and consume one complete overlay under exclusive backend access.
+
+        Returns:
+            The complete selected records for this evaluation.
+        """
+        with self._lock:
+            return super().select_effective(expression, schema, intervention)
 
     def _materialize(
         self, relation: ir.Table, schema: ProviderSchema
@@ -267,7 +309,10 @@ class ParquetLocationProvider(ManagedLocationProvider[ParquetConfig]):
                 for name, dtype in interchange.schema().items()
             }
         )
-        with self._backend.to_pyarrow_batches(interchange, limit=None) as batches:
+        with (
+            self._lock,
+            self._backend.to_pyarrow_batches(interchange, limit=None) as batches,
+        ):
             data = batches.read_all()
         return decode_records(data, schema)
 
@@ -277,14 +322,35 @@ class ParquetLocationProvider(ManagedLocationProvider[ParquetConfig]):
             raise RuntimeError(message)
         # DuckDB Arrow fields are nullable regardless of source declarations.
         selected = selected.cast({"location_id": "string"})
-        with self._backend.to_pyarrow_batches(selected, limit=None) as batches:
+        with (
+            self._lock,
+            self._backend.to_pyarrow_batches(selected, limit=None) as batches,
+        ):
             return set(batches.read_all()["location_id"].to_pylist())
 
     def _register_rows(self, name: str, data: pa.Table) -> ir.Table:
         if self._backend is None:
             message = "Parquet provider source is not initialized"
             raise RuntimeError(message)
-        self._backend.con.register(name, data)
+        staging = self._staging
+        if staging is None:
+            message = "Parquet staging requires an evaluation scope"
+            raise RuntimeError(message)
+        connection = self._backend.con
+
+        def unregister() -> None:
+            try:
+                connection.unregister(name)
+            except BaseException:
+                self._retired = True
+                raise
+
+        try:
+            connection.register(name, data)
+        except BaseException:
+            self._retired = True
+            raise
+        staging.callback(f"{self.resource_name}.{name}", unregister)
         return ibis.table(
             ibis.schema(data.schema), name=name, catalog="temp", database="main"
         )
