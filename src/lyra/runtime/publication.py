@@ -65,11 +65,17 @@ class FinalSelection:
             for name, layout in plugin.output_storage(self.metadata.metric_name).items()
         )
         outputs = {}
+        primary = (
+            self.root.locations.get(self.root.primary_input or "")
+            if self.root
+            else None
+        )
         for registration in registrations:
             completion = self.completions[registration.output_name]
             outputs[registration.output_name] = ResultOutput(
                 registration_key=registration.key,
                 owner_scope=self.metadata.outputs[registration.output_name].owner_scope,
+                exact_owner=primary is not None and primary.addition_keys is not None,
                 computations=tuple(
                     ComputationSelection(
                         value_key=key,
@@ -83,6 +89,9 @@ class FinalSelection:
                 ),
             )
         description = ResultDescription(
+            intervention_keys={
+                v.catalog: v.content_key for v in self.report.request.interventions
+            },
             intervention_labels={
                 v.catalog: v.identity for v in self.report.request.interventions
             },

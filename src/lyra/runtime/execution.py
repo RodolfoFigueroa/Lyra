@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from lyra.contracts.locations import LocationContractReference
     from lyra.contracts.metric_scope import OutputScope
     from lyra.contracts.plugins import MetricManifest
+    from lyra.contracts.provider_scope import DatasetScope
     from lyra.contracts.reports import ExecutionReport
     from lyra.contracts.resources import ResourceConfig
     from lyra.data.results import NativeOutputs
@@ -801,7 +802,7 @@ class GraphExecutor:
                 value_key=key,
                 node_id=bound.node,
                 output_scope="location",
-                owner_scope=source.provider.provider_scope,
+                owner_scope=source.storage_scope,
                 target_scope=bound.descriptor.target,
             )
             ids = tuple(dict.fromkeys(source.ids)) if group is None else (group,)
@@ -1000,7 +1001,7 @@ class GraphExecutor:
             completed,
             node,
             keys,
-            primary.provider if primary else None,
+            primary.storage_scope if primary else None,
             primary.ids if primary else (),
         )
         decision.observe(completed, bound, key, path)
@@ -1100,7 +1101,7 @@ class GraphExecutor:
         completed: RunState,
         node: MetricManifest,
         keys: Mapping[str | None, str],
-        owner: LocationContractReference | None,
+        owner: DatasetScope | None,
         primary_ids: tuple[str, ...] | None,
     ) -> _MetricDecision:
         """Look up each requested computation before acquiring inputs for misses.
@@ -1119,7 +1120,7 @@ class GraphExecutor:
                 value_key=key,
                 node_id=node.name,
                 output_scope=node.scope,
-                owner_scope=owner.provider_scope if owner else None,
+                owner_scope=owner,
             )
             partitions = (
                 (group,) if group is not None else tuple(sorted(set(primary_ids or ())))

@@ -42,6 +42,10 @@ class InputSelection(BaseModel):
     operations: tuple[OperationSelection, ...] = ()
     added_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda ids: not ids)
 
+    addition_keys: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda keys: not keys
+    )
+
     @model_validator(mode="after")
     def validate_selection(self) -> "InputSelection":
         """Validate provider roles and the captured reconstruction schema.
@@ -63,6 +67,14 @@ class InputSelection(BaseModel):
         )
         membership_invalid = (
             ("source_location_id" in names) != (desc.kind == "correspondence")
+            or (
+                bool(self.addition_keys)
+                and (
+                    desc.kind != "provider"
+                    or isinstance(desc.provider_scope, EffectiveScope)
+                    or not self.addition_keys.keys() <= set(self.records)
+                )
+            )
             or len(set(self.records)) != len(self.records)
             or (
                 bool(self.added_ids)

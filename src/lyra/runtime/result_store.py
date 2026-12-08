@@ -39,9 +39,14 @@ if TYPE_CHECKING:
 
     from lyra.contracts.outputs import OutputMetadata
     from lyra.contracts.provider_scope import DatasetScope
+    from lyra.contracts.results import LocationInputDescription
     from lyra.data.results import NativeOutputs
     from lyra.runtime.location_inputs import InputSelection
     from lyra.runtime.output_selection import OutputSelection
+
+    InputMetadata = tuple[
+        Connection, LocationInputDescription, tuple[InputSelection, ...]
+    ]
 
 
 class ResultStore:
@@ -197,33 +202,36 @@ class ResultStore:
 
     def read_location_input(self, job_id: str, input_name: str) -> "gpd.GeoDataFrame":
         """Return a detached geographic input using only retained values."""
-        with self._select_location_input(job_id, input_name) as selected:
+        with self._select_location_input(job_id, input_name) as (_, selected):
             return cast("gpd.GeoDataFrame", selected.frame())
 
     @contextmanager
     def _select_location_input(
         self, job_id: str, input_name: str
-    ) -> "Generator[InputRows]":
+    ) -> "Generator[tuple[LocationInputDescription, InputRows]]":
         with self._location_input_metadata(job_id, input_name) as (
             connection,
+            description,
             selections,
         ):
-            yield InputRows.prepare(self._store, connection, selections)
+            yield description, InputRows.prepare(self._store, connection, selections)
 
     @contextmanager
     def _location_input_metadata(
         self, job_id: str, input_name: str
-    ) -> "Generator[tuple[Connection, tuple[InputSelection, ...]]]":
+    ) -> "Generator[InputMetadata]":
         validate_retrieval_name(input_name)
         with (
             self._lookup(job_id, None, input_name=input_name) as lookup,
             self._store.engine.connect() as connection,
             _input_traversal(self._store, connection) as inputs,
         ):
-            selections = lookup.input_selections(connection, job_id, input_name, inputs)
+            description, selections = lookup.input_selections(
+                connection, job_id, input_name, inputs
+            )
             if selections[0].description.availability == "not_materialized":
                 raise LocationInputUnavailableError(job_id, input_name)
-            yield connection, selections
+            yield connection, description, selections
 
     def validate_location_input(self, job_id: str, input_name: str) -> None:
         """Check the saved metadata to confirm that the location input is available."""
@@ -239,8 +247,7 @@ class ResultStore:
         Yields:
             Arrow IPC chunks with retained schema and GeoArrow geometry metadata.
         """
-        with self._select_location_input(job_id, input_name) as selected:
-            description = selected.selections[0].description
+        with self._select_location_input(job_id, input_name) as (description, selected):
             yield from self._stream_selection(
                 selected,
                 provider_scope=description.provider_scope,

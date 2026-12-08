@@ -14,6 +14,7 @@ from lyra.contracts.provider_scope import (
     DatasetScope,
     EffectiveScope,
     InterventionIdentity,
+    ProviderScope,
 )
 from lyra.contracts.references import validate_job_id
 from lyra.contracts.reports import ExecutionReport, ReportOutput
@@ -57,6 +58,7 @@ class ResultOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
     registration_key: str
     owner_scope: DatasetScope | None
+    exact_owner: bool = Field(default=False, exclude_if=lambda exact: not exact)
     computations: tuple[ComputationSelection, ...]
 
 
@@ -72,6 +74,9 @@ class ResultDescription(BaseModel):
     location_inputs: InputBindings = Field(default_factory=InputBindings)
     input_computations: tuple[ComputationSelection, ...] = ()
 
+    intervention_keys: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda keys: not keys
+    )
     intervention_labels: dict[str, InterventionIdentity] = Field(
         default_factory=dict, exclude_if=lambda labels: not labels
     )
@@ -84,6 +89,15 @@ class ResultDescription(BaseModel):
         for role in ("provider_scope", "source_scope"):
             scope = getattr(retained, role)
             if (
+                isinstance(scope, ProviderScope)
+                and scope.provider_id in self.intervention_keys
+            ):
+                scopes[role] = EffectiveScope(
+                    base=scope,
+                    intervention=self.intervention_labels[scope.provider_id],
+                    content_key=self.intervention_keys[scope.provider_id],
+                )
+            elif (
                 isinstance(scope, EffectiveScope)
                 and scope.provider_id in self.intervention_labels
             ):
@@ -355,7 +369,7 @@ class ResultDescriptions:
 
     def input_selections(
         self, connection: sa.Connection, job_id: str, name: str, inputs: _InputTraversal
-    ) -> tuple[InputSelection, ...]:
+    ) -> tuple[LocationInputDescription, tuple[InputSelection, ...]]:
         """Return the job's selections qualified by its submitted labels.
 
         Raises:
@@ -366,16 +380,8 @@ class ResultDescriptions:
         bindings = self._inputs(connection, description, inputs)
         if name not in bindings.names:
             raise MissingValueError(name)
-        return tuple(
-            selection.model_copy(
-                update={
-                    "description": description.submitted_input(selection.description)
-                }
-            )
-            for selection in inputs.borrow_selections(
-                connection, bindings.selections[name]
-            )
-        )
+        selections = inputs.borrow_selections(connection, bindings.selections[name])
+        return description.submitted_input(selections[0].description), selections
 
     def validate_output_metadata(self, job_id: str, name: str) -> None:
         """Resolve a named output using only its retained metadata."""
@@ -563,10 +569,13 @@ class ResultDescriptions:
         selection: ComputationSelection,
     ) -> "Header":
         header = self.store.header(connection, selection.value_key, required=True)
+        owner = output.owner_scope
+        if output.exact_owner and isinstance(owner, EffectiveScope):
+            owner = owner.base
         if (
             header.node_id != description.metric_name
             or header.output_scope != registration.output_scope
-            or (header.owner_scope, header.target_scope) != (output.owner_scope, None)
+            or (header.owner_scope, header.target_scope) != (owner, None)
             or (header.output_scope == "unpartitioned" and selection.groups is not None)
         ):
             msg = "Final output computation scope differs"

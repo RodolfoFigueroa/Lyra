@@ -331,12 +331,17 @@ def test_effective_scopes_propagate_through_dependency_route(
     )
     result = run(interventions=[change])
     executed = {name for name, _ in events}
-    assert ("first" in executed) == (catalog != "targets")
-    assert {"second", "consumer"} <= executed
+    # Removing an unrequested source leaves the exact source records intact.
+    # Middle and target changes affect catalog-wide operation targets.
+    assert ("first" in executed) == (catalog == "middle")
+    if catalog == "sources":
+        assert not executed
+    else:
+        assert {"second", "consumer"} <= executed
     assert seen[-1] == {("A", "shared"), ("B", "shared"), ("C", "c")}
     original = {entry.node: entry.computations for entry in baseline.completions}
     for entry in result.completions:
-        assert entry.computations != original[entry.node]
+        assert (entry.computations != original[entry.node]) == (catalog != "sources")
     events.clear()
     run(interventions=[change])
     assert not {"first", "second", "consumer"}.intersection(name for name, _ in events)

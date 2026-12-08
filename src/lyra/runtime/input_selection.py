@@ -109,6 +109,11 @@ class InputRows:
             RecordReferences(
                 first.description.provider_scope,
                 frozenset(location for s in selections for location in s.added_ids),
+                {
+                    key: digest
+                    for selection in selections
+                    for key, digest in selection.addition_keys.items()
+                },
             ),
             tuple(
                 prepare_pairs(store, connection, operation)

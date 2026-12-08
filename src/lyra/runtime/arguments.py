@@ -243,7 +243,11 @@ class PreparedResolvedInvocation:
                     if empty_context and not value.ids and upstream is not None
                     else bound.locations[name].identity
                     if upstream is not None
-                    else BoundLocation(value.contract, value.ids).identity
+                    else BoundLocation(
+                        value.contract,
+                        value.ids,
+                        addition_keys=bound.locations[name].addition_keys,
+                    ).identity
                 )
             else:
                 inputs[name] = value_key(payload)

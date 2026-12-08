@@ -1,8 +1,9 @@
 """Provider declarations and captured read identities for retained records."""
 
 import json
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Annotated, Self
 from uuid import uuid4
 
@@ -197,12 +198,18 @@ class RecordIdentity(StrictBaseModel):
 
     scope: DatasetScope
     location_id: Annotated[str, Field(min_length=1)]
+    content_key: Annotated[str, Field(min_length=1)] | None = None
 
     @property
     def identity_payload(self) -> dict[str, object]:
         """The record descriptor without acquisition metadata."""
         return {
             "kind": "record",
+            **(
+                {"content_key": self.content_key}
+                if self.content_key is not None
+                else {}
+            ),
             "scope": self.scope.identity_payload,
             "location_id": self.location_id,
         }
@@ -219,6 +226,7 @@ class RecordReferences:
 
     scope: DatasetScope
     added_ids: frozenset[str] = frozenset()
+    addition_keys: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Capture added membership independently of its producer.
@@ -230,6 +238,9 @@ class RecordReferences:
             msg = "Added record references require an effective scope"
             raise ValueError(msg)
         object.__setattr__(self, "added_ids", frozenset(self.added_ids))
+        object.__setattr__(
+            self, "addition_keys", MappingProxyType(dict(self.addition_keys))
+        )
 
     @property
     def base(self) -> ProviderScope:
@@ -248,6 +259,7 @@ class RecordReferences:
             reference = RecordIdentity(
                 scope=self.scope if location in self.added_ids else base,
                 location_id=location,
+                content_key=self.addition_keys.get(location),
             )
             result[reference.key] = reference
         return result

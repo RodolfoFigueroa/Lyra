@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from lyra.contracts.dependencies import Input
 from lyra.contracts.locations import LocationContractReference
-from lyra.contracts.provider_scope import ProviderScope
+from lyra.contracts.provider_scope import DatasetScope, EffectiveScope, ProviderScope
 from lyra.contracts.value_identity import (
     ComputationIdentity,
     value_key,
@@ -58,6 +58,15 @@ class BoundLocation:
         default=None, compare=False, repr=False
     )
     declared_identity: str | None = None
+    addition_keys: Mapping[str, str] | None = field(default=None, repr=False)
+
+    @property
+    def storage_scope(self) -> DatasetScope:
+        """Record owner for exact selections or catalog context for derived inputs."""
+        scope = self.provider.provider_scope
+        if self.addition_keys is not None and isinstance(scope, EffectiveScope):
+            return scope.base
+        return scope
 
     def __post_init__(self) -> None:
         """Own membership containers and capture a strictly checked identity."""
@@ -119,9 +128,19 @@ class BoundLocation:
         """Canonical unordered selection, or the operation discovering target IDs."""
         if self.declared_identity is not None:
             return self.declared_identity
+        additions = (
+            {
+                key: self.addition_keys[key]
+                for key in self.ids or ()
+                if key in self.addition_keys
+            }
+            if self.addition_keys
+            else {}
+        )
         return value_key(
             {
-                "provider": self.provider.provider_scope.identity_payload,
+                "provider": self.storage_scope.identity_payload,
+                **({"added_records": additions} if additions else {}),
                 "ids": sorted(set(self.ids)) if self.ids is not None else None,
                 "upstream": [
                     {"computation": key, "group": group}
@@ -581,7 +600,17 @@ class _Binder:
             )
             if self.evaluation_id:
                 reference = reference.captured()
-            value = BoundLocation(reference, item.ids)
+            change = self.interventions.get(reference.provider_id)
+            scope = reference.provider_scope
+            value = BoundLocation(
+                reference,
+                item.ids,
+                addition_keys=change.record_keys
+                if change is not None
+                and isinstance(scope, EffectiveScope)
+                and scope.base.versioned
+                else None,
+            )
             for index, operation in enumerate(item.binding.operations):
                 value = self.operation_result(
                     operation, value, route_key(item.name, index)

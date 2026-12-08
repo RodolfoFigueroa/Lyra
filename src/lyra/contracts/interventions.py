@@ -1,6 +1,8 @@
 """Strict inline interventions and independently retained accepted records."""
 
+from collections.abc import Mapping
 from copy import deepcopy
+from types import MappingProxyType
 from typing import Self, cast
 
 from pydantic import (
@@ -75,6 +77,13 @@ class AcceptedIntervention(InterventionSpec):
 
     _content_key: str = PrivateAttr()
 
+    _record_keys: dict[str, str] = PrivateAttr()
+
+    @property
+    def record_keys(self) -> Mapping[str, str]:
+        """Content addresses of individual schema-validated addition records."""
+        return MappingProxyType(self._record_keys)
+
     @property
     def content_key(self) -> str:
         """Content address of validated rows, independent of submission order."""
@@ -124,6 +133,9 @@ class AcceptedIntervention(InterventionSpec):
             raise ValueError(msg)
         # Pydantic can run after-validators again when nesting an accepted model.
         if not hasattr(self, "_content_key"):
+            self._record_keys = {
+                cast("str", row["location_id"]): value_key(row) for row in self.add
+            }
             self._content_key = value_key(
                 {
                     "add": sorted(

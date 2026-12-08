@@ -66,9 +66,6 @@ def publish_inputs(
 
     Returns:
         Input inventories keyed by metric computation.
-
-    Raises:
-        DamagedDataError: If forwarding metadata is absent.
     """
     computations = captured.computations
     primary_name = catalog.graph.nodes[captured.node].node.primary_input
@@ -78,39 +75,8 @@ def publish_inputs(
     grouped: dict[str, dict[str, tuple[str, ...]]] = {}
     names = []
     for name, value in captured.locations.items():
-        dataset = captured.datasets[name]
+        selection = _publish_records(store, connection, catalog, captured, name)
         names.append(name)
-        provider = catalog.provider_registry[value.contract.provider_id]
-        ProviderRecords(store).publish(
-            provider,
-            value.frame.drop(
-                columns=["source_location_id"], errors="ignore"
-            ).drop_duplicates("location_id"),
-            connection=connection,
-            references=RecordReferences(value.contract.provider_scope, value.added_ids),
-        )
-        registration = provider_registration(provider)
-        description = LocationInputDescription(
-            kind="provider",
-            provider_scope=dataset,
-            table_schema=provider.schema.metadata,
-            availability="available",
-        )
-
-        if value.source_scope is not None:
-            store.register(connection, (registration,))
-            if value.description is None:
-                msg = "Missing forwarding description"
-                raise DamagedDataError(msg)
-            description = LocationInputDescription(
-                kind="correspondence",
-                provider_scope=dataset,
-                source_scope=value.source_scope.provider_scope,
-                table_schema=value.description,
-                availability="available",
-            )
-            registration = registration.forwarded
-        selection = InputSelection(description=description, registration=registration)
 
         related = (
             primary is not None
@@ -138,6 +104,78 @@ def publish_inputs(
     }
 
 
+def _publish_records(
+    store: "SQLiteStore",
+    connection: "sa.Connection",
+    catalog: "CompiledCatalog",
+    captured: CapturedInputs,
+    name: str,
+) -> InputSelection:
+    """Publish the records under their immutable owners.
+
+    Returns:
+        The complete input selection before partitioning.
+
+    Raises:
+        DamagedDataError: If forwarding metadata is absent.
+    """
+    value = captured.locations[name]
+    binding = captured.bound_use.locations[name] if captured.bound_use else None
+    dataset = (
+        binding.storage_scope
+        if binding and binding.addition_keys is not None
+        else captured.datasets[name]
+    )
+    addition_keys = (
+        {key: binding.addition_keys[key] for key in value.added_ids}
+        if binding and binding.addition_keys is not None
+        else {}
+    )
+    references = (
+        RecordReferences(dataset, addition_keys=addition_keys)
+        if binding and binding.addition_keys is not None
+        else RecordReferences(value.contract.provider_scope, value.added_ids)
+    )
+    provider = catalog.provider_registry[value.contract.provider_id]
+    ProviderRecords(store).publish(
+        provider,
+        value.frame.drop(
+            columns=["source_location_id"], errors="ignore"
+        ).drop_duplicates("location_id"),
+        connection=connection,
+        references=references,
+    )
+    registration = provider_registration(provider)
+    description = LocationInputDescription(
+        kind="provider",
+        provider_scope=dataset,
+        table_schema=provider.schema.metadata,
+        availability="available",
+    )
+
+    if value.source_scope is not None:
+        store.register(connection, (registration,))
+        if value.description is None:
+            msg = "Missing forwarding description"
+            raise DamagedDataError(msg)
+        description = LocationInputDescription(
+            kind="correspondence",
+            provider_scope=dataset,
+            source_scope=binding.source.storage_scope
+            if binding and binding.source
+            else value.source_scope.provider_scope,
+            table_schema=value.description,
+            availability="available",
+        )
+        registration = registration.forwarded
+    return InputSelection(
+        description=description,
+        registration=registration,
+        records=value.ids if addition_keys else (),
+        addition_keys=addition_keys,
+    )
+
+
 def _capture(
     retained: LocationInputs,
     connection: "sa.Connection",
@@ -154,7 +192,17 @@ def _capture(
             selection.model_copy(
                 update={
                     "records": targets,
-                    "added_ids": tuple(sorted(value.added_ids.intersection(targets))),
+                    "added_ids": tuple(
+                        sorted(
+                            value.added_ids.intersection(targets)
+                            - selection.addition_keys.keys()
+                        )
+                    ),
+                    "addition_keys": {
+                        key: selection.addition_keys[key]
+                        for key in targets
+                        if key in selection.addition_keys
+                    },
                 }
             ),
             connection=connection,
@@ -247,12 +295,14 @@ def _capture_skipped_inputs(
         source = value.source
         if source is None and value.upstream is not None:
             source = next(iter(value.upstream.locations.values()))
-        source_contract = (
-            value.supplied.source_scope
-            if value.supplied is not None
-            else (source.provider if source is not None else None)
+        source_scope = (
+            source.storage_scope
+            if source is not None
+            else value.supplied.source_scope.provider_scope
+            if value.supplied is not None and value.supplied.source_scope is not None
+            else None
         )
-        derived = source_contract is not None
+        derived = source_scope is not None
         if derived:
             store.register(connection, (registration,))
             registration = registration.forwarded
@@ -278,8 +328,8 @@ def _capture_skipped_inputs(
         available = value.ids == ()
         description = LocationInputDescription(
             kind="correspondence" if derived else "provider",
-            provider_scope=value.provider.provider_scope,
-            source_scope=source_contract.provider_scope if source_contract else None,
+            provider_scope=value.storage_scope,
+            source_scope=source_scope,
             table_schema=schema,
             availability="available" if available else "not_materialized",
         )
