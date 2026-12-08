@@ -136,6 +136,7 @@ class Discovery:
             inputs[key] = discovery.OperationInput(
                 target_provider=target,
                 operation=operation.name,
+                granularity=operation.granularity,
                 source_provider=source.contract.provider_scope.provider_id,
                 record_schema=forwarding_schema(self._providers[target].record_schema),
             )

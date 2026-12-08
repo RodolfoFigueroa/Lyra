@@ -50,7 +50,7 @@ Update the relevant declaration whenever code or source data changes the output.
 - Change an origin’s identity when its external data changes
 - Change a provider’s code revision or ID when its records or collection membership change
 
-Changing declared identities changes which stored values a computation can reuse; earlier values remain in the file. Inspect [execution observations](../../use/results/#inspect-execution-provenance) to see whether a handler ran. An operation with `cache="off"` executes when invoked, even if its value is retained.
+Changing declared identities changes which stored values a computation can reuse; earlier values remain in the file. Inspect [execution observations](../../use/results/#inspect-execution-provenance) to see whether a handler ran.
 
 ## Budget for retained geographic inputs
 

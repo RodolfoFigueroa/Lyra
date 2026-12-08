@@ -5,7 +5,7 @@ import pandas as pd
 import pandera.pandas as pa
 from typing_extensions import override
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.sdk import (
     Input,
     LocationDependency,
@@ -19,7 +19,7 @@ from test_support.location_schema import column
 
 
 def retained_workload(
-    *, derived: bool, policy: CachePolicy = "per_location", revision: str = "1"
+    *, derived: bool, policy: Granularity = "per_location", revision: str = "1"
 ) -> CacheWorkload:
     calls: list[tuple[str, frozenset[str]]] = []
 
@@ -34,7 +34,7 @@ def retained_workload(
     @location_operation(
         name="related",
         description="One hundred shared targets for each immediate source",
-        cache=policy,
+        granularity=policy,
         inputs={"source": LocationDependency(provider=Provider.id)},
         target_provider=Provider.id,
     )

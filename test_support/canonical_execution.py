@@ -40,7 +40,7 @@ def canonical_workload(
             return frame_features(ids)
 
     @location_operation(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="select",
         description="Select",

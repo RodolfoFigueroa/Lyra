@@ -125,7 +125,7 @@ Submit the summary using this JSON object as the HTTP `POST /jobs` body or Model
 
 ## Configure managed collections
 
-Use `location_plugin.managed` to select trees from a Parquet file for blocks stored in PostGIS. The example declares providers and operations; register a consuming metric before creating a runner that executes calculations.
+Use `location_plugin.managed` to select trees or schools from Parquet files for blocks stored in PostGIS. The example declares providers and operations; register a consuming metric before creating a runner that executes calculations.
 
 From the repository checkout, add `examples/location-plugin` to `PYTHONPATH` before importing the package. Importing and compiling the plugin requires neither external source. This snippet configures a runner for the example’s declarations:
 
@@ -143,6 +143,7 @@ Before executing a consuming metric, set the database credentials and file path 
 Choose the operation that matches your calculation:
 
 - `nearby_trees` filters trees by height and distance, then maps matches to individual blocks
+- `nearest_schools` uses `granularity="per_location"` to rank up to three schools within 2 km of each block, breaking distance ties by school ID
 - `assigned_trees` resolves the tree ID already recorded on each block
 
 In your consuming metric’s `inputs` mapping, bind the operation’s `blocks` input to the metric’s own blocks:

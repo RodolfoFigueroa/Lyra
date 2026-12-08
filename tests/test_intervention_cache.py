@@ -8,7 +8,7 @@ import pytest
 from pandera.engines.geopandas_engine import Geometry
 from typing_extensions import override
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.data.interventions import Intervention
 from lyra.runtime.execution import GraphExecutionError
 from lyra.runtime.local import LocalRunner
@@ -33,7 +33,7 @@ __all__ = ["database"]
 @pytest.mark.parametrize("reference_policy", [None, "full", "per_location"])
 def test_partition_reuse_depends_on_complete_effective_shared_input(
     tmp_path: Path,
-    reference_policy: CachePolicy | None,
+    reference_policy: Granularity | None,
 ) -> None:
     base_reads = []
     handler_inputs = []
@@ -61,7 +61,7 @@ def test_partition_reuse_depends_on_complete_effective_shared_input(
         name="reference_records",
         description="Select the reference records named by the listing",
         canonical=True,
-        cache=reference_policy or "off",
+        granularity=reference_policy or "full",
         inputs={"listing": LocationDependency(provider=ReferenceList.id)},
         target_provider=Reference.id,
     )

@@ -73,15 +73,6 @@ def test_invalid_mapping_cannot_publish_empty_success(
     assert ("mapping", frozenset({"a", "b"})) in events
 
 
-def test_off_executes_complete_selection(tmp_path: Path) -> None:
-    run, events, _, _ = workload(tmp_path, policy="off")
-    run()
-    events.clear()
-    run(consumer_revision="2")
-    assert ("sources", frozenset({"a", "b"})) in events
-    assert ("mapping", frozenset({"a", "b"})) in events
-
-
 @pytest.mark.parametrize("target_cache", [False, True])
 def test_target_records_follow_provider_policy(
     tmp_path: Path, *, target_cache: bool

@@ -70,7 +70,6 @@ from lyra.runtime.result_descriptions import (
     _ResultPublication,
 )
 from lyra.runtime.results import ExecutionMetadata, RunOutputMetadata
-from lyra.runtime.reuse import publication_required, reuse_allowed
 from lyra.runtime.sqlite_schema import Registration
 from lyra.runtime.sqlite_store import DamagedDataError, Header, SQLiteStore
 from lyra.sdk.locations import LocationProvider
@@ -84,7 +83,7 @@ if TYPE_CHECKING:
     from lyra.contracts.interventions import AcceptedIntervention
     from lyra.contracts.locations import LocationContractReference
     from lyra.contracts.metric_scope import OutputScope
-    from lyra.contracts.plugins import LocationOperationManifest, MetricManifest
+    from lyra.contracts.plugins import MetricManifest
     from lyra.contracts.reports import ExecutionReport
     from lyra.contracts.resources import ResourceConfig
     from lyra.data.results import NativeOutputs
@@ -254,7 +253,7 @@ class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationRes
         self.native_inputs: list[NativeInputSummary] = []
         self.committed_report: ExecutionReport | None = None
         self.root_identity: str | None = None
-        self.memberships: dict[tuple[int, bool], BoundLocation] = {}
+        self.memberships: dict[int, BoundLocation] = {}
         self.bound_root: BoundInvocation | None = None
         self.input_selections: dict[str, tuple[str, ...]] = {}
         self.completions: dict[tuple[str, str], MetricCompletion] = {}
@@ -605,17 +604,9 @@ class GraphExecutor:
         bound: BoundInvocation,
         completed: RunState,
         path: tuple[str, ...] = (),
-        *,
-        retain_membership: bool = False,
     ) -> BoundInvocation:
         """Return bindings with membership from complete correspondences."""
         path = path or (bound.node,)
-        # Off producers still supply membership needed to identify cached consumers.
-        # Final result retention alone does not require these intermediate mappings.
-        node = self.graph.nodes[bound.node].node
-        retain_membership = (
-            retain_membership or node.kind == "metric" or reuse_allowed(node.cache)
-        )
         locations = {}
         names = list(bound.locations)
         if bound.per_location and bound.primary_input is not None:
@@ -631,13 +622,12 @@ class GraphExecutor:
             if location.supplied is not None or location.upstream is None:
                 locations[name] = location
                 continue
-            membership_key = (id(location), retain_membership)
+            membership_key = id(location)
             if membership_key not in completed.memberships:
                 upstream = self._resolve_bound(
                     location.upstream,
                     completed,
                     (*path, location.upstream.node),
-                    retain_membership=retain_membership,
                 )
                 with invocation_boundary(
                     upstream.node,
@@ -650,7 +640,6 @@ class GraphExecutor:
                         None,
                         completed,
                         path=(*path, upstream.node),
-                        retain_membership=retain_membership,
                     )
                 source = next(iter(upstream.locations.values()))
                 keys = upstream.demand().computation_keys or {}
@@ -692,7 +681,6 @@ class GraphExecutor:
                     value,
                     completed,
                     (*path, value.node),
-                    retain_membership=retain_membership,
                 )
                 for name, value in bound.dependencies.items()
             },
@@ -705,25 +693,33 @@ class GraphExecutor:
         completed: RunState,
         *,
         path: tuple[str, ...] = (),
-        retain_membership: bool = False,
     ) -> dict[str, tuple[str, ...]]:
-        """Return complete mappings for identity or demanded execution."""
+        """Return complete mappings for identity or demanded execution.
+
+        Raises:
+            RuntimeError: If the source membership is unknown.
+        """
         demand = bound.demand(selected if bound.per_location else None)
         source = next(iter(bound.locations.values()))
+        if source.ids is None:
+            msg = "Operation source membership must be resolved before lookup"
+            raise RuntimeError(msg)
         keys = demand.computation_keys or {}
-        operation = cast("LocationOperationManifest", self.graph.nodes[bound.node].node)
         store = self.provider_records.store if self.provider_records else self.store
         pairs = OperationPairs(store) if store is not None else None
         if store is not None and not store.path.exists():
             store.initialize()
         groups = {}
         missing = {}
-        selections = []
         if selected is not None and bound.per_location:
             complete = completed.get(bound.demand().identity)
             if isinstance(complete, OperationResult):
                 completed.report.observe_memory_reuse(bound, keys.values())
                 return {group: complete.groups[group] for group in selected}
+        complete = completed.get(demand.identity)
+        if isinstance(complete, OperationResult):
+            completed.report.observe_memory_reuse(bound, keys.values())
+            return dict(complete.groups)
         for group, key in keys.items():
             header = Header(
                 value_key=key,
@@ -732,31 +728,12 @@ class GraphExecutor:
                 owner_scope=source.provider.provider_scope,
                 target_scope=bound.descriptor.target,
             )
-            ids = tuple(dict.fromkeys(source.ids or ())) if group is None else (group,)
-            selections.append((header, ids))
-            saved = (
-                pairs.lookup(header, ids)
-                if pairs is not None
-                and (
-                    (selected is None and retain_membership)
-                    or reuse_allowed(operation.cache)
-                )
-                else None
-            )
+            ids = tuple(dict.fromkeys(source.ids)) if group is None else (group,)
+            saved = pairs.lookup(header, ids) if pairs is not None else None
             if saved is None:
                 missing[group] = (header, ids)
             else:
                 groups.update(saved)
-        complete = completed.get(demand.identity)
-        if isinstance(complete, OperationResult):
-            completed.report.observe_memory_reuse(bound, keys.values())
-            # A later consumer may require retention of work already done in memory.
-            if pairs is not None and publication_required(
-                operation.cache, required=retain_membership or self.retain_result
-            ):
-                with persistence_boundary(completed.report.job_id):
-                    pairs.publish(tuple(selections), complete.groups)
-            return dict(complete.groups)
         completed.report.observe_computation(
             bound,
             (key for group, key in keys.items() if group not in missing),
@@ -777,7 +754,6 @@ class GraphExecutor:
                 completed,
                 path or (bound.node,),
                 selections=tuple(missing.values()),
-                retain_membership=retain_membership,
             )
             # Cached groups supply membership here. Acquire their records only
             # if a consumer subsequently materializes those targets.
@@ -1344,7 +1320,6 @@ class GraphExecutor:
         path: tuple[str, ...],
         *,
         selections: tuple[tuple[Header, tuple[str, ...]], ...],
-        retain_membership: bool = False,
     ) -> OperationResult:
         """Return and memoize the newly computed mappings after successful publication.
 
@@ -1370,13 +1345,7 @@ class GraphExecutor:
             target_use_id=completed.report.target_use_id(invocation.bound_use),
         )
         store = self.provider_records.store if self.provider_records else self.store
-        if (
-            store is not None
-            and entry.node.kind == "location_operation"
-            and publication_required(
-                entry.node.cache, required=retain_membership or self.retain_result
-            )
-        ):
+        if store is not None:
             with persistence_boundary(completed.report.job_id):
                 OperationPairs(store).publish(selections, dict(result.groups))
         if next(iter(invocation.locations.values())).ids:

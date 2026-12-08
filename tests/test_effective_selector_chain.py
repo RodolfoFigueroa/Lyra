@@ -82,7 +82,7 @@ def chain_definition(
     @location_operation(
         name="start",
         description="Map nonempty seeds to a common intermediate place",
-        cache="per_location",
+        granularity="per_location",
         inputs={"seeds": LocationDependency(provider="seeds")},
         target_provider="places",
         target_selector=all_places,
@@ -108,7 +108,7 @@ def chain_definition(
     @location_operation(
         name="larger",
         description="Choose larger places at the source point",
-        cache="per_location",
+        granularity="per_location",
         inputs={"source": LocationDependency(provider="places")},
         target_provider="places",
         target_selector=larger_at_point,

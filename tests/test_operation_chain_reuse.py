@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 from typing_extensions import override
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.provider_scope import EffectiveScope
 from lyra.data.interventions import Intervention
 from lyra.runtime.execution import ExecutionOutcome, GraphExecutor
@@ -35,7 +35,7 @@ pytestmark = pytest.mark.usefixtures("database")
 
 def chain(
     tmp_path: Path,
-    policy: CachePolicy,
+    policy: Granularity,
     *,
     mode: str = "canonical",
     revision: str = "1",
@@ -62,7 +62,7 @@ def chain(
         name="first",
         description="First hop",
         canonical=True,
-        cache=policy,
+        granularity=policy,
         code_revision=revision,
         inputs={"source": LocationDependency(provider="sources")},
         target_provider="middle",
@@ -79,7 +79,7 @@ def chain(
         name="second",
         description="Second hop",
         canonical=True,
-        cache=policy,
+        granularity=policy,
         inputs={"source": LocationDependency(provider="middle")},
         target_provider="targets",
     )
@@ -184,10 +184,10 @@ def chain(
     return run, events, seen
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_chain_hits_and_partial_consumer_reuse(
-    tmp_path: Path, database: Database, policy: CachePolicy, *, explicit: bool
+    tmp_path: Path, database: Database, policy: Granularity, *, explicit: bool
 ) -> None:
     run, events, seen = chain(
         tmp_path, policy, mode="explicit" if explicit else "canonical"
@@ -212,16 +212,12 @@ def test_chain_hits_and_partial_consumer_reuse(
     run()
     assert ("consumer", frozenset({"c"})) in events
     assert seen[-1] == {("C", "c")}
-    if policy == "off":
-        assert ("first", frozenset({"a", "b", "c"})) in events
-        assert ("second", frozenset({"A", "B", "C"})) in events
-    else:
-        assert not any(name in {"first", "second"} for name, _ in events)
+    assert not any(name in {"first", "second"} for name, _ in events)
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_revision_invalidates_equal_targets(
-    tmp_path: Path, policy: CachePolicy
+    tmp_path: Path, policy: Granularity
 ) -> None:
     chain(tmp_path, policy)[0]()
     run, events, _ = chain(tmp_path, policy, revision="2")
@@ -229,9 +225,9 @@ def test_revision_invalidates_equal_targets(
     assert ("consumer", frozenset({"shared", "c"})) in events
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_parameters_invalidate_equal_targets(
-    tmp_path: Path, policy: CachePolicy
+    tmp_path: Path, policy: Granularity
 ) -> None:
     run, events, _ = chain(tmp_path, policy, mode="explicit")
     run()
@@ -241,8 +237,8 @@ def test_parameters_invalidate_equal_targets(
     assert ("consumer", frozenset({"shared", "c"})) in events
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
-def test_empty_chain_retains_target_scope(tmp_path: Path, policy: CachePolicy) -> None:
+@pytest.mark.parametrize("policy", ["full", "per_location"])
+def test_empty_chain_retains_target_scope(tmp_path: Path, policy: Granularity) -> None:
     run, events, _ = chain(tmp_path, policy, mode="empty")
     result = run()
     assert result.outputs["data"].empty
@@ -310,9 +306,9 @@ def test_partial_chain_hits_do_not_acquire_targets_for_cached_consumers(
     assert roles == {("middle", "targets")}
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_separate_branch_still_acquires_required_sources(
-    tmp_path: Path, policy: CachePolicy
+    tmp_path: Path, policy: Granularity
 ) -> None:
     run, events, _ = chain(tmp_path, policy, mode="branch")
     run()

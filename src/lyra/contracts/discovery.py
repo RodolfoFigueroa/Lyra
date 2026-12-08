@@ -44,6 +44,7 @@ class OperationInput(LocationInput):
     """The immediate source and correspondence schema of an explicit operation."""
 
     operation: str
+    granularity: Granularity = "full"
     source_provider: str
     record_schema: OutputMetadata
 

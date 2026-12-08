@@ -141,7 +141,7 @@ def test_local_failure_releases_resources_before_retry(
     }
     original = deepcopy(inputs)
     instances = []
-    for _ in range(2):
+    for attempt in range(2):
         events.clear()
         with pytest.raises(GraphExecutionError, match="measurement failed"):
             run(name, inputs=inputs)
@@ -151,14 +151,16 @@ def test_local_failure_releases_resources_before_retry(
         assert not opened[0].open
         assert events[-1] == ("close", opened[0])
         for event in (
-            "source",
             "target",
             "measure",
-            "close:source",
             "close:target",
             "close",
         ):
             assert events.count((event, opened[0])) == 1
+        # A cached canonical mapping skips the source provider on retry.
+        source_reads = int(attempt == 0 or name == "derived")
+        assert events.count(("source", opened[0])) == source_reads
+        assert events.count(("close:source", opened[0])) == source_reads
         assert inputs == original
     assert instances[0] is not instances[1]
 

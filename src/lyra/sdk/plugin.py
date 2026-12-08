@@ -19,11 +19,9 @@ from pydantic import TypeAdapter
 
 from lyra.contracts.errors import PluginDefinitionError
 from lyra.contracts.metric_scope import (
-    CachePolicy,
     Granularity,
     OutputScope,
     primary_input,
-    validate_cache,
     validate_granularity,
 )
 from lyra.contracts.origins import Origin
@@ -128,7 +126,6 @@ class NodeDefinition:
     origins: frozenset[Origin] = frozenset()
     private: bool = False
     canonical: bool = False
-    operation_cache: CachePolicy = "off"
     granularity: Granularity = "full"
 
     @property
@@ -151,7 +148,7 @@ class _MetricOptions(TypedDict, total=False):
 
 class _OperationOptions(TypedDict, total=False):
     target_selector: Callable[..., object] | None
-    cache: CachePolicy
+    granularity: Granularity
     canonical: bool
 
 
@@ -210,7 +207,7 @@ def location_operation(
     if not isinstance(target_provider, str) or not target_provider.strip():
         message = "Operations require a concrete target_provider"
         raise PluginDefinitionError(message)
-    if options.keys() - {"canonical", "cache", "target_selector"}:
+    if options.keys() - {"canonical", "granularity", "target_selector"}:
         message = "Unsupported location operation options"
         raise PluginDefinitionError(message)
     return _declare(
@@ -221,14 +218,13 @@ def location_operation(
         inputs=inputs,
         target=target_provider,
         target_selector=options.get("target_selector"),
-        cache=options.get("cache", "off"),
+        granularity=options.get("granularity", "full"),
         canonical=options.get("canonical", False),
     )
 
 
 class _DeclarationOptions(TypedDict, total=False):
     granularity: Granularity
-    cache: CachePolicy
     target: str
     target_selector: Callable[..., object] | None
     canonical: bool
@@ -299,7 +295,6 @@ def _compile_definition(
                 "Operations require one provider source with a concrete requirement"
             )
             raise ValueError(message)
-        validate_cache(spec.options.get("cache", "off"))
         owned = {key: replace(value, primary=True) for key, value in owned.items()}
         parameters = _operation_arguments(
             spec.name, function, spec.options.get("target_selector")
@@ -316,9 +311,9 @@ def _compile_definition(
         build_parameter_schema(spec.name, parameters)
     owner = primary_input(owned)
     compiled = {key: compile_output(schema) for key, schema in spec.outputs.items()}
+    scope = "location" if owner is not None else "unpartitioned"
+    validate_granularity(spec.options.get("granularity", "full"), scope)
     if target is None:
-        scope = "location" if owner is not None else "unpartitioned"
-        validate_granularity(spec.options.get("granularity", "full"), scope)
         for schema, _ in compiled.values():
             validate_metric_output(schema, scope)
     for output_name in compiled:
@@ -355,7 +350,6 @@ def _compile_definition(
         private=spec.options.get("private", False),
         canonical=spec.options.get("canonical", False),
         granularity=spec.options.get("granularity", "full"),
-        operation_cache=spec.options.get("cache", "off"),
     )
     _validate_capabilities(definition)
     return definition
@@ -505,7 +499,7 @@ class PluginDefinition:
                     target_provider=declaration.target,
                     has_target_selector=declaration.target_selector is not None,
                     primary_input=declaration.primary_input,
-                    cache=declaration.operation_cache,
+                    granularity=declaration.granularity,
                 )
             else:
                 manifest = MetricManifest(

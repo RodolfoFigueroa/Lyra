@@ -72,7 +72,7 @@ def test_nested_ownership_table_conversion_and_reuse(
         return pd.DataFrame({"value": range(parameters.count)})
 
     @native_operation(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"source": LocationDependency(provider=Provider.id)},
         target_provider=Provider.id,
@@ -86,7 +86,7 @@ def test_nested_ownership_table_conversion_and_reuse(
         return {key: (key,) for key in source.location_id.iloc[: parameters.count]}
 
     @native_operation(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"source": LocationDependency(provider=Provider.id)},
         target_provider=Provider.id,
@@ -291,7 +291,7 @@ def test_shared_provider_local_and_worker(
     monkeypatch.setattr(Provider, "resolve", resolve)
 
     @native_operation(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"source": LocationDependency(provider=Provider.id)},
         target_provider=Provider.id,
@@ -389,7 +389,7 @@ def test_operation_parameters_content_and_run_owned_results(*, empty: bool) -> N
         id = "example:places2"
 
     @native_operation(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="make",
         description="Select first scope",
@@ -403,7 +403,7 @@ def test_operation_parameters_content_and_run_owned_results(*, empty: bool) -> N
         return {} if empty else dict.fromkeys(source.location_id, ("0",))
 
     @native_operation(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="make_two",
         description="Select second scope",
@@ -496,7 +496,7 @@ def test_preparation_failure_and_next_run_start_fresh() -> None:
     broken = True
 
     @native_operation(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="make",
         description="Map supplied records",
@@ -634,7 +634,7 @@ def test_empty_selection_never_acquires_provider(
         monkeypatch.setattr(Roads, method, replacement)
 
     @native_operation(
-        cache="full",
+        granularity="full",
         code_revision="1",
         inputs={"source": LocationDependency(provider=Roads.id)},
         target_provider=Roads.id,

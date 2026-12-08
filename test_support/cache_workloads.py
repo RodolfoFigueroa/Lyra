@@ -40,7 +40,7 @@ def cache_workload(*, hybrid: bool, revision: str = "1") -> CacheWorkload:
     @location_operation(
         name="related",
         description="Related records",
-        cache="per_location",
+        granularity="per_location",
         inputs={"main": LocationDependency(provider=Provider.id)},
         target_provider=Provider.id,
     )

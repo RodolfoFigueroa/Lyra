@@ -45,7 +45,7 @@ def workload(trace: Mock) -> dict[str, PluginDefinition]:
     @location_operation(
         name="follow",
         description="Follow source target IDs",
-        cache="full",
+        granularity="full",
         inputs={"source": LocationDependency(provider="sources")},
         target_provider="targets",
     )

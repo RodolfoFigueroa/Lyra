@@ -56,7 +56,7 @@ class Work:
                 if self.data.case.kind == "rich"
                 else ("shared",)
             )
-            for mode in ("off", "cold", "full", "intermediate")
+            for mode in ("cold", "full", "intermediate")
         ]
 
     def prepare(self, name: str, directory: Path) -> Operation:
@@ -81,9 +81,7 @@ class Work:
 
     def prepare_graph(self, shape: str, mode: str, directory: Path) -> Operation:
         """Return a seeded graph action with untimed handler checks."""
-        runner, calls = graph(
-            self.data, shape, directory, cache="off" if mode == "off" else "full"
-        )
+        runner, calls = graph(self.data, shape, directory)
         if mode in {"full", "intermediate"}:
             runner.run(
                 "root",

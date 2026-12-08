@@ -9,7 +9,7 @@ import geopandas as gpd
 import pandas as pd
 from typing_extensions import override
 
-from lyra.contracts.metric_scope import CachePolicy, Granularity
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.execution import ExecutionOutcome, GraphExecutor
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.planning.preparation import prepare_execution
@@ -29,7 +29,7 @@ from tests.cache_helpers import SCHEMA
 @dataclass
 class WorkloadOptions:
     target_cache: bool = False
-    policy: CachePolicy = "full"
+    policy: Granularity = "full"
     derived: bool = False
     independent: bool = False
     metric_granularity: Granularity = "full"
@@ -40,7 +40,7 @@ def workload(
     tmp_path: Path,
     *,
     target_cache: bool = False,
-    policy: CachePolicy = "full",
+    policy: Granularity = "full",
     derived: bool = False,
     independent: bool = False,
 ) -> tuple[Callable[..., ExecutionOutcome], list, list, dict]:
@@ -87,7 +87,7 @@ def configured_workload(
         name="mapping",
         description="Map source groups",
         canonical=True,
-        cache=policy,
+        granularity=policy,
         inputs={"source": LocationDependency(provider=Source.id)},
         target_provider=Target.id,
     )

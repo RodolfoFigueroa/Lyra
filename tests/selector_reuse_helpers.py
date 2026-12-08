@@ -12,7 +12,7 @@ from pydantic import Field
 from typing_extensions import override
 
 from lyra.contracts.interventions import AcceptedIntervention
-from lyra.contracts.metric_scope import CachePolicy, Granularity
+from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.origins import Origin
 from lyra.data.interventions import Intervention
 from lyra.runtime.execution import ExecutionOutcome, GraphExecutor
@@ -52,7 +52,7 @@ DEFAULT_IDENTITY = Identity()
 
 def selector_definitions(
     *,
-    policy: CachePolicy = "per_location",
+    policy: Granularity = "per_location",
     target_cache: bool = True,
     metric_granularity: Granularity = "full",
     identity: Identity = DEFAULT_IDENTITY,
@@ -119,7 +119,7 @@ def selector_definitions(
     @location_operation(
         name="mapping",
         description="Select independent targets",
-        cache=policy,
+        granularity=policy,
         code_revision=identity.revision,
         inputs={"source": LocationDependency(provider=Source.id)},
         target_provider=Target.id,
@@ -141,7 +141,7 @@ def selector_definitions(
     @location_operation(
         name="upstream",
         description="Preserve source IDs",
-        cache="per_location",
+        granularity="per_location",
         code_revision=identity.upstream_revision or "1",
         inputs={"source": LocationDependency(provider=Source.id)},
         target_provider=Source.id,
@@ -199,7 +199,7 @@ def selector_definitions(
 def workload(
     tmp_path: Path,
     *,
-    policy: CachePolicy = "per_location",
+    policy: Granularity = "per_location",
     target_cache: bool = True,
     metric_granularity: Granularity = "full",
     identity: Identity = DEFAULT_IDENTITY,

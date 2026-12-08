@@ -84,7 +84,7 @@ def provider_execution_definitions(
         id = "target"
 
     @location_operation(
-        cache="full",
+        granularity="full",
         name="select_target",
         code_revision="1",
         description="Select target records",

@@ -5,11 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.discovery import OperationInput
+from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.provider_scope import EffectiveScope
 from lyra.data.interventions import Intervention
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.planning.bindings import BoundInvocation, bind_execution
+from lyra.runtime.planning.discovery import Discovery
 from lyra.runtime.planning.preparation import prepare_execution
 from tests.selector_reuse_helpers import Identity, selector_definitions, workload
 from tests.sqlite_helpers import Database, database
@@ -26,7 +28,7 @@ def callbacks(events: list) -> list:
 @pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("ids", [("a", "b"), ("empty",), ()])
 def test_complete_hits_skip_selection(
-    tmp_path: Path, *, target_cache: bool, policy: CachePolicy, ids: tuple[str, ...]
+    tmp_path: Path, *, target_cache: bool, policy: Granularity, ids: tuple[str, ...]
 ) -> None:
     run, events, seen = workload(tmp_path, policy=policy, target_cache=target_cache)
     run(ids)
@@ -63,11 +65,8 @@ def test_partial_hit_selects_missing_sources_and_keeps_retained_groups(
     )
 
 
-@pytest.mark.parametrize("policy", ["off", "full"])
-def test_miss_queries_complete_batch_even_with_retained_records(
-    tmp_path: Path, policy: CachePolicy
-) -> None:
-    run, events, seen = workload(tmp_path, policy=policy)
+def test_miss_queries_complete_batch_even_with_retained_records(tmp_path: Path) -> None:
+    run, events, seen = workload(tmp_path, policy="full")
     run()
     events.clear()
     # A full miss caused by a smaller binding still queries cached target A.
@@ -163,7 +162,7 @@ def test_candidate_records_support_later_exact_requests(
 
 @pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_effective_target_controls_selector_hits_and_empty_groups(
-    tmp_path: Path, policy: CachePolicy
+    tmp_path: Path, policy: Granularity
 ) -> None:
     run, events, seen = workload(tmp_path, policy=policy, metric_granularity="full")
     ids = ("a", "empty")
@@ -197,6 +196,9 @@ def test_effective_target_controls_selector_hits_and_empty_groups(
 def test_operation_binds_effective_target_before_candidate_discovery() -> None:
     definitions, events, _ = selector_definitions()
     catalog = LocalRunner.from_definitions(definitions).catalog
+    detail = Discovery(catalog).inspect("consumer").location_inputs["places"]
+    assert isinstance(detail, OperationInput)
+    assert detail.granularity == "per_location"
     request = {
         "metric": "consumer",
         "inputs": {"source": {"provider": "sources", "ids": ["a"]}},

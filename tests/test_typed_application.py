@@ -99,7 +99,7 @@ def definitions_for_graph(
             return result
 
     @location_operation(
-        cache="full",
+        granularity="full",
         code_revision="1",
         name="places",
         description="Places",

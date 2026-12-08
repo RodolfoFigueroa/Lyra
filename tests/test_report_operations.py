@@ -7,7 +7,7 @@ import geopandas as gpd
 import pandas as pd
 import pytest
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.reports import ExecutionReport, ReportNode
 from lyra.runtime.execution import ExecutionOutcome, GraphExecutor
 from lyra.runtime.local import LocalRunner
@@ -44,7 +44,7 @@ def stages(node: ReportNode) -> tuple[str, str, str]:
 @pytest.mark.parametrize("target_cache", [False, True])
 @pytest.mark.parametrize("ids", [("a", "b"), ("empty",), ()])
 def test_selector_stages_and_mapping_reuse(
-    tmp_path: Path, policy: CachePolicy, ids: tuple[str, ...], *, target_cache: bool
+    tmp_path: Path, policy: Granularity, ids: tuple[str, ...], *, target_cache: bool
 ) -> None:
     run, events, _ = workload(tmp_path, policy=policy, target_cache=target_cache)
     cold = operation_node(run(ids))

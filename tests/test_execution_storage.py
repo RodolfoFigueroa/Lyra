@@ -125,7 +125,7 @@ def test_operation_mapping_reuse_resolves_targets(
         name="match",
         description="Match",
         code_revision="1",
-        cache="full",
+        granularity="full",
         inputs={"places": LocationDependency(provider="source")},
         target_provider="target",
     )

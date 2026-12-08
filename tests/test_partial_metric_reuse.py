@@ -302,7 +302,7 @@ def test_prepared_partial_hit_materializes_only_missing_route_targets(
     @location_operation(
         name="map_places",
         description="Map each source",
-        cache="per_location",
+        granularity="per_location",
         inputs={"source": LocationDependency(provider="source")},
         target_provider="target",
     )

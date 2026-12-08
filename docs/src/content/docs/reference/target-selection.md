@@ -111,6 +111,7 @@ Write a filter that includes every candidate your mapping needs. Lyra acquires t
     inputs={"blocks": LocationDependency(provider="managed_blocks")},
     target_provider="managed_trees",
     target_selector=select_nearby_trees,
+    granularity="per_location",
 )
 ```
 
@@ -155,7 +156,7 @@ Operation-derived inputs can repeat a block under different incoming source loca
 
 Each source location owns its correspondence group, called a result partition. Candidates are not another declared input, and results must not depend on row order.
 
-If you promise per-location independence, changing the other sources in a batch must leave each source’s result unchanged. That promise covers both selection and mapping, even when the shared candidate pool grows.
+With `granularity="per_location"`, changing the other sources in a batch must leave each source’s result unchanged. That promise covers both selection and mapping, even when the shared candidate pool grows. For example, to find the three nearest schools within 2 km of each block, select all schools within 2 km of any supplied block. In the mapper, apply the radius to each block, sort its eligible schools by distance and then school ID, and take the first three.
 
 ## Select from a catalog with interventions
 

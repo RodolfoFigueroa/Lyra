@@ -189,8 +189,8 @@ Declare a connected shortest-route preference as described in [route preferences
 
 Use a target selector when your mapping needs target attributes or geometry before choosing correspondences. Lyra queries the fixed target provider and passes matching records to your mapping handler. The [target selection reference](../../reference/target-selection/) includes attribute and spatial filters, callback signatures, and mapping rules.
 
-## Choose a cache policy
+## Choose computation granularity
 
-Choose an operation’s [cache policy](../../concepts/caching/#choose-computation-granularity) to control reuse of its source-to-target mapping. The source is automatically primary, so `per_location` partitions the mapping by source ID.
+The default `granularity="full"` evaluates the complete original source selection. Declare `granularity="per_location"` when each source selects the same targets across different batches with all other inputs fixed. Lyra can then run both callbacks on missing sources and reuse completed groups, including empty ones. See [computation granularity](../../concepts/caching/#choose-computation-granularity).
 
 For an operation with a target selector, per-location independence covers selection and mapping together. A cache hit skips both callbacks and the candidate query. On a miss, Lyra queries every matching candidate, even when Lyra has cached individual target records.

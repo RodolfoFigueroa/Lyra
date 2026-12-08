@@ -54,7 +54,7 @@ class Parameters(MetricParameters):
 def workload(
     ids: list[str],
     values: dict,
-    policy: Literal["full", "off"],
+    policy: Literal["full", "per_location"],
     seen: list[str],
     *,
     selected: bool,
@@ -65,7 +65,7 @@ def workload(
         name="expand",
         description="Preserve overlapping source correspondences",
         code_revision="1",
-        cache="off",
+        granularity="full",
         inputs={"original": LocationDependency(provider=Sources.id)},
         target_provider=Sources.id,
     )
@@ -114,7 +114,7 @@ def workload(
         name="choose",
         description="Choose targets",
         code_revision="1",
-        cache=policy,
+        granularity=policy,
         inputs={"declared_source": LocationDependency(provider=Sources.id)},
         target_provider="targets",
         target_selector=selector if selected else None,
@@ -166,7 +166,7 @@ def workload(
             [False, True],
             [[], ["a"], ["b", "a", "a"]],
             [{}, {"limits": {"minimum": [7]}}],
-            ["full", "off"],
+            ["full", "per_location"],
         )
     ),
 )
@@ -259,7 +259,7 @@ def test_selector_identity_precedes_acquisition(change: str) -> None:
                     },
                     target_provider=str(node.target),
                     target_selector=node.target_selector,
-                    cache=node.operation_cache,
+                    granularity=node.granularity,
                 )(undecorated(node.function))
                 for node in definitions["operations"].declarations
             ]

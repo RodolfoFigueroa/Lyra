@@ -420,11 +420,7 @@ class _Binder:
             key: self.edge_use((name, scope), resolve, bindings, edge, f"inputs.{key}")
             for key, edge in self.catalog.graph.dependencies[name].items()
         }
-        granularity = (
-            node.granularity
-            if node.kind == "metric"
-            else ("per_location" if node.cache == "per_location" else "full")
-        )
+        granularity = node.granularity
         descriptor = ComputationIdentity(
             kind="metric" if node.kind == "metric" else "operation",
             node_id=name,

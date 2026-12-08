@@ -102,10 +102,15 @@ def test_derived_primary_selects_the_same_sources_for_native_and_planned_executi
 
 
 @pytest.mark.parametrize("policy", ["full", "per_location"])
+@pytest.mark.parametrize("operation_granularity", ["full", "per_location"])
 @pytest.mark.parametrize("demand", [("B",), ("A", "B"), ()])
 @pytest.mark.parametrize("chain", [False, True])
 def test_related_operation_groups(
-    policy: Granularity, demand: tuple[str, ...], *, chain: bool
+    policy: Granularity,
+    operation_granularity: Granularity,
+    demand: tuple[str, ...],
+    *,
+    chain: bool,
 ) -> None:
     seen = []
 
@@ -113,20 +118,21 @@ def test_related_operation_groups(
         name="neighbors",
         description="Neighbors",
         code_revision="1",
-        cache=policy,
+        granularity=operation_granularity,
         inputs={"source": LocationDependency(provider=Places.id)},
         target_provider=Places.id,
     )
     def neighbors(source: gpd.GeoDataFrame) -> dict[str, tuple[str, ...]]:
-        return {
-            key: {"A": ("X", "Y"), "B": ("Y", "Z")}[key] for key in source.location_id
-        }
+        targets = {"A": ("X", "Y"), "B": ("Y", "Z")}
+        if operation_granularity == "full" and "A" not in set(source.location_id):
+            targets["B"] = ("Z",)
+        return {key: targets[key] for key in source.location_id}
 
     @location_operation(
         name="next",
         description="Next hop",
         code_revision="1",
-        cache=policy,
+        granularity=operation_granularity,
         inputs={"source": LocationDependency(provider=Places.id)},
         target_provider=Places.id,
     )

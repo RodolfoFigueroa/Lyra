@@ -6,7 +6,7 @@ import geopandas as gpd
 import pandas as pd
 import pytest
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.location_inputs import LocationInputs
 from lyra.runtime.result_store import ResultStore
@@ -26,20 +26,20 @@ __all__ = ["database"]
 pytestmark = pytest.mark.usefixtures("database")
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("development", [False, True])
 def test_related_shared_target_groups(
     tmp_path: Path,
     database: Database,
     monkeypatch: pytest.MonkeyPatch,
-    policy: CachePolicy,
+    policy: Granularity,
     *,
     development: bool,
 ) -> None:
     @location_operation(
         name="mapping",
         description="Shared targets",
-        cache=policy,
+        granularity=policy,
         inputs={"source": LocationDependency(provider="source")},
         target_provider="target",
     )
@@ -119,7 +119,7 @@ def test_sibling_inputs_follow_shared_owners_through_retention(
     @location_operation(
         name="owners",
         description="Select owners",
-        cache="per_location",
+        granularity="per_location",
         inputs={"source": LocationDependency(provider="source")},
         target_provider="target",
     )
@@ -132,7 +132,7 @@ def test_sibling_inputs_follow_shared_owners_through_retention(
     @location_operation(
         name="siblings",
         description="Select sibling records",
-        cache="per_location",
+        granularity="per_location",
         inputs={"source": LocationDependency(provider="source")},
         target_provider="target",
     )

@@ -105,7 +105,7 @@ def test_mutating_consumers_and_repeated_reads(
     @location_operation(
         name="forward",
         description="Forward original owners",
-        cache=policy,
+        granularity=policy,
         inputs={"source": LocationDependency(provider="places")},
         target_provider="places",
     )

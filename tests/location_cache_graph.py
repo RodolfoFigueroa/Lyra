@@ -9,7 +9,7 @@ import pandas as pd
 from typing_extensions import override
 
 from lyra.contracts.locations import LocationSelection
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.execution import GraphExecutor
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.locations import LocationResolver
@@ -35,7 +35,7 @@ def setup_graph(
     tmp_path: Path,
     *,
     empty: bool = False,
-    policy: CachePolicy = "full",
+    policy: Granularity = "full",
     ids: tuple[str, ...] = ("0",),
     data_revision: str | None = None,
 ) -> tuple[
@@ -70,7 +70,7 @@ def setup_graph(
         return pd.DataFrame({"value": [2]})
 
     @location_operation(
-        cache=policy,
+        granularity=policy,
         code_revision="1",
         name="make",
         description="Map source to targets",

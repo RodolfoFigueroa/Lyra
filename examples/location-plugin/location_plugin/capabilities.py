@@ -67,7 +67,7 @@ def selector(name: str) -> Callable[..., object]:
         code_revision="1",
         name=name,
         canonical=True,
-        cache="full",
+        granularity="full",
         description="Select streets belonging to any supplied block.",
         inputs={"blocks": LocationDependency(provider=BLOCK_DATA)},
         target_provider=STREET_DATA,

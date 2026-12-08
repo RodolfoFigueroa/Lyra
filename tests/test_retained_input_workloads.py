@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.result_store import ResultStore
 from lyra.runtime.sqlite_schema import Registration
@@ -22,7 +22,7 @@ pytestmark = pytest.mark.usefixtures("database")
 def test_shared_membership_and_dense_pairs(
     tmp_path: Path,
     database: Database,
-    policy: CachePolicy,
+    policy: Granularity,
     subtests: pytest.Subtests,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

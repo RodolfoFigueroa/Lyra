@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import cast
 
 import geopandas as gpd
 import numpy as np
@@ -119,7 +119,6 @@ def graph(
     directory: Path | None,
     *,
     consumer_revision: str = "1",
-    cache: Literal["full", "off"] = "full",
 ) -> tuple[LocalRunner, list[str]]:
     """Return real SDK graphs whose handlers contain no benchmark assertions."""
     if data.value is not None:
@@ -129,7 +128,7 @@ def graph(
             directory,
             output=data.output,
             options=WorkloadOptions(
-                check_contents=False, consumer_revision=consumer_revision, cache=cache
+                check_contents=False, consumer_revision=consumer_revision
             ),
         )
     calls: list[str] = []

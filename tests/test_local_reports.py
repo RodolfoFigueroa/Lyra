@@ -125,7 +125,7 @@ def test_changed_declarations_preserve_reports_and_detached_operation_details(
     original = runner.run("consumer", inputs=inputs)
     expected = original.report.model_copy(deep=True)
     changed, _, _ = selector_definitions(
-        policy="off",
+        policy="full",
         target_cache=False,
         identity=Identity(revision="2", target_revision="2", origin_revision="2"),
     )

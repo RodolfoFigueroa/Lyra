@@ -10,7 +10,6 @@ from lyra.contracts.dependencies import (
 )
 
 Granularity = Literal["full", "per_location"]
-CachePolicy = Literal["off", "full", "per_location"]
 OutputScope = Literal["location", "unpartitioned"]
 
 
@@ -29,17 +28,6 @@ def primary_input(inputs: Mapping[str, Dependency | LocationDependency]) -> str 
         msg = "Metrics permit only one primary location input"
         raise ValueError(msg)
     return owners[0] if owners else None
-
-
-def validate_cache(cache: CachePolicy) -> None:
-    """Validate the location operation cache policy.
-
-    Raises:
-        ValueError: If the policy is malformed.
-    """
-    if not isinstance(cache, str) or cache not in {"off", "full", "per_location"}:
-        msg = "cache must be 'off', 'full', or 'per_location'"
-        raise ValueError(msg)
 
 
 def validate_granularity(granularity: Granularity, scope: OutputScope) -> None:

@@ -33,7 +33,7 @@ Declare metadata without creating clients or reading secrets. Registration and c
 
 Set `cache = True` to reuse saved records by exact ID. Only booleans are valid; Lyra rejects strings and integers before acquiring resources. With either setting, Lyra acquires only the IDs that the computation needs.
 
-With caching enabled, Lyra also skips acquisition for records it has already saved. Predicate queries still retrieve every matching record because saved individual records don’t establish query membership. See [cache policies](../../concepts/caching/#choose-computation-granularity) for the relationship between provider and operation reuse.
+With caching enabled, Lyra also skips acquisition for records it has already saved. Predicate queries still retrieve every matching record because saved individual records don’t establish query membership. See [computation granularity](../../concepts/caching/#choose-computation-granularity) for the relationship between provider and operation reuse.
 
 ## Declare the native schema
 

@@ -7,7 +7,7 @@ import geopandas as gpd
 import pandas as pd
 import pytest
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.execution import GraphExecutor
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.native_inputs import NativeLocationInput
@@ -18,11 +18,11 @@ from tests.provider_execution_helpers import RESULT
 from tests.receiving_route_helpers import Trace, definitions
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 @pytest.mark.parametrize("binding", ["matching", "explicit", "renamed"])
 @pytest.mark.parametrize("demand", [("b",), ()])
 def test_receiving_route_selection_and_independent_uses(
-    policy: CachePolicy, binding: str, demand: tuple[str, ...]
+    policy: Granularity, binding: str, demand: tuple[str, ...]
 ) -> None:
     trace = Trace()
     plugins = definitions(trace, policy=policy)

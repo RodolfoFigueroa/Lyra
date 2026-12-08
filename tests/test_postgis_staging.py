@@ -436,7 +436,7 @@ def test_operation_publication_after_staging_cleanup(
         inputs={"seeds": LocationDependency(provider=Sources.id)},
         target_provider=Places.id,
         target_selector=selector,
-        cache="full",
+        granularity="full",
     )
     def nearby(seeds: gpd.GeoDataFrame, pool: gpd.GeoDataFrame) -> dict:
         assert pool.location_id.tolist() == ["007"]

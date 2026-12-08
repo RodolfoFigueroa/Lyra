@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from lyra.contracts.dependencies import LocationDependency
 from lyra.contracts.errors import PluginDefinitionError
-from lyra.contracts.metric_scope import CachePolicy, Granularity
+from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.plugins import LocationOperationManifest, MetricManifest
 from lyra.contracts.provider_scope import RecordIdentity
 from lyra.contracts.providers import ProviderDeclaration
@@ -87,14 +87,16 @@ def test_invalid_provider_policy_before_acquisition(
     forbidden.assert_not_called()
 
 
-@pytest.mark.parametrize("cache", [None, "off", "full", "per_location"])
-def test_operation_policy_capture_and_roundtrip(cache: CachePolicy | None) -> None:
+@pytest.mark.parametrize("granularity", [None, "full", "per_location"])
+def test_operation_policy_capture_and_roundtrip(
+    granularity: Granularity | None,
+) -> None:
     def handler(main: gpd.GeoDataFrame) -> dict[str, tuple[str, ...]]:
         del main
         return {}
 
-    options: dict[Literal["cache"], CachePolicy] = (
-        {} if cache is None else {"cache": cache}
+    options: dict[Literal["granularity"], Granularity] = (
+        {} if granularity is None else {"granularity": granularity}
     )
     location_operation(
         name="select",
@@ -108,7 +110,7 @@ def test_operation_policy_capture_and_roundtrip(cache: CachePolicy | None) -> No
     )
     manifest = plugin.describe("select").manifest
     assert isinstance(manifest, LocationOperationManifest)
-    assert manifest.cache == (cache or "off")
+    assert manifest.granularity == (granularity or "full")
     assert manifest.scope == "location"
     assert manifest.primary_input == "main"
     assert (
@@ -117,23 +119,23 @@ def test_operation_policy_capture_and_roundtrip(cache: CachePolicy | None) -> No
     )
 
 
-@pytest.mark.parametrize("cache", INVALID_NODE_POLICIES)
-def test_invalid_operation_decorator_policy(cache: object) -> None:
-    with pytest.raises(PluginDefinitionError, match="cache must"):
+@pytest.mark.parametrize("granularity", [*INVALID_NODE_POLICIES, "off"])
+def test_invalid_operation_decorator_policy(granularity: object) -> None:
+    with pytest.raises(PluginDefinitionError, match="granularity must"):
         location_operation(
             name="select",
             description="Select",
             inputs={"main": LocationDependency(provider="tracts")},
             target_provider="tracts",
-            cache=cast("CachePolicy", cache),
+            granularity=cast("Granularity", granularity),
         )(source)
 
 
 @pytest.mark.parametrize("kind", ["metric", "location_operation"])
-@pytest.mark.parametrize("cache", INVALID_NODE_POLICIES)
+@pytest.mark.parametrize("granularity", [*INVALID_NODE_POLICIES, "off"])
 def test_captured_node_policies_revalidated(
     kind: Literal["metric", "location_operation"],
-    cache: object,
+    granularity: object,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     forbidden = Mock(side_effect=AssertionError("Resource acquired"))
@@ -145,10 +147,9 @@ def test_captured_node_policies_revalidated(
         inputs={"main": LocationDependency(provider="tracts")},
         kind=kind,
         target="tracts" if kind == "location_operation" else None,
-        operation_cache=cast("CachePolicy", cache),
-        granularity=cast("Granularity", cache),
+        granularity=cast("Granularity", granularity),
     )
-    with pytest.raises(ValueError, match=r"(cache|granularity) must"):
+    with pytest.raises(ValueError, match="granularity must"):
         compile_node_declarations(
             compile_provider_registry(
                 {"test": PluginDefinition(resources={"places": Tracts})}
@@ -165,7 +166,7 @@ def test_captured_operation_owns_source_without_marker() -> None:
         inputs={"main": LocationDependency(provider="tracts")},
         kind="location_operation",
         target="tracts",
-        operation_cache="per_location",
+        granularity="per_location",
     )
     compiled = compile_node_declarations(
         compile_provider_registry(
@@ -230,12 +231,12 @@ def test_serialized_operation_rejects_invalid_policy(cache: object) -> None:
         .describe("select")
         .manifest
     )
-    payload = manifest.model_dump(mode="json") | {"cache": cache}
+    payload = manifest.model_dump(mode="json") | {"granularity": cache}
     with pytest.raises(ValidationError):
         LocationOperationManifest.model_validate_json(json.dumps(payload))
     with pytest.raises(ValidationError):
         LocationOperationManifest.model_validate(
-            manifest.model_copy(update={"cache": cache})
+            manifest.model_copy(update={"granularity": cache})
         )
 
 

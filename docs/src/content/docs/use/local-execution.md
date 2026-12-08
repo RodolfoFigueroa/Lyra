@@ -153,7 +153,7 @@ To repeat the city tutorial’s handoff request, change the selection’s `provi
 
 To test a private metric, call `runner.run_development()` with its name and the same `inputs=` and `parameters=` keywords. It returns the same `RunResult`, including the attached report. Lyra validates the request before execution, and dependencies can use author-declared noncanonical operations.
 
-Repeated references within a run share validated tables and operation mappings. [Persistent storage](#reuse-results-across-runs) retains final outputs automatically; node cache policies control reuse across runs. Direct calls to decorated functions don’t create managed reports or save results automatically.
+Repeated references within a run share validated tables and operation mappings. [Persistent storage](#reuse-results-across-runs) retains final outputs automatically. Metrics and operations declare the granularity at which complete results can be reused across runs. Direct calls to decorated functions don’t create managed reports or save results automatically.
 
 ## Supply runtime services
 

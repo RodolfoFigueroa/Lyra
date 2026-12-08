@@ -186,7 +186,7 @@ def test_queries_execute_even_with_cached_overlapping_records(
     @location_operation(
         name="choose",
         description="Select targets",
-        cache="off",
+        granularity="full",
         inputs={"source": LocationDependency(provider=Places.id)},
         target_provider="targets",
         target_selector=selector,
@@ -232,7 +232,7 @@ def test_queries_execute_even_with_cached_overlapping_records(
         {"metric": "root", "inputs": {"source": {"provider": Places.id, "ids": ["a"]}}},
     )
     for count in range(2):
-        runner.catalog.graph.nodes["root"].node.code_revision = str(count)
+        runner.catalog.graph.nodes["choose"].node.code_revision = str(count)
         report = executor.execute(plan).report_state
         operation = next(use for use in report.uses.values() if use.node == "choose")
         assert operation.target_use_id is not None

@@ -712,7 +712,7 @@
         "Offer canonical public selection",
         "Choose a route when shortest paths tie",
         "Select candidates through a managed provider",
-        "Choose a cache policy"
+        "Choose computation granularity"
       ],
       "openQuestions": []
     },

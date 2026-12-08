@@ -122,6 +122,7 @@ def select_nearby_trees(
     inputs={"blocks": LocationDependency(provider=CityBlocks.id)},
     target_provider=Trees.id,
     target_selector=select_nearby_trees,
+    granularity="per_location",
 )
 def nearby_trees(
     records: gpd.GeoDataFrame,
@@ -164,9 +165,55 @@ def assigned_trees(records: gpd.GeoDataFrame) -> dict[str, tuple[str, ...]]:
     }
 
 
+class Schools(ParquetLocationProvider):
+    """School locations in projected metre coordinates."""
+
+    id = "managed_schools"
+    code_revision = "1"
+    origins = (CITY,)
+    schema = record_schema("EPSG:32614", {})
+
+
+def schools_in_range(blocks: gpd.GeoDataFrame, schools: ir.Table) -> ir.Table:
+    """Return all schools within two kilometres of any requested block."""
+    area = blocks.to_crs("EPSG:32614").geometry.union_all()
+    region = ibis.literal(area, type=dt.GeoSpatial(srid=32614))
+    return schools.filter(schools.geometry.d_within(region, distance=2000))
+
+
+@location_operation(
+    name="nearest_schools",
+    code_revision="1",
+    description="Map each block to its three nearest schools within two kilometres.",
+    inputs={"blocks": LocationDependency(provider=CityBlocks.id)},
+    target_provider=Schools.id,
+    target_selector=schools_in_range,
+    granularity="per_location",
+)
+def nearest_schools(
+    blocks: gpd.GeoDataFrame, candidates: gpd.GeoDataFrame
+) -> dict[str, tuple[str, ...]]:
+    """Return the closest eligible schools per block, breaking ties by school ID."""
+    projected = blocks.drop_duplicates("location_id").to_crs("EPSG:32614")
+    groups = {}
+    for identifier, geometry in zip(
+        projected.location_id, projected.geometry, strict=True
+    ):
+        distances = candidates.geometry.distance(geometry)
+        eligible = candidates.assign(distance=distances).loc[distances <= 2000]
+        ranked = eligible.sort_values(["distance", "location_id"])
+        groups[identifier] = tuple(ranked.location_id.head(3))
+    return groups
+
+
 plugin = PluginDefinition(
-    location_operations=[nearby_trees, assigned_trees],
-    resources={"city_db": PostgresIO, "block_source": CityBlocks, "tree_source": Trees},
+    location_operations=[nearby_trees, assigned_trees, nearest_schools],
+    resources={
+        "city_db": PostgresIO,
+        "block_source": CityBlocks,
+        "tree_source": Trees,
+        "school_source": Schools,
+    },
 )
 
 resource_config = {
@@ -179,5 +226,6 @@ resource_config = {
         },
         secrets={"password": SecretReference(env="CITY_DB_PASSWORD")},
     ),
+    "school_source": ResourceConfig(config={"path": "/data/schools.parquet"}),
     "tree_source": ResourceConfig(config={"path": "/data/trees.parquet"}),
 }

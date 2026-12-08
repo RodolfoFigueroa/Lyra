@@ -31,7 +31,7 @@ def test_boundaries(tmp_path: Path, kind: str) -> None:
 @pytest.mark.parametrize("kind", ["native", "points"])
 def test_cache_states(tmp_path: Path, shape: str, kind: str) -> None:
     work = Work(fixture(Case("test", 3, kind)))
-    for mode in ("off", "cold", "full", "intermediate"):
+    for mode in ("cold", "full", "intermediate"):
         operation = work.prepare_graph(shape, mode, tmp_path / mode)
         result = operation.action()
         operation.verify(result)

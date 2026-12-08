@@ -16,11 +16,9 @@ from pydantic import TypeAdapter
 
 from lyra.contracts.dependencies import Dependency, Input, LocationDependency
 from lyra.contracts.metric_scope import (
-    CachePolicy,
     Granularity,
     OutputScope,
     primary_input,
-    validate_cache,
     validate_granularity,
 )
 from lyra.contracts.origins import Origin
@@ -46,7 +44,6 @@ class NodeDeclaration:
     kind: Literal["metric", "location_operation"] = "metric"
     target: str | None = None
     origins: Sequence[Origin] = ()
-    operation_cache: CachePolicy = "off"
     granularity: Granularity = "full"
     target_selector: Callable[..., object] | None = None
 
@@ -100,7 +97,6 @@ def compile_node_declarations(
             target=original.target,
             origins=tuple(original.origins),
             granularity=original.granularity,
-            operation_cache=original.operation_cache,
             target_selector=original.target_selector,
         )
         origins = TypeAdapter(frozenset[Origin]).validate_python(declaration.origins)
@@ -331,7 +327,4 @@ def _validate_declaration(original: NodeDeclaration) -> None:
     ):
         msg = "Node inputs require live dependency declarations"
         raise TypeError(msg)
-    if original.kind == "metric":
-        validate_granularity(original.granularity, original.scope)
-    else:
-        validate_cache(original.operation_cache)
+    validate_granularity(original.granularity, original.scope)

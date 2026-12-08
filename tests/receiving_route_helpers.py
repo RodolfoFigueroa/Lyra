@@ -11,7 +11,7 @@ from pydantic import Field
 from shapely.geometry import Point
 from typing_extensions import override
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.sdk import (
     Dependency,
     Input,
@@ -52,7 +52,7 @@ class Trace:
 @dataclass
 class Routes:
     trace: Trace
-    policy: CachePolicy
+    policy: Granularity
     failure: str | None
     options: type[MetricParameters]
 
@@ -93,7 +93,7 @@ class Routes:
             name=name,
             description="Map represented source IDs",
             code_revision="1",
-            cache=self.policy,
+            granularity=self.policy,
             inputs={"source": LocationDependency(provider=start)},
             target_provider=end,
             canonical=canonical,
@@ -189,7 +189,7 @@ def providers(trace: Trace, failure: str | None) -> dict[str, PluginDefinition]:
     }
 
 
-def metrics(trace: Trace, policy: CachePolicy, failure: str | None) -> list[Callable]:
+def metrics(trace: Trace, policy: Granularity, failure: str | None) -> list[Callable]:
     def measure(
         places: gpd.GeoDataFrame,
         *,
@@ -282,7 +282,7 @@ def definitions(
     trace: Trace,
     *,
     binding: str = "matching",
-    policy: CachePolicy = "off",
+    policy: Granularity = "full",
     failure: str | None = None,
     options: type[MetricParameters] = Options,
 ) -> dict[str, PluginDefinition]:

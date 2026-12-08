@@ -699,7 +699,7 @@ Lyra validates these declarations before acquiring resources.
 | --- | --- | --- |
 | Metric `granularity` with a primary input | `"full"`, `"per_location"` | `"full"` |
 | Metric `granularity` without a primary input | `"full"` | `"full"` |
-| Operation `cache` | `"off"`, `"full"`, `"per_location"` | `"off"` |
+| Operation `granularity` | `"full"`, `"per_location"` | `"full"` |
 | Provider `cache` | `False`, `True` | `False` |
 
 Mark exactly one metric location input `primary=True` to assign output rows to its locations. Declare computation granularity separately. An operation’s sole source is automatically primary.

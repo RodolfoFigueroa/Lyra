@@ -105,7 +105,7 @@ def hybrid_graph(
     @location_operation(
         name="neighbors",
         description="Shared reference targets",
-        cache=policy,
+        granularity=policy,
         inputs={"source": LocationDependency(provider="target")},
         target_provider="target",
     )

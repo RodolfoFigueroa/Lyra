@@ -26,7 +26,7 @@ from tests.operation_reuse_helpers import WorkloadOptions, configured_workload
 from tests.sqlite_helpers import Database, database
 
 if TYPE_CHECKING:
-    from lyra.contracts.metric_scope import CachePolicy
+    from lyra.contracts.metric_scope import Granularity
 
 __all__ = ["database"]
 pytestmark = pytest.mark.usefixtures("database")
@@ -35,7 +35,7 @@ pytestmark = pytest.mark.usefixtures("database")
 @pytest.mark.parametrize("retain", [False, True])
 @pytest.mark.parametrize("derived", [False, True])
 @pytest.mark.parametrize("ids", [(), ("a", "b")])
-def test_off_mapping_has_no_unneeded_storage(
+def test_mapping_reuse_preserves_result_retention(
     tmp_path: Path,
     database: Database,
     ids: tuple[str, ...],
@@ -44,14 +44,14 @@ def test_off_mapping_has_no_unneeded_storage(
     derived: bool,
 ) -> None:
     run, events, seen, mapping = configured_workload(
-        tmp_path, WorkloadOptions(policy="off", derived=derived, retain_result=retain)
+        tmp_path, WorkloadOptions(policy="full", derived=derived, retain_result=retain)
     )
     mapping.update(a=("t",), b=())
     for count in range(2):
         events.clear()
         result = run(ids, consumer_revision=str(count))
         assert (result.committed_report is not None) == retain
-        assert ("mapping", frozenset(ids)) in events if ids else not events
+        assert (("mapping", frozenset(ids)) in events) == (bool(ids) and count == 0)
         assert set(seen[-1].location_id) == ({"t"} if ids else set())
     metric_rows = [
         r
@@ -73,11 +73,9 @@ def test_operation_policy_round_trip(tmp_path: Path, database: Database) -> None
     retained = set()
     complete = set()
     partitions = set()
-    sequence: list[tuple[CachePolicy, bool]] = [
-        ("off", True),
+    sequence: list[tuple[Granularity, bool]] = [
+        ("full", True),
         ("full", False),
-        ("full", False),
-        ("off", True),
         ("per_location", True),
         ("full", False),
         ("per_location", False),
@@ -113,7 +111,7 @@ def test_full_reuses_mapping_retained_for_downstream_cache(
     database: Database,
 ) -> None:
     run, _, _, mapping = configured_workload(
-        tmp_path, WorkloadOptions(policy="off", metric_granularity="full")
+        tmp_path, WorkloadOptions(policy="full", metric_granularity="full")
     )
     mapping.update(a=("t",), b=())
     run()
@@ -135,9 +133,9 @@ def test_full_reuses_mapping_retained_for_downstream_cache(
 
 
 @pytest.mark.parametrize("prepared_seed", [False, True])
-@pytest.mark.parametrize("policy", ["off", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_prepared_metric_hit_needs_only_supplied_records(
-    tmp_path: Path, policy: "CachePolicy", *, prepared_seed: bool
+    tmp_path: Path, policy: "Granularity", *, prepared_seed: bool
 ) -> None:
     run, events, seen, mapping = configured_workload(
         tmp_path,
@@ -198,7 +196,7 @@ def test_metric_hit_resolves_only_the_missing_correspondence(
 
 
 @pytest.mark.parametrize("distinct_binding", [False, True])
-def test_shared_mapping_retention_upgrades_without_execution(
+def test_shared_mapping_is_reused_across_consumers_and_runs(
     tmp_path: Path, database: Database, *, distinct_binding: bool
 ) -> None:
     events = []
@@ -263,24 +261,23 @@ def test_shared_mapping_retention_upgrades_without_execution(
             "root", inputs={"source": {"provider": Places.id, "ids": ["a", "b"]}}
         )
         assert result.tables["data"].value.tolist() == [2]
-        # A shared logical operation executes once, even when retention is upgraded.
-        assert events == [{"a", "b"}]
+        assert events == ([{"a", "b"}] if count == 0 else [])
     assert (
         len([r for r in database.rows["stored_results"] if r["node_id"] == "forward"])
         == 1
     )
 
 
-@pytest.mark.parametrize(("ids", "policy"), [([], "per_location"), (["a"], "off")])
+@pytest.mark.parametrize(("ids", "policy"), [([], "per_location"), (["a"], "full")])
 def test_derived_empty_primary_skips_other_membership(
-    tmp_path: Path, ids: list[str], policy: "CachePolicy"
+    tmp_path: Path, ids: list[str], policy: "Granularity"
 ) -> None:
     work = []
 
     @location_operation(
         name="empty",
         description="Empty primary mapping",
-        cache=policy,
+        granularity=policy,
         inputs={"source": LocationDependency(provider=Places.id)},
         target_provider=Places.id,
     )

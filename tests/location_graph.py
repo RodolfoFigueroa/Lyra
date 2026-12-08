@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 import geopandas as gpd
 import pandas as pd
@@ -58,7 +57,6 @@ def workload_inputs(value: GeoDataFrame) -> dict[str, object]:
 class WorkloadOptions:
     """Control fixture checks and consumer identities for cache measurements."""
 
-    cache: Literal["full", "off"] = "full"
     check_contents: bool = True
     consumer_revision: str = "1"
 
@@ -103,7 +101,6 @@ def workload(
             return expected.loc[expected.location_id.isin(ids)].copy()
 
     @location_operation(
-        cache=options.cache,
         name="source",
         code_revision="1",
         description="Source",
@@ -115,7 +112,6 @@ def workload(
         return {key: (key,) for key in location.location_id}
 
     @location_operation(
-        cache=options.cache,
         name="step",
         code_revision="1",
         description="Step",

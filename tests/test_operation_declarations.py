@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from lyra.contracts.dependencies import Dependency, Input, LocationDependency
 from lyra.contracts.errors import PluginDefinitionError
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.contracts.operations import OPERATION_MAPPING_ADAPTER
 from lyra.runtime.planning.native_bindings import bind_native_definitions
 from lyra.sdk.parameters import MetricParameters
@@ -23,20 +23,20 @@ class Parameters(MetricParameters):
     limit: int = Field(2, description="Maximum targets")
 
 
-def declare(handler: Callable, *, cache: CachePolicy = "off") -> Callable:
+def declare(handler: Callable, *, granularity: Granularity = "full") -> Callable:
     return location_operation(
         name="select",
         code_revision="1",
         description="Select targets",
         inputs={"sources": LocationDependency(provider=Places.id)},
         target_provider=Places.id,
-        cache=cache,
+        granularity=granularity,
     )(handler)
 
 
-@pytest.mark.parametrize("cache", ["off", "full", "per_location"])
+@pytest.mark.parametrize("granularity", ["full", "per_location"])
 def test_positional_source_and_discovery(
-    cache: CachePolicy, monkeypatch: pytest.MonkeyPatch
+    granularity: Granularity, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     acquisition = Mock(side_effect=AssertionError("Unexpected acquisition"))
     monkeypatch.setattr(Places, "setup", acquisition)
@@ -55,7 +55,7 @@ def test_positional_source_and_discovery(
     ) -> dict[str, tuple[str, ...]]:
         pytest.fail(f"Unexpected execution: {records}, {parameters}")
 
-    declare(blocks, cache=cache)
+    declare(blocks, granularity=granularity)
     plugin = PluginDefinition(
         location_operations=[blocks], resources={"places": Places}
     )
@@ -63,7 +63,7 @@ def test_positional_source_and_discovery(
     declaration = bound.declarations[0]
     assert declaration.primary_input == "sources"
     assert declaration.scope == "location"
-    assert declaration.operation_cache == cache
+    assert declaration.granularity == granularity
     assert declaration.parameters is Parameters
     assert declaration.target == Places.id
     assert declaration.outputs == {}
@@ -71,7 +71,7 @@ def test_positional_source_and_discovery(
     assert manifest.kind == "location_operation"
     assert manifest.target_provider == Places.id
     assert manifest.primary_input == "sources"
-    assert manifest.cache == cache
+    assert manifest.granularity == granularity
     assert not manifest.canonical
     assert manifest.location_inputs["sources"].description == "Source blocks"
     binding = LocationDependency("select").bind(sources=Input("main"))

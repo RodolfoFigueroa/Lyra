@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from lyra.contracts.metric_scope import CachePolicy
+from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.execution import GraphExecutionError
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.operation_pairs import OperationPairs
@@ -128,9 +128,9 @@ def test_damaged_completion_does_not_rerun_handler(
     assert "make" not in events
 
 
-@pytest.mark.parametrize("policy", ["off", "full", "per_location"])
+@pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_empty_source_storage(
-    database: Database, tmp_path: Path, policy: CachePolicy
+    database: Database, tmp_path: Path, policy: Granularity
 ) -> None:
     runner, _, _, events, _, _ = setup_graph(tmp_path, policy=policy, ids=())
     runner.run(
@@ -144,7 +144,7 @@ def test_empty_source_storage(
         for row in database.rows.get("stored_results", [])
         if row["node_id"] == "make"
     ]
-    # Complete empty correspondences support downstream identity even with off.
+    # Complete empty correspondences support downstream identity.
     assert len(headers) == (0 if policy == "per_location" else 1)
     assert not database.rows.get("stored_partitions")
 

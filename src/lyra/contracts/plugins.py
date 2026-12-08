@@ -21,11 +21,9 @@ from lyra.contracts.dependencies import (
 )
 from lyra.contracts.locations import LocationContract
 from lyra.contracts.metric_scope import (
-    CachePolicy,
     Granularity,
     OutputScope,
     primary_input,
-    validate_cache,
     validate_granularity,
 )
 from lyra.contracts.operations import OPERATION_MAPPING_ADAPTER
@@ -257,7 +255,7 @@ class LocationOperationManifest(_NodeManifest):
     has_target_selector: bool = False
     scope: Literal["location"] = "location"
     primary_input: str | None = None
-    cache: CachePolicy = "off"
+    granularity: Granularity = "full"
     output_contract: LocationContract
 
     @property
@@ -280,7 +278,7 @@ class LocationOperationManifest(_NodeManifest):
         Raises:
             ValueError: If the declaration is invalid.
         """
-        validate_cache(self.cache)
+        validate_granularity(self.granularity, self.scope)
         if self.canonical and len(self.location_inputs) != 1:
             message = "Canonical operations require exactly one named location input"
             raise ValueError(message)

@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import geopandas as gpd
 import ibis
 import ibis.expr.datatypes as dt
+import ibis.expr.operations as ops
 import pytest
 from geopandas.testing import assert_geodataframe_equal
 from shapely.geometry import Point
@@ -19,6 +20,7 @@ from lyra.runtime.operations import execute_operation
 from lyra.runtime.planning.catalog import compile_live_catalog
 from lyra.runtime.planning.provider_registry import capture_provider
 from lyra.runtime.resources import ResourceScope
+from lyra.runtime.selector_validation import validate_selector_expression
 
 
 @pytest.fixture
@@ -140,3 +142,43 @@ def test_example_resource_configuration(
     monkeypatch.setattr(example.Trees, "setup", acquisition)
     compile_live_catalog({"managed": example.plugin})
     acquisition.assert_not_called()
+
+
+def test_nearest_schools_across_batch_sizes(example: ModuleType) -> None:
+    relation = ibis.table(
+        {"location_id": "string", "geometry": dt.GeoSpatial(srid=32614)}, name="schools"
+    )
+    # Four tied schools compete for three slots. The second block has a
+    # separate school on the radius boundary and the third has no matches.
+    catalog = gpd.GeoDataFrame(
+        {"location_id": ["z", "b", "c", "a", "nearest", "edge", "outside"]},
+        geometry=[Point(x, 0) for x in [1, 1, 1, 1, 0, 7000, 7001]],
+        crs=32614,
+    )
+    sources = gpd.GeoDataFrame(
+        {"location_id": ["first", "second", "empty"]},
+        geometry=[Point(x, 0) for x in [0, 5000, 10000]],
+        crs=32614,
+    )
+
+    def evaluate(batch: gpd.GeoDataFrame) -> dict[str, tuple[str, ...]]:
+        expression = example.schools_in_range(batch, relation)
+        validate_selector_expression(expression, relation)
+        # Evaluate the managed spatial predicate against an in-process catalog.
+        (predicate,) = expression.op().predicates
+        assert isinstance(predicate, ops.GeoDWithin)
+        pool = catalog.loc[
+            catalog.geometry.dwithin(predicate.right.value, predicate.distance.value)
+        ]
+        expected_pool = set()
+        if "first" in set(batch.location_id):
+            expected_pool.update(["z", "b", "c", "a", "nearest"])
+        if "second" in set(batch.location_id):
+            expected_pool.add("edge")
+        assert set(pool.location_id) == expected_pool
+        return example.nearest_schools(batch, pool)
+
+    batched = evaluate(sources)
+    assert batched == {"first": ("nearest", "a", "b"), "second": ("edge",), "empty": ()}
+    for index, source in enumerate(sources.location_id):
+        assert evaluate(sources.iloc[[index]]) == {source: batched[source]}
