@@ -148,6 +148,27 @@ with runner.session() as session:
     result = session.publish(trials[selected])
 ```
 
+## Evaluate named targets together
+
+Pass a `targets` mapping to inspect several metrics or parameter choices in one transient result. Each name selects its own metric, inputs and parameters. Set `interventions` and `reuse` on the evaluation. Matching computations run once within the request, including with `reuse=False`.
+
+```python
+with runner.session() as session:
+    result = session.evaluate(
+        targets={
+            f"threshold_{n}": {
+                "metric": "city_street_maintenance",
+                "inputs": inputs,
+                "parameters": {"condition_threshold": n},
+            }
+            for n in (50, 90)
+        }
+    )
+print(result.targets["threshold_50"].tables["maintenance"])
+```
+
+Each name has its own tables, even when two names share a computation. `result.report.targets` maps each name to its root use ID in the report. If a shared invocation fails, the error gives a dependency path for each affected target.
+
 ## Inspect results and execution details
 
 Read your tables and execution details from the `RunResult` returned by `runner.run()`. Lyra returns only after saving the required final values and publishing their retrieval description with a complete report.

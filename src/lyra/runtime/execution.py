@@ -83,7 +83,7 @@ if TYPE_CHECKING:
     from lyra.contracts.metric_scope import OutputScope
     from lyra.contracts.plugins import MetricManifest
     from lyra.contracts.provider_scope import DatasetScope
-    from lyra.contracts.reports import ExecutionReport
+    from lyra.contracts.reports import ExecutionReport, NamedExecutionReport
     from lyra.contracts.resources import ResourceConfig
     from lyra.data.results import NativeOutputs
     from lyra.runtime.arguments import PreparedResolvedInvocation
@@ -121,6 +121,8 @@ class GraphExecutionError(RuntimeError):
         self.kind = kind
         self.node = node
         self.path = path
+        self.failed_use: str | None = None
+        self.target_paths: dict[str, tuple[str, ...]] = {}
         self.receiving_input = receiving_input
         if isinstance(cause, ExecutionPersistenceError) and isinstance(
             cause.__cause__, Exception
@@ -138,6 +140,7 @@ def invocation_boundary(
     path: tuple[str, ...],
     *,
     kind: str = "metric",
+    use_id: str | None = None,
     receiving_input: str | None = None,
 ) -> Generator[None]:
     """Attach graph context to failures at the originating invocation.
@@ -153,13 +156,15 @@ def invocation_boundary(
     except GraphExecutionError:
         raise
     except Exception as exc:
-        raise GraphExecutionError(
+        failure = GraphExecutionError(
             node,
             path,
             exc,
             kind=kind,
             receiving_input=receiving_input or getattr(exc, "input_name", None),
-        ) from exc
+        )
+        failure.failed_use = use_id
+        raise failure from exc
 
 
 def _clear_exception_frames(error: BaseException) -> None:
@@ -358,6 +363,31 @@ class ExecutionOutcome:
         return self.report_state.job_id
 
 
+@dataclass(frozen=True)
+class CompletedTarget:
+    """A target's selected tables and the root needed to publish them."""
+
+    outputs: NativeOutputs
+    metadata: ExecutionMetadata
+    root: BoundInvocation
+    identity: str
+
+    def copy_outputs(self) -> NativeOutputs:
+        """Return detached named tables for the caller."""
+        return {name: copy_frame(frame) for name, frame in self.outputs.items()}
+
+
+@dataclass(frozen=True)
+class NamedExecutionOutcome:
+    """One captured evaluation with independently addressable roots."""
+
+    targets: dict[str, CompletedTarget]
+    report: NamedExecutionReport
+    capture: EvaluationCapture
+    provider_inputs: ProviderCapture
+    completions: tuple[MetricCompletion, ...]
+
+
 class RunState(UserDict[str, "NativeOutputs | NativeLocationInput | OperationResult"]):
     """Own completed outputs and successful preparation for one execution."""
 
@@ -485,16 +515,27 @@ class GraphExecutor:
         Returns:
             The complete bound root and its dependency uses.
         """
-        bound, _ = self._bind_plan(prepared)
-        return bound
+        return self._bind_plan(prepared, self._resource_scope())
+
+    def _resource_scope(self) -> ResourceScope:
+        return ResourceScope(
+            self.catalog.resources,
+            self.resource_config,
+            self.resource_overrides,
+            session=self.session_resources,
+        )
 
     def _bind_plan(
-        self, prepared: PreparedExecution, *, evaluation_id: str | None = None
-    ) -> tuple[BoundInvocation, ResourceScope]:
+        self,
+        prepared: PreparedExecution,
+        scope: ResourceScope,
+        *,
+        evaluation_id: str | None = None,
+    ) -> BoundInvocation:
         """Validate the plan and its effective resources before acquisition.
 
         Returns:
-            The bound root and the resource scope validated for this execution.
+            The bound root validated against the supplied resource scope.
 
         """
         validate_execution_plan(
@@ -506,14 +547,8 @@ class GraphExecutor:
         bound = bind_execution(self.catalog, prepared, evaluation_id=evaluation_id)
         self._validate_root(prepared.node)
         self._validate_scopes(prepared)
-        scope = ResourceScope(
-            self.catalog.resources,
-            self.resource_config,
-            self.resource_overrides,
-            session=self.session_resources,
-        )
         self._validate_providers(prepared, scope)
-        return bound, scope
+        return bound
 
     def _validate_scopes(self, prepared: PreparedExecution) -> None:
         """Check named selections and pinned scopes against live declarations.
@@ -610,7 +645,8 @@ class GraphExecutor:
             Validated source batches keyed by receiving input.
         """
         prepared = prepared.model_copy(deep=True)
-        _, scope = self._bind_plan(prepared)
+        scope = self._resource_scope()
+        self._bind_plan(prepared, scope)
         with self._acquisition_scope(
             scope,
             prepared.request.interventions,
@@ -718,6 +754,86 @@ class GraphExecutor:
             capture,
         )
 
+    def execute_targets(
+        self,
+        plans: Mapping[str, PreparedExecution],
+        report: ReportCollection,
+        *,
+        reuse: bool,
+    ) -> NamedExecutionOutcome:
+        """Run all prepared targets in one acquisition and computation scope.
+
+        Returns:
+            The finalized named outputs and shared publication evidence.
+
+        Raises:
+            GraphExecutionError: If any requested invocation fails.
+            ValueError: If no target is supplied.
+        """
+        if not plans:
+            msg = "Supply at least one target"
+            raise ValueError(msg)
+        capture = EvaluationCapture()
+        completed = RunState(report, reuse=reuse, capture=capture)
+        target_ids: dict[str, str] = {}
+        try:
+            return self._evaluate_targets(plans, completed, capture, target_ids)
+        except GraphExecutionError as failure:
+            failure.job_id = report.job_id
+            if failure.failed_use is not None:
+                failure.target_paths = report.target_paths(
+                    target_ids, failure.failed_use
+                )
+                paths = ", ".join(
+                    f"{name!r}: {' -> '.join(path)}"
+                    for name, path in failure.target_paths.items()
+                )
+                failure.args = (f"{failure}; targets: {paths}",)
+            _clear_exception_frames(failure)
+            raise
+        finally:
+            completed.clear()
+
+    def _evaluate_targets(
+        self,
+        plans: Mapping[str, PreparedExecution],
+        completed: RunState,
+        capture: EvaluationCapture,
+        target_ids: dict[str, str],
+    ) -> NamedExecutionOutcome:
+        report = completed.report
+        roots = {}
+        first = next(iter(plans.values()))
+        scope = self._resource_scope()
+        for name, plan in plans.items():
+            bound = self._bind_plan(plan, scope, evaluation_id=report.job_id)
+            roots[name] = bound
+            report.capture(bound, self.catalog, plan)
+            target_ids[name] = report.use_id(bound)
+        with self._acquisition_scope(
+            scope, first.request.interventions, completed
+        ) as resolver:
+            completed.resolver = resolver
+            for plan in plans.values():
+                for input_name, selection in plan.request.inputs.items():
+                    resolver.check_removals(input_name, selection)
+            results = {
+                name: self._run_bound_metric(bound, completed)
+                for name, bound in roots.items()
+            }
+        report.finalize()
+        if self.memo is not None and self.memo.owner is not None:
+            self._retain_capture(completed, capture, self.memo, self.memo.owner)
+        return NamedExecutionOutcome(
+            results,
+            report.complete_targets(
+                target_ids, {name: plan.request for name, plan in plans.items()}
+            ),
+            capture,
+            completed.provider_inputs,
+            tuple(completed.completions.values()),
+        )
+
     @staticmethod
     def _retain_capture(
         completed: RunState,
@@ -805,11 +921,13 @@ class GraphExecutor:
                 ):
                     groups = frozenset(root.locations[bound.primary_input].ids)
             result = self._run_bound_metric(bound, completed, groups=groups)
+            completed.bound_root = result.root
+            completed.root_identity = result.identity
             completed.report.finalize()
             if completed.capture is not None:
                 completed.capture.root = completed.bound_root
                 completed.capture.root_identity = completed.root_identity
-            return result
+            return result.outputs, result.metadata
 
     def _resolve_bound(
         self,
@@ -845,6 +963,7 @@ class GraphExecutor:
                     upstream.node,
                     (*path, upstream.node),
                     kind="location_operation",
+                    use_id=completed.report.use_id(upstream),
                     receiving_input=location.binding_path,
                 ):
                     groups = self._bound_correspondences(
@@ -1036,7 +1155,7 @@ class GraphExecutor:
         completed: RunState,
         *,
         groups: frozenset[str] | None = None,
-    ) -> tuple[NativeOutputs, ExecutionMetadata]:
+    ) -> CompletedTarget:
         """Execute known root partitions with acquisition driven by cache misses.
 
         Returns:
@@ -1064,24 +1183,23 @@ class GraphExecutor:
             )
         bound = self._resolve_bound(bound, completed)
         primary = bound.locations.get(bound.primary_input or "")
-        completed.bound_root = bound
-        with invocation_boundary(bound.node, (bound.node,)):
+        with invocation_boundary(
+            bound.node, (bound.node,), use_id=completed.report.use_id(bound)
+        ):
             outputs = self._bound_metric(bound, groups, (bound.node,), completed)
-        completed.root_identity = bound.demand(
-            groups if bound.per_location else None
-        ).identity
+        identity = bound.demand(groups if bound.per_location else None).identity
         if node.granularity == "full" and groups is not None:
             outputs = {
                 name: frame.loc[frame.location_id.isin(groups)].reset_index(drop=True)
                 for name, frame in outputs.items()
             }
             for name in outputs:
-                address = completed.root_identity, name
+                address = identity, name
                 completed.completions[address] = replace(
                     completed.completions[address], partitions=groups
                 )
         owner = primary.provider.provider_scope if primary else None
-        return outputs, ExecutionMetadata(
+        metadata = ExecutionMetadata(
             metric_name=bound.node,
             parameters=bound.parameter_values(),
             outputs={
@@ -1093,6 +1211,8 @@ class GraphExecutor:
                 for name, description in node.outputs.items()
             },
         )
+
+        return CompletedTarget(outputs, metadata, bound, identity)
 
     def _bound_metric(
         self,
@@ -1334,8 +1454,9 @@ class GraphExecutor:
         self, root: PreparedResolvedInvocation | PreparedExecution, completed: RunState
     ) -> ResourceScope:
         if isinstance(root, PreparedExecution):
-            completed.bound_root, scope = self._bind_plan(
-                root, evaluation_id=uuid4().hex
+            scope = self._resource_scope()
+            completed.bound_root = self._bind_plan(
+                root, scope, evaluation_id=uuid4().hex
             )
             return scope
 
@@ -1624,7 +1745,10 @@ class GraphExecutor:
                 )
             groups = _dependency_groups(dependency, primary)
             with invocation_boundary(
-                dependency.node, dependency_path, receiving_input=f"inputs.{name}"
+                dependency.node,
+                dependency_path,
+                use_id=completed.report.use_id(dependency),
+                receiving_input=f"inputs.{name}",
             ):
                 outputs = self._bound_metric(
                     dependency, groups, dependency_path, completed

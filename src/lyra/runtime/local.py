@@ -7,10 +7,11 @@ from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Protocol, Self
+from typing import TYPE_CHECKING, Any, Self, TypedDict, Unpack, overload
 from weakref import WeakKeyDictionary
 
 from lyra.contracts.config import (
@@ -20,21 +21,35 @@ from lyra.contracts.config import (
 from lyra.contracts.errors import ExecutionPersistenceError
 from lyra.contracts.jobs import JobCreateRequest, JobProgress
 from lyra.contracts.references import new_job_id
-from lyra.runtime.execution import GraphExecutionError, GraphExecutor
+from lyra.runtime.execution import (
+    GraphExecutionError,
+    GraphExecutor,
+    NamedExecutionOutcome,
+)
 from lyra.runtime.persistence import persistence_boundary
 from lyra.runtime.planning.catalog import compile_live_catalog
-from lyra.runtime.planning.preparation import PreparationError, prepare_execution
+from lyra.runtime.planning.preparation import (
+    PreparationError,
+    prepare_execution,
+    prepare_targets,
+)
 from lyra.runtime.provider_records import ProviderRecords
 from lyra.runtime.publication import publish_evaluation
 from lyra.runtime.report_collection import ReportCollection
 from lyra.runtime.resources import SessionResources
-from lyra.runtime.results import EvaluationResult, RunMetadata, RunResult
+from lyra.runtime.results import (
+    EvaluationResult,
+    NamedEvaluationResult,
+    RunMetadata,
+    RunResult,
+)
 from lyra.runtime.session_memo import MemoOwner, SessionMemo
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk.loading import load_installed_plugin_definition
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping, Sequence
+    from contextlib import AbstractContextManager
     from types import TracebackType
 
     from lyra.contracts.accepted import PreparedExecution
@@ -42,21 +57,15 @@ if TYPE_CHECKING:
     from lyra.contracts.resources import ResourceConfig
     from lyra.data.interventions import Intervention
     from lyra.runtime.execution import ExecutionOutcome
+    from lyra.runtime.planning.catalog import CompiledCatalog
     from lyra.sdk.context import RunContext
     from lyra.sdk.plugin import PluginDefinition
     from lyra.sdk.resources import BaseIO
 
 
-class _Evaluate(Protocol):
-    def __call__(
-        self,
-        metric: str,
-        inputs: Mapping[str, object] | None,
-        parameters: Mapping[str, object] | None,
-        interventions: Sequence[Intervention] | None,
-        *,
-        reuse: bool,
-    ) -> ExecutionOutcome: ...
+class _MetricBindings(TypedDict, total=False):
+    inputs: Mapping[str, object] | None
+    parameters: Mapping[str, object] | None
 
 
 @dataclass(frozen=True)
@@ -85,6 +94,32 @@ class _LocalContext:
             message=message,
         )
         self.logger.info("Progress: %s", progress.model_dump(mode="json"))
+
+
+def _prepare(
+    catalog: CompiledCatalog,
+    target: Mapping[str, object],
+    interventions: Sequence[Intervention] | None = None,
+    *,
+    allow_private: bool,
+) -> PreparedExecution:
+    try:
+        request = JobCreateRequest.model_validate(
+            {
+                key: {} if key in {"inputs", "parameters"} and value is None else value
+                for key, value in target.items()
+            }
+        )
+    except (ValueError, TypeError) as exc:
+        raise PreparationError(
+            str(target.get("metric", "<request>")), "request", str(exc)
+        ) from exc
+    return prepare_execution(
+        catalog,
+        request,
+        allow_private=allow_private,
+        native_interventions=interventions,
+    )
 
 
 class LocalRunner:
@@ -196,25 +231,6 @@ class LocalRunner:
         resources = SessionResources()
         memo = SessionMemo(self._session_cache_bytes)
 
-        def evaluate(
-            metric: str,
-            inputs: Mapping[str, object] | None,
-            parameters: Mapping[str, object] | None,
-            interventions: Sequence[Intervention] | None,
-            *,
-            reuse: bool,
-        ) -> ExecutionOutcome:
-            invocation = self._prepare(
-                metric, inputs, parameters, interventions, allow_private=False
-            )
-            return self._execute(
-                invocation,
-                reuse=reuse,
-                transient=True,
-                resources=resources,
-                memo=memo,
-            )
-
         def publish(outcome: ExecutionOutcome) -> RunResult:
             try:
                 with (
@@ -231,7 +247,10 @@ class LocalRunner:
             self._provenance = outcome.provenance
             return saved
 
-        return EvaluationSession(evaluate, publish, resources, memo)
+        scope = partial(
+            self._execution_scope, transient=True, resources=resources, memo=memo
+        )
+        return EvaluationSession(self.catalog, scope, publish, resources, memo)
 
     def run_development(
         self,
@@ -249,8 +268,11 @@ class LocalRunner:
             Native tables, detached metadata, and the eager complete report.
         """
         self._provenance = None
-        invocation = self._prepare(
-            metric, inputs, parameters, interventions, allow_private=True
+        invocation = _prepare(
+            self.catalog,
+            {"metric": metric, "inputs": inputs, "parameters": parameters},
+            interventions,
+            allow_private=True,
         )
         return self._run(invocation, reuse=True)
 
@@ -292,7 +314,11 @@ class LocalRunner:
             return session.publish(result)
 
     def _run(self, invocation: PreparedExecution, *, reuse: bool) -> RunResult:
-        outcome = self._execute(invocation, reuse=reuse, transient=False)
+        with self._execution_scope(transient=False, resources=None, memo=None) as (
+            executor,
+            report,
+        ):
+            outcome = executor.execute(invocation, report=report, reuse=reuse)
         if outcome.committed_report is None:
             msg = "Local execution requires a committed report"
             raise RuntimeError(msg)
@@ -306,41 +332,19 @@ class LocalRunner:
             report=outcome.committed_report.model_copy(deep=True),
         )
 
-    def _prepare(
+    @contextmanager
+    def _execution_scope(
         self,
-        metric: str,
-        inputs: Mapping[str, object] | None,
-        parameters: Mapping[str, object] | None,
-        interventions: Sequence[Intervention] | None,
         *,
-        allow_private: bool,
-    ) -> PreparedExecution:
-        try:
-            request = JobCreateRequest.model_validate(
-                {
-                    "metric": metric,
-                    "inputs": {} if inputs is None else inputs,
-                    "parameters": {} if parameters is None else parameters,
-                }
-            )
-        except (ValueError, TypeError) as exc:
-            raise PreparationError(metric, "request", str(exc)) from exc
-        return prepare_execution(
-            self.catalog,
-            request,
-            allow_private=allow_private,
-            native_interventions=interventions,
-        )
-
-    def _execute(
-        self,
-        invocation: PreparedExecution,
-        *,
-        reuse: bool,
         transient: bool,
-        resources: SessionResources | None = None,
-        memo: SessionMemo | None = None,
-    ) -> ExecutionOutcome:
+        resources: SessionResources | None,
+        memo: SessionMemo | None,
+    ) -> Generator[tuple[GraphExecutor, ReportCollection]]:
+        """Yield the executor and report for one local job.
+
+        Raises:
+            GraphExecutionError: If evaluation fails.
+        """
         job_id = new_job_id()
         with TemporaryDirectory(prefix="lyra-local-") as directory:
 
@@ -369,33 +373,18 @@ class LocalRunner:
                     provider_records=ProviderRecords(store),
                     retain_result=not transient,
                 )
-                return self._execute_graph(
-                    invocation, executor, report, reuse=reuse, transient=transient
-                )
-
-    def _execute_graph(
-        self,
-        invocation: PreparedExecution,
-        executor: GraphExecutor,
-        report: ReportCollection,
-        *,
-        reuse: bool,
-        transient: bool,
-    ) -> ExecutionOutcome:
-        try:
-            return executor.execute(
-                invocation, report=report, reuse=reuse, transient=transient
-            )
-        except GraphExecutionError as error:
-            cause = error.__cause__
-            while isinstance(cause, GraphExecutionError):
-                cause = cause.__cause__
-            if isinstance(cause, ExecutionPersistenceError):
-                raise cause from cause.__cause__
-            raise
-        finally:
-            if not transient:
-                self._provenance = executor.provenance
+                try:
+                    yield executor, report
+                except GraphExecutionError as error:
+                    cause = error.__cause__
+                    while isinstance(cause, GraphExecutionError):
+                        cause = cause.__cause__
+                    if isinstance(cause, ExecutionPersistenceError):
+                        raise cause from cause.__cause__
+                    raise
+                finally:
+                    if not transient:
+                        self._provenance = executor.provenance
 
 
 class EvaluationSession:
@@ -403,7 +392,10 @@ class EvaluationSession:
 
     def __init__(
         self,
-        evaluate: _Evaluate,
+        catalog: CompiledCatalog,
+        scope: Callable[
+            [], AbstractContextManager[tuple[GraphExecutor, ReportCollection]]
+        ],
         publish: Callable[[ExecutionOutcome], RunResult],
         resources: SessionResources,
         memo: SessionMemo,
@@ -413,10 +405,12 @@ class EvaluationSession:
         self._resources = resources
         self._lock = Lock()
         self._publish = publish
-        self._outcomes: WeakKeyDictionary[EvaluationResult, ExecutionOutcome] = (
-            WeakKeyDictionary()
-        )
-        self._evaluate = evaluate
+        self._outcomes: WeakKeyDictionary[
+            EvaluationResult | NamedEvaluationResult,
+            ExecutionOutcome | NamedExecutionOutcome,
+        ] = WeakKeyDictionary()
+        self._catalog = catalog
+        self._scope = scope
         self._closed = False
 
     def __enter__(self) -> Self:
@@ -453,6 +447,7 @@ class EvaluationSession:
         finally:
             self._lock.release()
 
+    @overload
     def evaluate(
         self,
         metric: str,
@@ -461,33 +456,71 @@ class EvaluationSession:
         parameters: Mapping[str, object] | None = None,
         interventions: Sequence[Intervention] | None = None,
         reuse: bool = True,
-    ) -> EvaluationResult:
-        """Evaluate a public metric and capture its outputs and publication evidence.
+    ) -> EvaluationResult: ...
+
+    @overload
+    def evaluate(
+        self,
+        *,
+        targets: Mapping[str, Mapping[str, object]],
+        interventions: Sequence[Intervention] | None = None,
+        reuse: bool = True,
+    ) -> NamedEvaluationResult: ...
+
+    def evaluate(
+        self,
+        metric: str | None = None,
+        *,
+        targets: Mapping[str, Mapping[str, object]] | None = None,
+        interventions: Sequence[Intervention] | None = None,
+        reuse: bool = True,
+        **bindings: Unpack[_MetricBindings],
+    ) -> EvaluationResult | NamedEvaluationResult:
+        """Evaluate a public metric or a nonempty mapping of named targets.
 
         Returns:
-            Owned named tables and the finalized report.
+            Caller-owned tables and the finalized report.
 
         Raises:
-            RuntimeError: If the session is active or closed.
+            ValueError: If request forms are mixed or missing.
         """
+        with self._evaluating():
+            if targets is not None:
+                if metric is not None or bindings:
+                    msg = (
+                        "Supply metric, inputs and parameters inside each named target"
+                    )
+                    raise ValueError(msg)
+                return self._named(targets, interventions, reuse=reuse)
+            if metric is None:
+                msg = "Supply a metric or named targets"
+                raise ValueError(msg)
+            invocation = _prepare(
+                self._catalog,
+                {"metric": metric, **bindings},
+                interventions=interventions,
+                allow_private=False,
+            )
+            with self._scope() as (executor, report):
+                outcome = executor.execute(
+                    invocation, report=report, reuse=reuse, transient=True
+                )
+            result = EvaluationResult.from_outcome(outcome)
+            self._outcomes[result] = outcome
+            return result
+
+    @contextmanager
+    def _evaluating(self) -> Generator[None]:
         with self._exclusive():
             if self._closed:
                 msg = "Evaluation session is closed"
                 raise RuntimeError(msg)
             primary = None
             try:
-                outcome = self._evaluate(
-                    metric, inputs, parameters, interventions, reuse=reuse
-                )
+                yield
             except BaseException as exc:
                 primary = exc
                 raise
-            else:
-                result = EvaluationResult.from_outcome(outcome)
-                # The caller-held result owns its native root snapshot, including
-                # the exact output of a computation that raced another publisher.
-                self._outcomes[result] = outcome
-                return result
             finally:
                 if self._resources.failed_resource is not None:
                     self._closed = True
@@ -495,7 +528,21 @@ class EvaluationSession:
                     self._memo.clear()
                     self._resources.close(primary)
 
-    def publish(self, result: EvaluationResult) -> RunResult:
+    def _named(
+        self,
+        targets: Mapping[str, Mapping[str, object]],
+        interventions: Sequence[Intervention] | None,
+        *,
+        reuse: bool,
+    ) -> NamedEvaluationResult:
+        plans = prepare_targets(self._catalog, targets, interventions)
+        with self._scope() as (executor, report):
+            outcome = executor.execute_targets(plans, report, reuse=reuse)
+        result = NamedEvaluationResult.from_outcome(outcome)
+        self._outcomes[result] = outcome
+        return result
+
+    def publish(self, result: EvaluationResult | NamedEvaluationResult) -> RunResult:
         """Commit one evaluation and return its retained result.
 
         Returns:
@@ -513,4 +560,7 @@ class EvaluationSession:
             if outcome is None:
                 msg = "Result belongs to a different evaluation session"
                 raise ValueError(msg)
+            if isinstance(outcome, NamedExecutionOutcome):
+                msg = "Publication of named evaluations is not supported yet"
+                raise NotImplementedError(msg)
             return self._publish(outcome)

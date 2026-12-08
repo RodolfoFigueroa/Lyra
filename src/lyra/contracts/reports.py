@@ -150,6 +150,18 @@ class ReportNode(StrictBaseModel):
         return self
 
 
+class NamedExecutionReport(StrictBaseModel):
+    """One evaluation graph with caller names pointing to root use IDs."""
+
+    job_id: JobId
+    status: Literal["succeeded"]
+    targets: dict[LocalName, LocalName]
+    requests: dict[LocalName, SubmittedRequest]
+    nodes: list[ReportNode]
+    parameter_bindings: list[ParameterBinding]
+    intervention_validations: list[InterventionValidation]
+
+
 class ExecutionReport(BaseModel):
     """A complete successful execution captured as ordinary descriptive values.
 

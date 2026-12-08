@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import cache
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from lyra.contracts.reports import (
     DataBinding,
     ExecutionReport,
     InterventionValidation,
+    NamedExecutionReport,
     NodeOutcome,
     OperationReport,
     ParameterBinding,
@@ -185,6 +187,42 @@ class ReportCollection:
             intervention_validations=self.intervention_validations,
         )
 
+    def complete_targets(
+        self, targets: dict[str, str], requests: dict[str, SubmittedRequest]
+    ) -> NamedExecutionReport:
+        """Return the finalized graph and all accepted target bindings."""
+        return NamedExecutionReport(
+            job_id=self.job_id,
+            status="succeeded",
+            targets=targets,
+            requests=requests,
+            nodes=list(self.nodes or ()),
+            parameter_bindings=self.parameter_bindings,
+            intervention_validations=self.intervention_validations,
+        )
+
+    def target_paths(
+        self, targets: dict[str, str], failed_use: str
+    ) -> dict[str, tuple[str, ...]]:
+        """Return a dependency path from each affected target to the failed use."""
+
+        @cache
+        def path(use_id: str) -> tuple[str, ...] | None:
+            use = self.uses[use_id]
+            if use_id == failed_use:
+                return (use.node,)
+            for _, child in use.inputs:
+                suffix = path(child)
+                if suffix is not None:
+                    return (use.node, *suffix)
+            return None
+
+        return {
+            name: route
+            for name in sorted(targets)
+            if (route := path(targets[name])) is not None
+        }
+
     def observe_selector(self, bound: BoundInvocation | None) -> None:
         """Record actual selector construction for a resolved operation use."""
         if bound is not None:
@@ -296,7 +334,11 @@ class ReportCollection:
                     visit(location.upstream)
 
         visit(root)
-        self.parameter_bindings = list(connections.values())
+        self.parameter_bindings.extend(
+            binding
+            for binding in connections.values()
+            if binding not in self.parameter_bindings
+        )
 
     def _describe(self, bound: BoundInvocation, catalog: CompiledCatalog) -> None:
         use_id = self.use_id(bound)

@@ -10,6 +10,7 @@ from lyra.contracts.accepted import (
     SubmittedRequest,
 )
 from lyra.contracts.errors import MetricInputError
+from lyra.contracts.interventions import AcceptedIntervention, InterventionSpec
 from lyra.contracts.jobs import JobCreateRequest
 from lyra.contracts.providers import ProviderDeclaration
 from lyra.runtime.planning._execution_plan import validate_execution_plan
@@ -53,11 +54,59 @@ def prepare_execution(
             catalog,
             parsed,
             allow_private=allow_private,
-            native_interventions=native_interventions,
+            scenario=_capture_interventions(
+                catalog, parsed.interventions, native_interventions
+            ),
             normalized_uses=normalized_uses,
         )
     except (ValueError, TypeError) as exc:
         raise PreparationError(metric, "request", str(exc)) from exc
+
+
+def prepare_targets(
+    catalog: CompiledCatalog,
+    targets: Mapping[str, Mapping[str, object]],
+    interventions: Sequence[Intervention] | None,
+) -> dict[str, PreparedExecution]:
+    """Bind each public target to the same accepted interventions.
+
+    Returns:
+        All validated plans before the executor acquires resources.
+
+    Raises:
+        ValueError: If names or target specifications are invalid.
+        PreparationError: If a target cannot be prepared.
+    """
+    if not isinstance(targets, Mapping) or not targets:
+        msg = "Supply a nonempty targets mapping"
+        raise ValueError(msg)
+    scenario = _capture_interventions(catalog, (), interventions)
+    plans = {}
+    for name, spec in targets.items():
+        if not isinstance(name, str) or not name:
+            msg = "Target names must be nonempty strings"
+            raise ValueError(msg)
+        if not isinstance(spec, Mapping) or spec.keys() - {
+            "metric",
+            "inputs",
+            "parameters",
+        }:
+            msg = f"Target {name!r} accepts only metric, inputs and parameters"
+            raise ValueError(msg)
+        try:
+            request = ExecutionRequest.model_validate(dict(spec))
+            plans[name] = _prepare(
+                catalog,
+                request,
+                allow_private=False,
+                scenario=scenario,
+                normalized_uses=None,
+            )
+        except (ValueError, TypeError) as exc:
+            raise PreparationError(
+                str(spec.get("metric", "<request>")), f"target {name!r}", str(exc)
+            ) from exc
+    return plans
 
 
 def _prepare(
@@ -65,7 +114,7 @@ def _prepare(
     request: ExecutionRequest,
     *,
     allow_private: bool,
-    native_interventions: Sequence[Intervention] | None,
+    scenario: tuple[tuple[AcceptedIntervention, ...], dict[str, ProviderDeclaration]],
     normalized_uses: Mapping[str, dict] | None,
 ) -> PreparedExecution:
     node_name = request.metric
@@ -110,8 +159,12 @@ def _prepare(
     )
     uses, dependency_routes = effective.uses, effective.routes
     parameters = uses["root"]
-    original_request, targets = _capture_request(
-        catalog, request, parameters, native_interventions
+    changes, targets = scenario
+    original_request = SubmittedRequest(
+        metric=request.metric,
+        parameters=parameters,
+        inputs=request.inputs,
+        interventions=list(changes),
     )
     revisions = catalog.revisions.plan(
         node_name,
@@ -147,23 +200,20 @@ def _prepare(
     )
 
 
-def _capture_request(
+def _capture_interventions(
     catalog: CompiledCatalog,
-    request: ExecutionRequest,
-    parameters: dict,
+    submitted: Sequence[InterventionSpec],
     native_interventions: Sequence[Intervention] | None,
-) -> tuple[SubmittedRequest, dict[str, ProviderDeclaration]]:
+) -> tuple[tuple[AcceptedIntervention, ...], dict[str, ProviderDeclaration]]:
     if native_interventions is not None and (
-        request.interventions
+        submitted
         or not isinstance(native_interventions, Sequence)
         or isinstance(native_interventions, str | bytes | bytearray)
         or not all(isinstance(value, Intervention) for value in native_interventions)
     ):
         msg = "Supply native interventions as a separate sequence of Intervention"
         raise ValueError(msg)
-    values = (
-        request.interventions if native_interventions is None else native_interventions
-    )
+    values = submitted if native_interventions is None else native_interventions
     targets = {}
     schemas = {}
     for value in values:
@@ -176,10 +226,4 @@ def _capture_request(
             raise ValueError(msg)
         targets[value.catalog] = provider.declaration
         schemas[value.catalog] = provider.schema
-    original_request = SubmittedRequest(
-        metric=request.metric,
-        parameters=parameters,
-        inputs=request.inputs,
-        interventions=list(accept_interventions(values, schemas)),
-    )
-    return original_request, targets
+    return accept_interventions(values, schemas), targets

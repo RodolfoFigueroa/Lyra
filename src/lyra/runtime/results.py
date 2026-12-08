@@ -5,19 +5,20 @@ from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
-from lyra.contracts.reports import ExecutionReport
+from lyra.contracts.reports import ExecutionReport, NamedExecutionReport
 from lyra.contracts.reports import ReportOutput as RunOutputMetadata
 from lyra.contracts.results import ExecutionMetadata, ResultDescription
 
 if TYPE_CHECKING:
     from lyra.data.results import NativeOutputs
-    from lyra.runtime.execution import ExecutionOutcome
+    from lyra.runtime.execution import ExecutionOutcome, NamedExecutionOutcome
     from lyra.runtime.result_store import ResultStore
 
 
 __all__ = [
     "EvaluationResult",
     "ExecutionMetadata",
+    "NamedEvaluationResult",
     "ResultStore",
     "RunMetadata",
     "RunOutputMetadata",
@@ -44,6 +45,32 @@ class EvaluationResult:
         return cls(
             tables=outcome.copy_outputs(),
             report=outcome.report_state.complete().model_copy(deep=True),
+        )
+
+
+@dataclass
+class EvaluationTarget:
+    """Owned tables from a caller-named metric invocation."""
+
+    tables: "NativeOutputs"
+
+
+@dataclass(eq=False)
+class NamedEvaluationResult:
+    """Owned target tables and one finalized report for the named request."""
+
+    targets: dict[str, EvaluationTarget]
+    report: NamedExecutionReport
+
+    @classmethod
+    def from_outcome(cls, outcome: "NamedExecutionOutcome") -> Self:
+        """Return independent tables for each name, including aliases."""
+        return cls(
+            {
+                name: EvaluationTarget(target.copy_outputs())
+                for name, target in outcome.targets.items()
+            },
+            outcome.report.model_copy(deep=True),
         )
 
 

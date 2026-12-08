@@ -114,3 +114,28 @@ def test_result_owns_tables_and_report_apart_from_publication_evidence(
     captured = next(item for item in fresh.metric_inputs if item.node == "consume")
     assert captured.locations["location"].frame["count"].tolist() == [2]
     assert not database.rows
+
+
+def test_named_targets_share_intervention_validation_and_inputs(
+    tmp_path: Path, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    membership = Mock(return_value={"x"})
+
+    def existing_ids(_self: Places, ids: list[str]) -> set[str]:
+        return membership(ids)
+
+    monkeypatch.setattr(Places, "existing_ids", existing_ids)
+    runner, _, _, events, _, _ = setup_graph(tmp_path)
+    target = {"metric": "root", "inputs": SELECTION}
+    with runner.session() as session:
+        result = session.evaluate(
+            targets={"a": target, "b": target | {"parameters": {"label": "b"}}},
+            interventions=[change()],
+            reuse=False,
+        )
+    membership.assert_called_once_with(["x"])
+    assert events == ["make", "source", "a", "b"]
+    assert result.targets["a"].tables["root"].value.tolist() == [1]
+    assert result.targets["b"].tables["root"].value.tolist() == [1]
+    assert len(result.report.intervention_validations) == 1
+    assert not database.rows

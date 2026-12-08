@@ -119,7 +119,7 @@ def test_submission_rejects_cycle_without_enqueueing() -> None:
 def test_local_rejection_precedes_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     runner = LocalRunner.from_definitions(interacting_definitions())
     execute = Mock(side_effect=AssertionError("execution started"))
-    monkeypatch.setattr(LocalRunner, "_execute", execute)
+    monkeypatch.setattr(GraphExecutor, "execute", execute)
     with pytest.raises(PreparationError, match="Execution plan cycle"):
         runner.run("root", inputs=request(left="a", right="c")["inputs"])
     execute.assert_not_called()
