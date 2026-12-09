@@ -41,7 +41,7 @@ from lyra.contracts.retrieval_paths import (
     report_download_path,
     result_description_path,
 )
-from lyra.data.inspection import summarize_outputs
+from lyra.data.inspection import PreviewBudget, summarize_outputs
 from lyra.data.results import serialize_outputs
 from lyra.runtime.results import ResultStore
 from lyra.server.job_store import InvalidJobResultError
@@ -105,7 +105,9 @@ class ResultService:
         self.jobs = jobs
         self.result_store_path = result_store_path
 
-    def validate_table(self, job_id: str, output_name: str) -> None:
+    def validate_table(
+        self, job_id: str, output_name: str, *, target: str | None = None
+    ) -> None:
         """Validate the selected output metadata before issuing its link.
 
         Raises:
@@ -114,9 +116,9 @@ class ResultService:
         validate_job_id(job_id)
         try:
             with ResultStore.open(self.result_store_path) as store:
-                store.validate_table(job_id, output_name)
+                store.validate_table(job_id, output_name, target=target)
         except FileNotFoundError as error:
-            raise ResultNotFoundError(job_id, output_name) from error
+            raise ResultNotFoundError(job_id, output_name, target=target) from error
 
     def stream_table(
         self, job_id: str, output_name: str, *, target: str | None = None
@@ -138,7 +140,9 @@ class ResultService:
         except FileNotFoundError as error:
             raise ResultNotFoundError(job_id, output_name, target=target) from error
 
-    def validate_location_input(self, job_id: str, input_name: str) -> None:
+    def validate_location_input(
+        self, job_id: str, input_name: str, *, target: str | None = None
+    ) -> None:
         """Validate input lookup and availability before issuing a download link.
 
         Raises:
@@ -147,9 +151,11 @@ class ResultService:
         validate_job_id(job_id)
         try:
             with ResultStore.open(self.result_store_path) as store:
-                store.validate_location_input(job_id, input_name)
+                store.validate_location_input(job_id, input_name, target=target)
         except FileNotFoundError as error:
-            raise ResultNotFoundError(job_id, input_name=input_name) from error
+            raise ResultNotFoundError(
+                job_id, input_name=input_name, target=target
+            ) from error
 
     def stream_location_input(
         self, job_id: str, input_name: str, *, target: str | None = None
@@ -253,8 +259,11 @@ class ResultService:
         snapshot = observation.snapshot
         if snapshot.status != "succeeded":
             return project_observation(snapshot.job_id, observation)
+        budget = PreviewBudget()
         if snapshot.targets is None:
-            return project_observation(snapshot.job_id, self._summarize(observation))
+            return project_observation(
+                snapshot.job_id, self._summarize(observation, budget)
+            )
         output = cast(
             "TerminalResultOutput", project_observation(snapshot.job_id, observation)
         )
@@ -262,18 +271,21 @@ class ResultService:
         output.targets = {
             name: TargetInspection(
                 metric=metric,
-                outputs=inspect_outputs(self._summarize(observation, name)),
+                outputs=inspect_outputs(self._summarize(observation, budget, name)),
             )
             for name, metric in snapshot.targets.items()
         }
         return output
 
     def _summarize(
-        self, observation: JobObservation, target: str | None = None
+        self,
+        observation: JobObservation,
+        budget: PreviewBudget,
+        target: str | None = None,
     ) -> JobObservation:
         _, tables, declarations = self._outputs(observation, target)
         try:
-            summaries = summarize_outputs(tables, declarations)
+            summaries = summarize_outputs(tables, declarations, budget=budget)
         except ValueError as error:
             msg = "Invalid retained job inspection"
             raise InvalidJobResultError(msg) from error

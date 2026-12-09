@@ -62,13 +62,14 @@ class AcceptedJob(BaseModel):
     created_at: datetime
 
 
+TargetName = Annotated[str, Field(min_length=1)]
+
+
 class NamedAcceptedJob(StrictBaseModel):
     """Pinned execution plans for every caller-named target."""
 
     model_config = ConfigDict(frozen=True)
-    targets: dict[Annotated[str, Field(min_length=1)], WorkerRequest] = Field(
-        min_length=1
-    )
+    targets: dict[TargetName, WorkerRequest] = Field(min_length=1)
     reuse: bool = Field(default=True, strict=True)
     catalog_fingerprint: str
     created_at: datetime
@@ -344,9 +345,7 @@ class JobCreateRequest(TargetRequest, ScenarioOptions):
 class NamedJobCreateRequest(ScenarioOptions):
     """One scenario shared by a nonempty mapping of named targets."""
 
-    targets: dict[Annotated[str, Field(min_length=1)], TargetRequest] = Field(
-        min_length=1
-    )
+    targets: dict[TargetName, TargetRequest] = Field(min_length=1)
 
 
 class JobLinks(StrictBaseModel):

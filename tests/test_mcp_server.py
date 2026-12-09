@@ -38,6 +38,7 @@ from lyra.contracts.jobs import (
     JobLinks,
     JobProgress,
     JobStatusInfo,
+    NamedJobCreateRequest,
     TableJobResult,
 )
 from lyra.contracts.locations import LocationSelection
@@ -153,13 +154,17 @@ class FakeMCPBackend:
     async def inspect_result(observation: JobObservation) -> ResultInspection:
         return project_observation(observation.snapshot.job_id, observation)
 
-    async def validate_location_input(self, job_id: str, input_name: str) -> None:
+    async def validate_location_input(
+        self, job_id: str, input_name: str, *, target: str | None = None
+    ) -> None:
         self.observed.append(job_id)
-        raise ResultNotFoundError(job_id, input_name=input_name)
+        raise ResultNotFoundError(job_id, input_name=input_name, target=target)
 
-    async def validate_table(self, job_id: str, output_name: str) -> None:
+    async def validate_table(
+        self, job_id: str, output_name: str, *, target: str | None = None
+    ) -> None:
         self.observed.append(job_id)
-        raise ResultNotFoundError(job_id, output_name)
+        raise ResultNotFoundError(job_id, output_name, target=target)
 
     async def read_report(self, job_id: str) -> ExecutionReport:
         self.observed.append(job_id)
@@ -190,8 +195,9 @@ class FakeMCPBackend:
 
     async def create_job(
         self,
-        request: JobCreateRequest,
+        request: JobCreateRequest | NamedJobCreateRequest,
     ) -> JobCreateResponse:
+        assert isinstance(request, JobCreateRequest)
         metric, payload = (
             request.metric,
             {
@@ -450,6 +456,7 @@ def test_official_client_initializes_lists_calls_and_closes_cleanly() -> None:
         "lyra_get_metric",
         "lyra_list_metrics",
         "lyra_run_metric",
+        "lyra_run_targets",
     }
     run_tool = next(tool for tool in tools.tools if tool.name == "lyra_run_metric")
     assert "Submit once" in (run_tool.description or "")
@@ -458,7 +465,7 @@ def test_official_client_initializes_lists_calls_and_closes_cleanly() -> None:
         assert tool.outputSchema is not None
         assert tool.annotations is not None
         assert tool.annotations.destructiveHint is False
-        if tool.name == "lyra_run_metric":
+        if tool.name in {"lyra_run_metric", "lyra_run_targets"}:
             assert tool.annotations.readOnlyHint is False
             assert tool.annotations.idempotentHint is False
             assert tool.annotations.openWorldHint is True
@@ -2538,7 +2545,9 @@ class InterruptedBackend(FakeMCPBackend):
         finally:
             self.cleaned += 1
 
-    async def create_job(self, request: JobCreateRequest) -> JobCreateResponse:
+    async def create_job(
+        self, request: JobCreateRequest | NamedJobCreateRequest
+    ) -> JobCreateResponse:
         await self._interrupt()
         return await super().create_job(request)
 

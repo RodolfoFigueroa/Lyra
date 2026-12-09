@@ -70,7 +70,7 @@ For additions alone, omit `remove` or send `[]`. For removals alone, omit `add` 
 
 ## Submission response
 
-Keep the job ID to check the job’s status and retrieve its result.
+Both `lyra_run_metric` and `lyra_run_targets` return this handoff. Keep the job ID to poll the whole job with `lyra_get_job_result`, inspect its description and report, or download the complete JSON. See the [two-target submission example](../../use/mcp/#2-submit-once).
 
 ```json
 {
@@ -341,6 +341,30 @@ The tool returns a link, with no Arrow data in the MCP envelope:
 
 Fetch it with your agent Bearer credential. The content type is `application/vnd.apache.arrow.stream`; use ordinary PyArrow or GeoPandas readers for the saved stream.
 
+For the named threshold comparison, pass the target and output together.
+
+```json
+{
+  "name": "lyra_download_table",
+  "arguments": {
+    "job_id": "12345678901234567890123456789012",
+    "target": "threshold_75",
+    "output_name": "maintenance"
+  }
+}
+```
+
+Fetch the following URL with your agent Bearer credential.
+
+```json
+{
+  "job_id": "12345678901234567890123456789012",
+  "target": "threshold_75",
+  "output_name": "maintenance",
+  "download_url": "https://lyra.example/api/results/12345678901234567890123456789012/tables/download?output_name=maintenance&target=threshold_75"
+}
+```
+
 ## Retained location inputs
 
 Choose an available `input_name` from the result description and request its Arrow download link.
@@ -361,6 +385,7 @@ The response includes these fields in `structuredContent`.
 | --- | --- |
 | `job_id` | The requested job ID |
 | `input_name` | The requested location-input name |
+| `target` | The exact target name for a named job. Include it in the request even for a one-entry mapping. |
 | `download_url` | An absolute Arrow download URL using the deployment’s public API base URL |
 
 Fetch `download_url` with your agent Bearer credential. The URL uses the [HTTP input-download route](../../use/rest-api/#read-retained-location-inputs), including any configured public path prefix.

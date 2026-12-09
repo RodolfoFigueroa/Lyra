@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 import geopandas as gpd
@@ -16,8 +17,19 @@ if TYPE_CHECKING:
     from lyra.data.results import NativeOutputs
 
 
+@dataclass
+class PreviewBudget:
+    """Rows and property columns remaining across all outputs of one inspection."""
+
+    rows: int = 5
+    columns: int = 20
+
+
 def summarize_outputs(
-    outputs: NativeOutputs, declarations: dict[str, OutputMetadata]
+    outputs: NativeOutputs,
+    declarations: dict[str, OutputMetadata],
+    *,
+    budget: PreviewBudget | None = None,
 ) -> dict[str, Any]:
     """Return a bounded preview and observed statistics without full JSON encoding.
 
@@ -25,16 +37,17 @@ def summarize_outputs(
         ValueError: If mandatory output identifiers exceed the size limit.
     """
     result = {}
-    remaining_rows, remaining_columns = 5, 20
+    if budget is None:
+        budget = PreviewBudget()
     for name, table in outputs.items():
         spatial = isinstance(table, gpd.GeoDataFrame)
         geometry = table.geometry.name if spatial else None
         properties = [column for column in table.columns if column != geometry]
-        columns = properties[:remaining_columns]
-        remaining_columns -= len(columns)
+        columns = properties[: budget.columns]
+        budget.columns -= len(columns)
         selected = [*columns, *([geometry] if spatial else [])]
-        sample = table.iloc[:remaining_rows][selected]
-        remaining_rows -= len(sample)
+        sample = table.iloc[: budget.rows][selected]
+        budget.rows -= len(sample)
         preview = cast("Any", serialize_outputs("inspection", {name: sample})[name])
         shortened = 0
         rows = preview["features"] if spatial else preview

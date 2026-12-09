@@ -30,12 +30,14 @@ class DescribeResultInput(StrictBaseModel):
 class DownloadTableInput(DescribeResultInput):
     """Exact retained output name; selection validates its availability."""
 
+    target: RetrievalName | None = None
     output_name: RetrievalName
 
 
 class DownloadLocationInputInput(DescribeResultInput):
     """Exact retained root location-input name."""
 
+    target: RetrievalName | None = None
     input_name: RetrievalName
 
 

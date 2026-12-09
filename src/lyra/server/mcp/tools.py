@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from redis.exceptions import RedisError
 from typing_extensions import override
 
+from lyra.contracts.jobs import NamedJobCreateRequest
 from lyra.contracts.metrics import normalize_metric_search_tokens
 from lyra.contracts.types import JsonObject, JsonValue, validate_json_value
 from lyra.server.job_submission import (
@@ -18,6 +19,7 @@ from lyra.server.job_submission import (
     SubmissionUnavailableError,
     UnknownMetricError,
     submit_job,
+    submit_named_job,
 )
 from lyra.server.mcp.dependencies import inspect_dependencies
 from lyra.server.mcp.models import (
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
     from lyra.contracts.jobs import (
         JobCreateRequest,
         JobCreateResponse,
+        NamedJobCreateResponse,
     )
     from lyra.contracts.reports import ExecutionReport, NamedExecutionReport
     from lyra.contracts.results import NamedJobDescription, ResultDescription
@@ -68,8 +71,8 @@ class LyraMCPBackend(Protocol):
 
     async def create_job(
         self,
-        request: JobCreateRequest,
-    ) -> JobCreateResponse:
+        request: JobCreateRequest | NamedJobCreateRequest,
+    ) -> JobCreateResponse | NamedJobCreateResponse:
         """Validate and submit a metric job through the Lyra domain service."""
         ...
 
@@ -91,11 +94,15 @@ class LyraMCPBackend(Protocol):
         """Return the complete retained report without jobs, tables, or plugins."""
         ...
 
-    async def validate_table(self, job_id: str, output_name: str) -> None:
+    async def validate_table(
+        self, job_id: str, output_name: str, *, target: str | None = None
+    ) -> None:
         """Validate a retained output without materializing table values."""
         ...
 
-    async def validate_location_input(self, job_id: str, input_name: str) -> None:
+    async def validate_location_input(
+        self, job_id: str, input_name: str, *, target: str | None = None
+    ) -> None:
         """Validate retained input lookup and availability before issuing a link."""
         ...
 
@@ -142,24 +149,35 @@ class InProcessLyraBackend(LyraMCPBackend):
         return await self.runtime().results.report(job_id)
 
     @override
-    async def validate_table(self, job_id: str, output_name: str) -> None:
+    async def validate_table(
+        self, job_id: str, output_name: str, *, target: str | None = None
+    ) -> None:
         await asyncio.to_thread(
-            self.runtime().results.validate_table, job_id, output_name
+            self.runtime().results.validate_table, job_id, output_name, target=target
         )
 
     @override
-    async def validate_location_input(self, job_id: str, input_name: str) -> None:
+    async def validate_location_input(
+        self, job_id: str, input_name: str, *, target: str | None = None
+    ) -> None:
         await asyncio.to_thread(
-            self.runtime().results.validate_location_input, job_id, input_name
+            self.runtime().results.validate_location_input,
+            job_id,
+            input_name,
+            target=target,
         )
 
     @override
     async def create_job(
         self,
-        request: JobCreateRequest,
-    ) -> JobCreateResponse:
+        request: JobCreateRequest | NamedJobCreateRequest,
+    ) -> JobCreateResponse | NamedJobCreateResponse:
         runtime = self.runtime()
         try:
+            if isinstance(request, NamedJobCreateRequest):
+                return await submit_named_job(
+                    request, catalog=runtime.catalog, jobs=runtime.jobs
+                )
             return await submit_job(
                 request,
                 catalog=runtime.catalog,
@@ -305,7 +323,7 @@ async def get_metric_dependencies(
 
 
 async def run_metric(
-    arguments: JobCreateRequest,
+    arguments: JobCreateRequest | NamedJobCreateRequest,
     backend: LyraMCPBackend,
 ) -> RunMetricOutput:
     """Return a new job identifier after one submission, without awaiting execution."""

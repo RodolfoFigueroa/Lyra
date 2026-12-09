@@ -1,7 +1,6 @@
 """HTTP endpoints for submitting and inspecting metric jobs."""
 
 import asyncio
-import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -34,6 +33,7 @@ from lyra.server.job_submission import (
     UnknownMetricError,
     submit_job,
     submit_named_job,
+    validate_named_job_json,
 )
 from lyra.server.registry import Catalog
 from lyra.server.results import ResultService
@@ -97,15 +97,6 @@ async def create_job(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = {}
-    for key, value in pairs:
-        if key in fields:
-            raise HTTPException(status_code=422, detail=f"Duplicate field {key!r}")
-        fields[key] = value
-    return fields
-
-
 @router.post(
     "/jobs",
     status_code=status.HTTP_202_ACCEPTED,
@@ -120,9 +111,15 @@ async def create_job_route(
 
     Returns:
         Independently queued job metadata.
+
+    Raises:
+        HTTPException: If fields are duplicated in a named submission.
     """
     if isinstance(request, NamedJobCreateRequest):
-        json.loads(await raw.body(), object_pairs_hook=_unique_fields)
+        try:
+            validate_named_job_json(await raw.body())
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     return await create_job(request, catalog=catalog, jobs=jobs)
 
 

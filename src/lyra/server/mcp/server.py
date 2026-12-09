@@ -17,7 +17,14 @@ from lyra.contracts.discovery import MetricInspection
 from lyra.contracts.errors import ResultAccessError
 from lyra.contracts.inspection import MAX_INSPECTION_BYTES
 from lyra.contracts.interventions import InterventionSpec
-from lyra.contracts.jobs import JobCreateRequest, JobId
+from lyra.contracts.jobs import (
+    JobCreateRequest,
+    JobId,
+    NamedJobCreateRequest,
+    TargetName,
+    TargetRequest,
+)
+from lyra.contracts.references import RetrievalName
 from lyra.contracts.reports import ExecutionReportInspection
 from lyra.contracts.results import (
     LocationInputDownload,
@@ -31,6 +38,7 @@ from lyra.contracts.retrieval_paths import (
 )
 from lyra.contracts.types import JsonValue
 from lyra.server.agent_auth import AgentBearerAuthMiddleware
+from lyra.server.job_submission import validate_named_job_json
 from lyra.server.mcp import tools
 from lyra.server.mcp.models import (
     DescribeResultInput,
@@ -155,7 +163,9 @@ SERVER_INSTRUCTIONS = (
     "Change the set ID or revision whenever its contents change. "
     "Lyra converts accepted source selections to the native input through canonical "
     "operations. Select metrics by their registered public names. "
-    "Pass declared parameters under parameters. "
+    "Pass declared parameters under parameters. Use lyra_run_targets to submit a "
+    "named targets mapping as one job. Interventions and reuse apply to the job. "
+    "For either Arrow download, pass the exact target name for named jobs. "
     "Preparation errors reject submission; unknown "
     "IDs and unavailable pinned revisions fail accepted jobs. Empty conversions "
     "remain valid selections. Inspecting failed job state succeeds as a tool call. "
@@ -319,41 +329,7 @@ def create_mcp_app(
             _arguments(GetMetricDependenciesInput), backend
         )
 
-    @server.tool(
-        annotations=ToolAnnotations(
-            readOnlyHint=False,
-            destructiveHint=False,
-            idempotentHint=False,
-            openWorldHint=True,
-        )
-    )
-    async def lyra_run_metric(
-        metric: Annotated[str, JobCreateRequest.model_fields["metric"]],
-        inputs: Annotated[
-            dict[str, JsonValue], JobCreateRequest.model_fields["inputs"]
-        ] = _EMPTY_OBJECT,
-        parameters: Annotated[
-            dict[str, JsonValue], JobCreateRequest.model_fields["parameters"]
-        ] = _EMPTY_OBJECT,
-        interventions: Annotated[
-            list[InterventionSpec], JobCreateRequest.model_fields["interventions"]
-        ] = _EMPTY_ARRAY,
-        *,
-        reuse: Annotated[bool, JobCreateRequest.model_fields["reuse"]] = True,
-    ) -> RunMetricOutput:
-        """Submit once with optional inputs, parameters, and inline interventions.
-
-        Match the contract from `lyra_get_metric`.
-
-        Inspect the returned `job_id` with `lyra_get_job_result`. Each submission
-        creates a new job, so a second submission after a timeout may duplicate accepted
-        work.
-
-        Returns:
-            The requested domain response.
-        """
-        del metric, inputs, parameters, interventions, reuse
-        return await tools.run_metric(_arguments(JobCreateRequest), backend)
+    _register_submission_tools(server, backend)
 
     @server.tool(annotations=read_only)
     async def lyra_get_job_result(
@@ -409,6 +385,74 @@ def create_mcp_app(
     return app
 
 
+def _register_submission_tools(
+    server: LyraFastMCP, backend: tools.LyraMCPBackend
+) -> None:
+    """Register single-metric and named submissions with the same job handoff."""
+    submission = ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+
+    @server.tool(annotations=submission)
+    async def lyra_run_metric(
+        metric: Annotated[str, JobCreateRequest.model_fields["metric"]],
+        inputs: Annotated[
+            dict[str, JsonValue], JobCreateRequest.model_fields["inputs"]
+        ] = _EMPTY_OBJECT,
+        parameters: Annotated[
+            dict[str, JsonValue], JobCreateRequest.model_fields["parameters"]
+        ] = _EMPTY_OBJECT,
+        interventions: Annotated[
+            list[InterventionSpec], JobCreateRequest.model_fields["interventions"]
+        ] = _EMPTY_ARRAY,
+        *,
+        reuse: Annotated[bool, JobCreateRequest.model_fields["reuse"]] = True,
+    ) -> RunMetricOutput:
+        """Submit once with optional inputs, parameters, and inline interventions.
+
+        Match the contract from `lyra_get_metric`.
+
+        Inspect the returned `job_id` with `lyra_get_job_result`. Each submission
+        creates a new job, so a second submission after a timeout may duplicate accepted
+        work.
+
+        Returns:
+            The requested domain response.
+        """
+        del metric, inputs, parameters, interventions, reuse
+        return await tools.run_metric(_arguments(JobCreateRequest), backend)
+
+    @server.tool(annotations=submission)
+    async def lyra_run_targets(
+        targets: Annotated[
+            dict[TargetName, TargetRequest],
+            NamedJobCreateRequest.model_fields["targets"],
+        ],
+        interventions: Annotated[
+            list[InterventionSpec], NamedJobCreateRequest.model_fields["interventions"]
+        ] = _EMPTY_ARRAY,
+        *,
+        reuse: Annotated[bool, NamedJobCreateRequest.model_fields["reuse"]] = True,
+    ) -> RunMetricOutput:
+        """Submit named targets together as one job and poll with lyra_get_job_result.
+
+        Each exact target name selects its own metric, inputs and parameters.
+        Interventions and reuse apply to every target. A successful job publishes
+        its results even when reuse is false.
+
+        Returns:
+            One job ID for the whole scenario.
+        """
+        del targets, interventions, reuse
+        request = server.get_context().request_context.request
+        if request is not None:
+            validate_named_job_json(await request.body())
+        return await tools.run_metric(_arguments(NamedJobCreateRequest), backend)
+
+
 def _register_retained_tools(
     server: LyraFastMCP,
     backend: tools.LyraMCPBackend,
@@ -416,11 +460,18 @@ def _register_retained_tools(
     read_only: ToolAnnotations,
 ) -> None:
     """Register typed durable inspections with SDK response sizing."""
+    # Advertise an optional string. FastMCP pre-parses JSON-looking strings for
+    # union annotations. _arguments reads the actual selector, including omission.
+    optional_target = Field(
+        default_factory=str,
+        description="Exact target name for a named job. Omit for a single metric.",
+    )
 
     @server.tool(annotations=read_only)
     async def lyra_download_table(
         job_id: JobId,
         output_name: Annotated[str, DownloadTableInput.model_fields["output_name"]],
+        target: RetrievalName = optional_target,
     ) -> TableDownload:
         """Get a download URL for one retained output.
 
@@ -431,15 +482,20 @@ def _register_retained_tools(
         Returns:
             Validated job_id, output_name, and absolute download_url.
         """
-        del job_id, output_name
+        del job_id, output_name, target
         arguments = _arguments(DownloadTableInput)
-        await backend.validate_table(arguments.job_id, arguments.output_name)
+        await backend.validate_table(
+            arguments.job_id, arguments.output_name, target=arguments.target
+        )
         link = TableDownload(
             job_id=arguments.job_id,
             output_name=arguments.output_name,
+            target=arguments.target,
             download_url=absolute_api_url(
                 public_api_base_url,
-                table_download_path(arguments.job_id, arguments.output_name),
+                table_download_path(
+                    arguments.job_id, arguments.output_name, target=arguments.target
+                ),
             ),
         )
         server.retrieval_budget("lyra_download_table").require_fits(link)
@@ -451,6 +507,7 @@ def _register_retained_tools(
         input_name: Annotated[
             str, DownloadLocationInputInput.model_fields["input_name"]
         ],
+        target: RetrievalName = optional_target,
     ) -> LocationInputDownload:
         """Get a download URL for an available location input.
 
@@ -460,15 +517,20 @@ def _register_retained_tools(
         Returns:
             Validated job_id, input_name, and absolute download_url.
         """
-        del job_id, input_name
+        del job_id, input_name, target
         arguments = _arguments(DownloadLocationInputInput)
-        await backend.validate_location_input(arguments.job_id, arguments.input_name)
+        await backend.validate_location_input(
+            arguments.job_id, arguments.input_name, target=arguments.target
+        )
         link = LocationInputDownload(
             job_id=arguments.job_id,
             input_name=arguments.input_name,
+            target=arguments.target,
             download_url=absolute_api_url(
                 public_api_base_url,
-                location_input_download_path(arguments.job_id, arguments.input_name),
+                location_input_download_path(
+                    arguments.job_id, arguments.input_name, target=arguments.target
+                ),
             ),
         )
         server.retrieval_budget("lyra_download_location_input").require_fits(link)

@@ -83,6 +83,7 @@ class TableDownload(StrictBaseModel):
     job_id: JobId
     output_name: str
     download_url: str
+    target: RetrievalName | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class LocationInputDownload(StrictBaseModel):
@@ -91,6 +92,7 @@ class LocationInputDownload(StrictBaseModel):
     job_id: JobId
     input_name: RetrievalName
     download_url: str
+    target: RetrievalName | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 ResultDescriptionInspection = Annotated[

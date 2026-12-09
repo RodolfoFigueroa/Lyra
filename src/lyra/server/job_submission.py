@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -49,10 +50,11 @@ class MetricPayloadValidationError(Exception):
 class UnknownMetricError(Exception):
     """Indicate that a submission names no metric in the active catalog."""
 
-    def __init__(self, metric: str) -> None:
+    def __init__(self, metric: str, *, target: str | None = None) -> None:
         """Initialize the error with the unknown metric name."""
         self.metric = metric
-        super().__init__(f"Unknown metric: {metric}")
+        context = f" for target {target!r}" if target is not None else ""
+        super().__init__(f"Unknown metric{context}: {metric}")
 
 
 class SubmissionUnavailableError(Exception):
@@ -140,6 +142,21 @@ async def _enqueue(jobs: JobStore, envelope: WorkerEnvelope) -> None:
         raise SubmissionUnavailableError from exc
 
 
+def validate_named_job_json(body: bytes) -> None:
+    """Reject repeated fields before using a decoded named submission."""
+
+    def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        fields = {}
+        for key, value in pairs:
+            if key in fields:
+                msg = f"Duplicate field {key!r}"
+                raise ValueError(msg)
+            fields[key] = value
+        return fields
+
+    json.loads(body, object_pairs_hook=unique_fields)
+
+
 async def submit_named_job(
     request: NamedJobCreateRequest, *, catalog: Catalog, jobs: JobStore
 ) -> NamedJobCreateResponse:
@@ -152,9 +169,9 @@ async def submit_named_job(
         UnknownMetricError: If a registered metric is missing.
         MetricPayloadValidationError: If preparation rejects any target.
     """
-    for target in request.targets.values():
+    for name, target in request.targets.items():
         if target.metric not in catalog.compiled.graph.nodes:
-            raise UnknownMetricError(target.metric)
+            raise UnknownMetricError(target.metric, target=name)
     try:
         plans = prepare_targets(
             catalog.compiled,

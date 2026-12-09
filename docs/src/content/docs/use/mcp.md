@@ -58,7 +58,31 @@ Set calculation values in `parameters`, following the schema from `lyra_get_metr
 
 For each named location input, supply a [provider ID and list of record IDs](../spatial-inputs/). Workers report unknown IDs and provider failures during execution, identifying the affected node and input.
 
-The submission response gives you a job ID:
+To compare several selections or parameter values in one scenario, call `lyra_run_targets`. Give each entry in `targets` a distinct, nonempty name. Each entry takes the same `metric`, `inputs`, and `parameters` as the single-metric tool. Both tools accept request-wide `interventions` and `reuse`. Reuse defaults to `true`. Set it to `false` to compute afresh and publish the successful result.
+
+This call compares two maintenance thresholds for the same street.
+
+```json
+{
+  "name": "lyra_run_targets",
+  "arguments": {
+    "targets": {
+      "threshold_50": {
+        "metric": "city_street_maintenance",
+        "inputs": {"streets": {"provider": "city_streets", "ids": ["street-1"]}},
+        "parameters": {"condition_threshold": 50}
+      },
+      "threshold_75": {
+        "metric": "city_street_maintenance",
+        "inputs": {"streets": {"provider": "city_streets", "ids": ["street-1"]}},
+        "parameters": {"condition_threshold": 75}
+      }
+    }
+  }
+}
+```
+
+Both submission tools return one job ID for polling.
 
 ```json
 {
@@ -79,9 +103,11 @@ Call `lyra_get_job_result` with only `job_id`. Read the job’s status and outpu
 
 The tool call succeeds (`isError: false`) even when it reports a failed job. Check the job’s status and error before deciding what to do next.
 
+For a named job, active status maps target names to registered metrics. After success, read the previews under `result.targets[name].outputs`. For a failed evaluation, inspect `result.error.target_paths` for the dependency path of each affected target. Lyra publishes the named result when all targets succeed.
+
 Unknown IDs fail the job during execution. The job also fails if a provider cannot supply the data revision captured when Lyra accepted it. A conversion that returns no locations produces a valid empty selection, and execution continues.
 
-Inspection groups declarations, column summaries, and previews by output name. Across all outputs, the preview includes up to five rows and twenty columns. Use the same `job_id` to retrieve saved tables and the report.
+Inspection groups declarations, column summaries, and previews by output name. Across all targets and outputs, the preview includes up to five rows and twenty columns. Use the same `job_id` to retrieve saved tables and the report.
 
 Submit the baseline and the proposal as separate jobs. For each job ID, inspect the submitted changes with `lyra_inspect_report`. Then compare the [output tables](#download-a-retained-table) and [selected input records](#read-retained-location-inputs).
 
@@ -97,7 +123,7 @@ Call `lyra_download_result` with only `job_id`. Read the download instructions f
 
 The download contains every named output of the requested metric, even if Lyra truncated the previews. Intermediate dependency tables stay internal. The inspection’s `download` field is a relative path to the complete result. Use `lyra_download_result` for an absolute URL and authentication instructions.
 
-Use the result’s `metric` field to identify the requested calculation. Inspect the downloaded result’s [provenance](../results/#inspect-execution-provenance) to compare the accepted request with execution observations, including cache reuse.
+For a named job, the JSON download groups outputs and metadata under `targets[name]`. Inspect the downloaded result’s [provenance](../results/#inspect-execution-provenance) to compare the accepted request with execution observations, including cache reuse.
 
 Inspection summarizes each submitted ID selection as an object with a field count. Download the full result to read the provider and record IDs. Unknown metadata is null, and spatial preview coordinates use WGS84.
 
@@ -134,7 +160,7 @@ Read `structuredContent.result.kind` to choose your next step:
 - `complete`: read the entire report from `structuredContent.result.report`
 - `preview`: fetch `structuredContent.result.download_url` with your agent Bearer credential
 
-A report preview includes the job ID, root metric, and `status="succeeded"`. When `omitted` contains `"report"`, fetch `download_url` for the complete report as `application/json`. The URL includes your deployment’s public path prefix.
+A report preview includes the job ID and `status="succeeded"`. For single-metric jobs it also identifies the root metric. When `omitted` contains `"report"`, fetch `download_url` for the complete report as `application/json`. The URL includes your deployment’s public path prefix.
 
 Lyra returns a preview when the complete response exceeds 65,536 bytes. This limit includes the SDK envelope and both text and structured copies of the report. Large parameters and large graphs produce the same preview; the download preserves the complete report without an inspection size limit.
 
@@ -165,6 +191,8 @@ Read these fields directly from `structuredContent`:
 - `download_url`: gives the complete download address, including your deployment’s public path prefix
 
 Fetch `download_url` with your agent Bearer credential and save the response bytes unchanged. Read the saved Arrow stream with [PyArrow or GeoPandas](../rest-api/#download-a-retained-table), regardless of filename. You can download the table after queue expiry while Lyra retains the result.
+
+For a named job, choose an output from `description.targets[name].outputs` and include that exact name as `target`. For example, pass `target="threshold_75"` with `output_name="maintenance"`. The handoff includes the target and its URL carries both selectors. Supply the target even for a one-entry mapping or for two names that share a computation. Omit it for jobs submitted with `lyra_run_metric`.
 
 The tool checks that the output exists. MCP limits the link response to 65,536 bytes, including both response representations and the envelope.
 
@@ -221,7 +249,7 @@ Use your saved `job_id` to retrieve location inputs through MCP. Choose `input_n
 
 If the description exceeds the response limit, follow the preview’s authenticated JSON download URL. The download includes every output and input description without truncating schemas.
 
-Call `lyra_download_location_input` with `job_id` and `input_name`. If the input is available, the tool returns a download URL. Read these fields directly from `structuredContent`:
+Call `lyra_download_location_input` with `job_id` and `input_name`. For named jobs, choose the input from `description.targets[name].location_inputs` and pass `target` as well, for example `target="threshold_75"` and `input_name="streets"`. If the input is available, the tool returns a download URL. Read these fields directly from `structuredContent`:
 
 - `job_id`: the saved result
 - `input_name`: the selected location input
