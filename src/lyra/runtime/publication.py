@@ -290,7 +290,8 @@ def _publish_backing(
             pairs.lookup(header, ids, required=True, connection=connection)
         else:
             pairs.publish(((header, ids),), groups, connection=connection)
-    return _publish_metrics(inputs, catalog, capture)
+    with capture.memo.reading():
+        return _publish_metrics(inputs, catalog, capture)
 
 
 @dataclass

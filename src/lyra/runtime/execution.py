@@ -203,7 +203,7 @@ class _MetricDecision:
 
 
 @dataclass(frozen=True)
-class _MetricUnit:
+class MetricUnit:
     """One complete output unit and the inputs needed to publish a RAM hit."""
 
     header: Header
@@ -220,20 +220,25 @@ class _MetricUnit:
         tables: MetricTables | None,
         catalog: CompiledCatalog,
     ) -> bool:
+        """Restore this computation and its dependencies into the current capture.
+
+        Returns:
+            Whether all required outputs were available for reuse.
+        """
         key = self.header.value_key
         if key in capture.units:
             return True
         for header, parts in self.dependencies:
             if header.value_key in capture.units:
                 continue
-            dependency = memo.get(header.value_key, _MetricUnit)
+            dependency = memo.get(header.value_key, MetricUnit)
             if dependency is None:
                 outputs = (
                     tables.lookup(header, expected_partitions=parts) if tables else None
                 )
                 if outputs is None:
                     return False
-                dependency = _MetricUnit(header, parts, outputs, None)
+                dependency = MetricUnit(header, parts, outputs, None)
                 dependency.save(memo, header.value_key, catalog)
             if not dependency.restore(completed, capture, memo, tables, catalog):
                 return False
@@ -282,7 +287,7 @@ class EvaluationCapture:
     retained_metrics: dict[str, tuple[Header, tuple[str, ...]]] = field(
         default_factory=dict
     )
-    units: dict[str, _MetricUnit] = field(default_factory=dict)
+    units: dict[str, MetricUnit] = field(default_factory=dict)
     metric_refs: dict[str, tuple[Header, tuple[str, ...]]] = field(default_factory=dict)
     pair_refs: dict[str, tuple[Header, tuple[str, ...]]] = field(default_factory=dict)
     memo: SessionMemo | None = None
@@ -290,9 +295,9 @@ class EvaluationCapture:
     root_identity: str | None = None
     root: BoundInvocation | None = None
 
-    def load_metric(self, reference: str) -> _MetricUnit | None:
+    def load_metric(self, reference: str) -> MetricUnit | None:
         """Return a result's RAM or spill backing for publication."""
-        return self.memo.get(reference, _MetricUnit) if self.memo else None
+        return self.memo.get(reference, MetricUnit) if self.memo else None
 
 
 @dataclass(frozen=True)
@@ -1409,7 +1414,7 @@ class GraphExecutor:
             unit = capture.units.get(key) if capture is not None else None
             outputs = unit.outputs if unit is not None else None
             if outputs is None and memo is not None and capture is not None:
-                unit = memo.get(key, _MetricUnit)
+                unit = memo.get(key, MetricUnit)
                 if unit is not None and unit.restore(
                     completed, capture, memo, tables, self.catalog
                 ):
@@ -1418,7 +1423,7 @@ class GraphExecutor:
                 outputs = tables.lookup(header, expected_partitions=partitions)
                 if completed.capture is not None and outputs is not None:
                     completed.capture.retained_metrics[key] = (header, partitions)
-                    unit = _MetricUnit(header, partitions, outputs, None)
+                    unit = MetricUnit(header, partitions, outputs, None)
                     completed.capture.units[key] = unit
                     if memo is not None:
                         unit.save(memo, key, self.catalog)
@@ -1856,7 +1861,7 @@ def _capture_unit(
     header: Header,
     partitions: tuple[str, ...],
     capture: EvaluationCapture,
-) -> _MetricUnit:
+) -> MetricUnit:
     """Capture the complete logical unit exposed to subsequent consumers.
 
     Returns:
@@ -1900,6 +1905,6 @@ def _capture_unit(
         for key in (dependency.demand(groups).computation_keys or {}).values():
             unit = capture.units[key]
             dependencies[key] = unit.header, unit.partitions
-    return _MetricUnit(
+    return MetricUnit(
         header, partitions, outputs, captured, tuple(dependencies.values())
     )

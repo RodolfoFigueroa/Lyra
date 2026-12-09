@@ -7,7 +7,7 @@ import pickle  # ruff: ignore[suspicious-pickle-import] -- only session-generate
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from hashlib import sha256
 from io import BytesIO
@@ -16,14 +16,19 @@ from sys import getsizeof
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
 from typing import TYPE_CHECKING, TypeVar
-from uuid import uuid4
+from uuid import UUID, uuid4
 from weakref import WeakSet
 
 import pandas as pd
 from geopandas.array import GeometryDtype
 from shapely import get_coordinate_dimension, get_num_coordinates
 
+from lyra.runtime.execution import MetricUnit
+
 if TYPE_CHECKING:
+    from lyra.runtime.input_capture import CapturedInputs
+    from lyra.runtime.native_inputs import NativeLocationInput
+    from lyra.runtime.planning.bindings import BoundInvocation
     from lyra.runtime.sqlite_store import SQLiteStore
 
 Payload = TypeVar("Payload")
@@ -85,7 +90,19 @@ class _Entry:
 class _Spill:
     path: Path
     digest: bytes
-    owners: WeakSet[MemoOwner]
+
+
+@dataclass
+class _SharedInputs:
+    bound: BoundInvocation
+    names: tuple[str, ...]
+    locations: dict[str, NativeLocationInput]
+
+
+@dataclass
+class _PartitionSpill:
+    unit: MetricUnit
+    local_inputs: CapturedInputs
 
 
 class SessionMemo:
@@ -98,6 +115,8 @@ class SessionMemo:
         self._entries: OrderedDict[str, _Entry] = OrderedDict()
         self._files: dict[str, _Spill] = {}
         self._directory: TemporaryDirectory | None = None
+        self._shared: dict[UUID, _Spill] = {}
+        self._decoded: dict[UUID, _SharedInputs] | None = None
         self.owner: MemoOwner | None = None
         self._store: SQLiteStore | None = None
 
@@ -107,15 +126,29 @@ class SessionMemo:
         self.owner = owner
         self._store = store
         try:
-            yield
+            with self.reading():
+                yield
         finally:
             self.owner = None
             self._store = None
 
+    @contextmanager
+    def reading(self) -> Generator[None]:
+        """Reuse one decoded batch until this evaluation or publication exits.
+
+        Yields:
+            Access to the session's spill data.
+        """
+        self._decoded = {}
+        try:
+            yield
+        finally:
+            self._decoded = None
+
     def _claim(self, key: str, entry: _Entry | _Spill | None = None) -> None:
         if self.owner is not None:
             self.owner.keys.add(key)
-            if entry is not None:
+            if isinstance(entry, _Entry):
                 entry.owners.add(self.owner)
 
     def get(self, key: str, kind: type[Payload]) -> Payload | None:
@@ -143,8 +176,8 @@ class SessionMemo:
     ) -> None:
         """Admit a complete unit, securing live victims before releasing RAM."""
         entry = self._entries.get(key) or self._files.get(key)
-        self._claim(key, entry)
         if entry is not None:
+            self._claim(key, entry)
             return
         owners: WeakSet[MemoOwner] = WeakSet()
         if self.owner is not None:
@@ -155,7 +188,8 @@ class SessionMemo:
             + getsizeof(owners)
         )
         if charge > self.budget:
-            self._spill(key, value, owners)
+            self._spill(key, value)
+            self._claim(key)
             return
         while self.used + charge > self.budget:
             oldest = next(iter(self._entries))
@@ -163,14 +197,15 @@ class SessionMemo:
             if victim.owners and not (
                 victim.durable and self._store and victim.durable(self._store)
             ):
-                self._spill(oldest, victim.value, victim.owners)
+                self._spill(oldest, victim.value)
             del self._entries[oldest]
             self.used -= victim.charge
         self._entries[key] = _Entry(value, charge, owners, durable)
         self.used += charge
+        self._claim(key)
 
     @staticmethod
-    def _load(spill: _Spill) -> object:
+    def _read(spill: _Spill) -> object:
         data = spill.path.read_bytes()
         if sha256(data).digest() != spill.digest:
             msg = "Session spill contents changed"
@@ -178,10 +213,85 @@ class SessionMemo:
         # The digest was taken from the session's own serialization in RAM.
         return pickle.loads(data)  # ruff: ignore[suspicious-pickle-usage] -- verified private spill bytes.
 
-    def _spill(self, key: str, value: object, owners: WeakSet[MemoOwner]) -> None:
+    def _load(self, spill: _Spill) -> object:
+        value = self._read(spill)
+        if not isinstance(value, _PartitionSpill):
+            return value
+        inputs = value.local_inputs
+        shared = (
+            self._decoded.get(inputs.batch_id) if self._decoded is not None else None
+        )
+        if shared is None:
+            decoded = self._read(self._shared[inputs.batch_id])
+            if not isinstance(decoded, _SharedInputs):
+                msg = "Invalid shared metric inputs"
+                raise TypeError(msg)
+            shared = decoded
+            if self._decoded is not None:
+                self._decoded.clear()
+                self._decoded[inputs.batch_id] = shared
+        locations = shared.locations | inputs.locations
+        return replace(
+            value.unit,
+            inputs=replace(
+                inputs,
+                bound_use=shared.bound,
+                locations={name: locations[name] for name in shared.names},
+            ),
+        )
+
+    def _spill(self, key: str, value: object) -> None:
         if self._directory is None:
             self._directory = TemporaryDirectory(prefix="lyra-spill-")
         path = Path(self._directory.name) / uuid4().hex
+        if (
+            isinstance(value, MetricUnit)
+            and (inputs := value.inputs) is not None
+            and inputs.bound_use is not None
+            and inputs.bound_use.per_location
+        ):
+            self._files[key] = self._write_partition(
+                path, value, inputs, inputs.bound_use
+            )
+        else:
+            self._files[key] = self._write(path, value)
+
+    def _write_partition(
+        self,
+        path: Path,
+        unit: MetricUnit,
+        inputs: CapturedInputs,
+        bound: BoundInvocation,
+    ) -> _Spill:
+        local = replace(
+            inputs,
+            bound_use=None,
+            locations={
+                name: value
+                for name, value in inputs.locations.items()
+                if name not in inputs.shared_names
+            },
+        )
+        partition = _PartitionSpill(replace(unit, inputs=None), local)
+        if inputs.batch_id in self._shared:
+            return self._write(path, partition)
+
+        batch = _SharedInputs(
+            bound,
+            tuple(inputs.locations),
+            {name: inputs.locations[name] for name in inputs.shared_names},
+        )
+        shared = self._write(path.with_name(f"shared-{inputs.batch_id.hex}"), batch)
+        try:
+            spill = self._write(path, partition)
+        except BaseException:
+            shared.path.unlink(missing_ok=True)
+            raise
+        self._shared[inputs.batch_id] = shared
+        return spill
+
+    @staticmethod
+    def _write(path: Path, value: object) -> _Spill:
         with BytesIO() as stream:
             writer = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
             writer.dispatch_table = {
@@ -196,12 +306,14 @@ class SessionMemo:
                 except BaseException:
                     path.unlink(missing_ok=True)
                     raise
-        self._files[key] = _Spill(path, digest, owners)
+        return _Spill(path, digest)
 
     def clear(self) -> None:
         """Release RAM charges, backing files and their directory."""
         self._entries.clear()
         self.used = 0
+        self._decoded = None
+        self._shared.clear()
         self._files.clear()
         if self._directory is not None:
             self._directory.cleanup()

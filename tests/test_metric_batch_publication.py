@@ -329,3 +329,31 @@ def test_spilled_named_targets_publish_their_own_shared_references(
                 saved.metadata.job_id, "reference", target=name
             )
             assert set(reference.location_id) == {f"r{i}" for i in range(size)}
+
+
+def test_partition_spill_survives_rollback_and_reuse(
+    tmp_path: Path, database: Database
+) -> None:
+    work = retained_workload(derived=False)
+    path = tmp_path / "result"
+    runner = LocalRunner.from_definitions(
+        {"bench": work.plugin}, result_store_path=path, session_cache_bytes=0
+    )
+    with runner.session() as session:
+        first = session.evaluate("root", inputs=retained_inputs(3, 5))
+        other = session.evaluate("root", inputs=retained_inputs(4, 5))
+        assert set(other.tables["data"].location_id) == {"s0", "s1", "s2", "s3"}
+        work.calls.clear()
+        database.fail_commit = True
+        with pytest.raises(ExecutionPersistenceError):
+            session.publish(first)
+        database.fail_commit = False
+        saved = session.publish(first)
+        assert work.calls == []
+    path.touch()
+    with ResultStore.open(path) as store:
+        job = saved.metadata.job_id
+        assert set(store.read_table(job, "data").location_id) == {"s0", "s1", "s2"}
+        assert set(store.read_location_input(job, "reference").location_id) == {
+            f"r{i}" for i in range(5)
+        }
