@@ -1,38 +1,26 @@
 ---
-title: Run an installed plugin locally
-description: Run a plugin from a Python script or notebook and inspect its result tables.
+title: Run plugins locally
+description: Run installed or in-memory plugins from Python with LocalRunner, sessions, named targets, and interventions.
 contentType: How-to
-contentPlan: use/local-execution
-sidebar: { label: "Run An Installed Plugin Locally" }
+sidebar: { label: "Run plugins locally" }
 ---
 
-Use `LocalRunner` to call an installed plugin in your Python environment and receive its tables directly. It runs trusted plugin code in your Python process, and your call waits until the calculation finishes. If you haven’t run a metric yet, start with [the first local tutorial](../../start/local/).
-
-Install `lyra[runtime]` in the same Python environment as your plugin and its dependencies. For checkout and Python requirements, see [Install Lyra for Python](../../start/installation/).
+Use `LocalRunner` to execute plugins directly inside your Python process and receive pandas DataFrames and GeoPandas GeoDataFrames without running a server. Install `lyra[runtime]` in the same environment as your plugins; if you haven’t run a metric yet, start with [Run your first metric locally](../../start/local/).
 
 ## Load an installed plugin
 
-From your uv project, install Lyra and the city plugin from the same checkout. Replace `/your_lyra_checkout_here` in both paths with the absolute path to your checkout.
+Add Lyra’s runtime extra and the city plugin from your checkout, replacing `/your_lyra_checkout_here` with the absolute path to your repository:
 
 ```sh
 uv add --extra runtime /your_lyra_checkout_here
 uv add /your_lyra_checkout_here/examples/city-plugin
 ```
 
-If you completed the [city tutorial](../../plugins/tutorial/package/), export its entry-point factory before installing that project. For a copy outside the checkout, replace the second path with your completed project’s directory. Its public factory must export your tutorial implementation.
+If you built your own copy in [Build a city plugin](../../plugins/tutorial/test-and-package/), export its `create_plugin` factory before installing that directory. The `lyra-city-example` package registers `city_street_maintenance`, its upstream metrics, and the bundled `city_streets` provider (code revision `"1"`, origin `example-city` at revision `"fixture_1"`).
 
-`lyra-city-example` registers live calculation definitions and a provider that loads street data from bundled files. The provider turns the street IDs in your request into geometry and properties without a database. The plugin declares these dataset details:
+Save this script as `run_installed.py` and run `uv run python run_installed.py`:
 
-| Field | Value |
-| --- | --- |
-| Provider ID | `city_streets` |
-| Provider code revision | `1` |
-| Origin ID | `example-city` |
-| Origin revision | `fixture_1` |
-
-Load the installed plugin and request the maintenance calculation for `street-1`. The `streets` entry identifies the provider and record IDs; `parameters` sets the condition threshold:
-
-```python title="run_installed.py" {6-13,15-18}
+```python title="run_installed.py" {3-13,15-18}
 from lyra.runtime.local import LocalRunner
 
 runner = LocalRunner(plugins=["lyra-city-example"])
@@ -53,44 +41,38 @@ print(result.report.request.parameters)
 assert result.report.job_id == result.metadata.job_id
 ```
 
-Save this as `run_installed.py` and run `uv run python run_installed.py`. The `maintenance` table contains `street-1`, with `length_m` and `maintenance_length_m` both equal to 100. Its condition score is 20, below the threshold of 50, so its entire length counts as maintenance workload.
+The `maintenance` table returns one row for `street-1` with both `length_m` and `maintenance_length_m` equal to `100.0`, because its condition score of `20` falls below your threshold of `50`.
 
-Include every plugin needed by the dependency graph. The runner loads each selected installed distribution through its `lyra.plugins` entry point named `plugin`.
+Include every distribution required by the dependency graph in `plugins=[...]`; Lyra loads each package through its `lyra.plugins` entry point named `plugin`. For plugin definitions already in memory, use `LocalRunner.from_definitions({"example": plugin})`, where each key names the owning plugin.
 
-For definitions you already have in memory, use `LocalRunner.from_definitions({"example": plugin})`. Each mapping key identifies the plugin that registers those definitions.
+Both constructors accept two execution-tuning keywords:
 
-Both constructors accept `max_parallel_metrics`, a positive integer that defaults to `1`. For example, set `max_parallel_metrics=2` to let two ready metric handlers run concurrently. A single handler call for a batch of locations occupies one slot.
+- **`max_parallel_metrics`**: positive integer (default `1`) setting how many independent ready metric functions run concurrently in a thread pool
+- **`session_cache_bytes`**: byte limit (default `268435456`, or 256&nbsp;MB) for each session’s in-memory `SessionMemo` before evicting active entries to temporary spill files (`0` spills immediately)
 
 ## Supply ID selections
 
-For each named location argument, supply a JSON-compatible dictionary with these fields:
+Pass a JSON-compatible mapping for every named location input, containing two keys:
 
-- `provider`: the public provider ID, such as `city_streets`
-- `ids`: a list of nonempty string IDs; the list may be empty
+- **`provider`**: the registered provider ID, such as `"city_streets"`
+- **`ids`**: a list of nonempty string record IDs (or `[]` for an empty selection)
 
-The runner checks whether the input accepts the provider before loading its data. Supply only the provider ID and record IDs in the selection.
+Before loading data, `LocalRunner` verifies that each input accepts the chosen provider, validates your `parameters` (applying defaults), and selects any [canonical route](../../concepts/graphs/#convert-accepted-public-selections). For example, passing `{"provider": "city_blocks", "ids": ["block-1", "block-2"]}` to `city_street_maintenance` routes through `city_streets_for_blocks` and returns three street rows (100&nbsp;m, 0&nbsp;m, and 300&nbsp;m).
 
-Lyra passes distinct IDs to the provider. Align records by identifier columns because retrieval doesn’t guarantee row order. An unknown ID fails the run during resolution.
+During provider resolution, Lyra sends distinct IDs in their first-occurrence order and fails if any ID is unknown. Stored result tables don’t guarantee row order, so align joined tables by declared identifier columns and sort explicitly when display order matters.
 
-Enable the plugins that register the providers your calculation needs. Each public provider ID must have exactly one registration across those plugins. You can include provider-only plugins alongside metric plugins.
-
-Call `runner.run()` with the registered public metric name. Supply named selections through `inputs=` and calculation settings, such as the condition threshold, through `parameters=`.
-
-Omitting either mapping, or passing Python `None`, uses an empty mapping before Lyra applies defaults and validates required values. To reuse a request dictionary containing `inputs` and `parameters`, unpack it with `runner.run(metric, **request)`.
-
-For a street report, the city plugin also accepts block IDs. Before loading data, Lyra selects the [canonical route](../../concepts/selection/) and captures the declared provider scopes. It then resolves the selected blocks to streets and passes those streets to the metric.
-
-Before loading data, the executor validates your selected inputs and calculation dependencies against the loaded plugin definitions. These checks also apply before cache reuse and when you run private metrics with `run_development()`.
+Omit `inputs` or `parameters` (or pass `None`) to use an empty mapping before validation, or unpack a request dictionary with `runner.run(metric, **request)`. Enable every plugin that registers a required provider; provider IDs must be unique across enabled plugins.
 
 ## Run with a street proposal
 
-To measure a proposed street, prepare its complete record in EPSG:32614, the city provider’s CRS. Give the street a new `location_id` and list the surveyed street’s ID in `remove`. Lyra reads IDs from the column and ignores the frame index.
+Test scenario changes without modifying the underlying dataset by passing an `Intervention` (a temporary set of record additions or removals for one run). Prepare added rows in the provider’s CRS (`EPSG:32614` for `city_streets`), assign each added row a new `location_id`, and list replaced IDs in `remove`:
 
-```python title="street_proposal.py" {7-9,15-16}
+```python title="street_proposal.py" {7-18,21-23}
 import geopandas as gpd
 from shapely.geometry import LineString
 
 from lyra.data.interventions import Intervention
+from lyra.runtime.local import LocalRunner
 
 additions = gpd.GeoDataFrame(
     {"location_id": ["proposed-1"], "condition_score": [20.0]},
@@ -104,33 +86,29 @@ proposal = Intervention(
     add=additions,
     remove=["street-1"],
 )
-```
-
-Select `proposed-1` in the `streets` input and pass the proposal to `run()`. You can pass the same `interventions` argument to `run_development()`.
-
-```python title="street_proposal.py" {3,8}
-from lyra.runtime.local import LocalRunner
-
 inputs = {"streets": {"provider": "city_streets", "ids": ["proposed-1"]}}
 runner = LocalRunner(plugins=["lyra-city-example"])
 result = runner.run(
-    "city_street_lengths",
-    inputs=inputs,
-    interventions=[proposal],
+    "city_street_lengths", inputs=inputs, interventions=[proposal]
 )
 print(result.tables["lengths"])
 ```
 
-The `lengths` table contains one row for `proposed-1`, with `length_m` equal to 150. Once Lyra accepts the request, you can edit the frame or removal list without affecting that run.
+The `lengths` table returns `proposed-1` with `length_m` equal to `150.0`. Lyra copies your inputs at preparation, so editing `additions` or `proposal` afterward doesn’t alter the run. To submit removals alone, omit `add` or pass a zero-row GeoDataFrame; read [Prepare changes for a catalog](../spatial-inputs/#prepare-changes-for-a-catalog) for full validation rules.
 
-To submit only removals, omit `add` or pass a zero-row GeoDataFrame. Lyra uses the target provider’s schema for either spelling. See [how to prepare changes for a catalog](../spatial-inputs/#prepare-changes-for-a-catalog).
+## Compare scenarios in a session
 
-## Compare thresholds and publish one result
+Open an `EvaluationSession` with `runner.session()` when you want to evaluate multiple scenarios against one set of open resources and commit only the result you choose.
 
-Use a session to compare the maintenance workload for two thresholds. This example chooses the higher threshold if its workload fits a 150 m budget. Publication saves the selected report, inputs, outputs and intermediate computations in one transaction.
+Inside a `with runner.session() as session:` block, `session.evaluate()` runs transiently in memory (sharing validated records, operation mappings, and metric outputs through `SessionMemo` up to `session_cache_bytes`) without writing to SQLite. Call `session.publish(trial)` to commit the chosen trial’s outputs, inputs, description, and report in one atomic transaction. Exiting the block closes resources and deletes spill files:
 
-```python
-inputs = {"streets": {"provider": "city_streets", "ids": ["street-1", "street-2"]}}
+```python {7-15,24}
+from lyra.runtime.local import LocalRunner
+
+runner = LocalRunner(plugins=["lyra-city-example"])
+inputs = {
+    "streets": {"provider": "city_streets", "ids": ["street-1", "street-2"]}
+}
 with runner.session() as session:
     trials = [
         session.evaluate(
@@ -141,24 +119,30 @@ with runner.session() as session:
         for threshold in (50, 90)
     ]
     workloads = [
-        trial.tables["maintenance"]["maintenance_length_m"].sum() for trial in trials
+        trial.tables["maintenance"]["maintenance_length_m"].sum()
+        for trial in trials
     ]
     selected = max(
         (i for i in range(len(trials)) if workloads[i] <= 150),
         key=workloads.__getitem__,
     )
-    result = session.publish(trials[selected])
+    saved = session.publish(trials[selected])
 ```
 
-## Evaluate named targets together
+### Evaluate named targets together
 
-Pass a `targets` mapping to inspect several metrics or parameter choices in one evaluation. Each name selects its own metric, inputs and parameters. Set `interventions` and `reuse` on the evaluation. Matching computations run once within the request, including with `reuse=False`.
+Pass a nonempty `targets={...}` mapping to `runner.run()` or `session.evaluate()` to run several metrics, selections, or parameter sets as one shared evaluation. Shared nodes run once per evaluation even when you pass `reuse=False` to bypass SQLite and session caches:
 
-```python
-from lyra.runtime.result_store import ResultStore
+```python {9-19,23-25}
+from lyra.runtime.local import LocalRunner
+from lyra.runtime.results import ResultStore
 
+runner = LocalRunner(plugins=["lyra-city-example"])
+inputs = {
+    "streets": {"provider": "city_streets", "ids": ["street-1", "street-2"]}
+}
 with runner.session() as session:
-    result = session.evaluate(
+    evaluation = session.evaluate(
         targets={
             f"threshold_{n}": {
                 "metric": "city_street_maintenance",
@@ -166,9 +150,10 @@ with runner.session() as session:
                 "parameters": {"condition_threshold": n},
             }
             for n in (50, 90)
-        }
+        },
+        reuse=False,
     )
-    saved = session.publish(result)
+    saved = session.publish(evaluation)
 
 with ResultStore.open(saved.metadata.store_path) as store:
     table = store.read_table(
@@ -176,71 +161,52 @@ with ResultStore.open(saved.metadata.store_path) as store:
     )
 ```
 
-Publication gives all targets one job ID. Pass the exact target name when reading an output or location input, even for a one-entry mapping. Each name has its own tables, even when two names share a computation. `result.report.targets` maps each name to its root use ID in the report. If a shared invocation fails, the error gives a dependency path for each affected target.
+Publishing a named evaluation assigns one `job_id` to every target and maps each target name to its root use ID in `saved.report.targets`. Pass `target="exact_name"` whenever you reopen a named job’s outputs or location inputs, even for a single-entry mapping. For one-shot execution without an explicit session, call `runner.run(targets={...}, reuse=False)`.
 
-## Inspect results and execution details
+## Inspect results and diagnostics
 
-Read your tables and execution details from the `RunResult` returned by `runner.run()`. Lyra returns only after saving the required final values and publishing their retrieval description with a complete report.
+Read outputs, metadata, and provenance directly from the `RunResult` (or `NamedRunResult`) returned by `runner.run()` or `session.publish()`:
 
-Use these fields to inspect the result:
+- **`result.tables[name]`**: detached DataFrame or GeoDataFrame with declared types, CRS, and fresh `RangeIndex` (for named runs, use `result.targets[target].tables[name]`)
+- **`result.metadata`**: resolved parameters, output descriptions, `job_id`, and `store_path`
+- **`result.report`**: complete [`ExecutionReport`](../../concepts/provenance/) (or `NamedExecutionReport`) describing accepted bindings and observed work
 
-- `result.tables[name]`: native DataFrame or GeoDataFrame for a named output
-- `result.metadata`: metric name, effective parameters, output descriptions, and addresses for reopening the result
-- `result.report`: complete [execution report](../../concepts/provenance/) describing the request, resolved graph, and observed work
+Call `runner.inspect()` for transient diagnostics from the latest single-metric `run()` or `run_development()` attempt, including observations recorded before an execution failure. Because the next attempt overwrites `runner.inspect()`, rely on `result.report` for durable provenance.
 
-The tables preserve declared data types, geometry columns, and CRS. Lyra gives each table a fresh `RangeIndex`; [align rows using declared identifier columns](../results/#understand-row-identity).
+To run a `private=True` metric during development, call `runner.run_development(name, inputs=..., parameters=..., interventions=...)`. It validates the request, runs through the same graph and result store, and returns a `RunResult`.
 
-Read the complete report from `result.report` without opening the store. Its `status` is `"succeeded"`, and its `job_id` matches `result.metadata.job_id`.
+## Supply runtime services and resources
 
-You own the returned tables, metadata, and report. Editing them, including nested values or DataFrame attributes, cannot change stored descriptions or later reads. Ordinary field access doesn’t copy values again, and later runs don’t replace this result’s report.
+Each run creates a fresh `RunContext` with a shared temporary directory, structured logger, and progress hook; `LocalRunner` deletes the temporary directory when the run finishes, so return data that doesn’t depend on scratch files.
 
-Call `runner.inspect()` for diagnostics from the latest attempt. Lyra returns an independent copy containing:
+Configure plugin resources by name with `resource_config`, mapping each registered name to a `ResourceConfig`. For the [Parquet resource example](../../plugins/resources/#define-an-io-resource), pass the directory holding `observations.parquet`:
 
-- **Accepted bindings**: the chosen metric, parameter values after applying defaults, selected locations, conversion routes, and data revisions
-- **Native input summaries**: counts of the location records supplied to the calculation
-- **Execution observations**: which metrics and location operations ran, and which reused saved results
+```python {10-12}
+from pathlib import Path
 
-Inspection returns `None` before the first run or after request preparation fails. After execution starts, it can include observations collected before an error. A new attempt replaces these diagnostics, so keep `result.report` to inspect a particular successful execution.
-
-Diagnostics use labels such as `completed` and `cache_hit`. The retained report uses [four node outcomes](../../concepts/provenance/#interpret-the-four-outcomes) to summarize execution and reuse.
-
-To repeat the city tutorial’s handoff request, change the selection’s `provider` to `city_blocks` and its `ids` to `["block-1", "block-2"]`. The same metric returns three street rows with maintenance lengths 100 m, 0 m, and 300 m. Follow [inspection in the city tutorial](../../plugins/tutorial/testing/) to interpret its accepted block selection and native street inputs. A planned dependency may not execute when Lyra reuses cached results.
-
-To test a private metric, call `runner.run_development()` with its name and the same `inputs=` and `parameters=` keywords. It returns the same `RunResult`, including the attached report. Lyra validates the request before execution, and dependencies can use author-declared noncanonical operations.
-
-Repeated references within a run share validated tables and operation mappings. [Persistent storage](#reuse-results-across-runs) retains final outputs automatically. Metrics and operations declare the granularity at which complete results can be reused across runs. Direct calls to decorated functions don’t create managed reports or save results automatically.
-
-## Supply runtime services
-
-The default runtime context identifies the run and metric. It also supplies logging, progress reporting, and a shared temporary directory. The runner removes that directory before `run()` returns, on both success and failure. Return data that no longer depends on scratch files.
-
-Resources are the data clients or other services a plugin needs during a run. Configure them by name with the `resource_config` argument. Both `LocalRunner(...)` and `LocalRunner.from_definitions(...)` accept a mapping of names to `ResourceConfig` objects.
-
-For the [Parquet resource example](../../plugins/runtime/#define-an-io-resource), use its `plugin` definition and set the directory containing `observations.parquet`:
-
-```python {5-7}
-from lyra.runtime.local import LocalRunner
 from lyra.contracts.resources import ResourceConfig
+from lyra.runtime.local import LocalRunner
+from resource_example import plugin
 
+data_dir = Path("example-data").resolve()
 runner = LocalRunner.from_definitions(
     {"example": plugin},
     resource_config={
-        "shared_files": ResourceConfig(config={"directory": "/data"}),
+        "shared_files": ResourceConfig(config={"directory": data_dir}),
     },
 )
 tables = runner.run("observations").tables
 ```
 
-Pass fake resource classes through `resource_overrides` when testing. Each fake must subclass the registered resource class. The [city graph test](../../plugins/testing/#test-the-complete-graph) shows how to replace provider acquisition with a mock.
+Pass fake subclasses in `resource_overrides` when writing unit tests; see [Test the complete graph](../../plugins/testing/#test-the-complete-graph). Resources open lazily when first needed, stay shared across providers and metric functions within a run or `EvaluationSession`, and close when that run or session exits.
 
-During a run, location lookups and calculations share resources. The runner opens each resource when needed. Every node receives the same job ID and temporary directory. When the run ends, the runner closes those resources and removes the directory, including on failure.
+## Configure the local result store
 
-## Reuse results across runs
+Every successful `runner.run()`, `session.publish()`, and `runner.run_development()` saves outputs, available location inputs, descriptions, and the execution report to SQLite. The default store path is `.lyra/results.sqlite3` under your working directory; override it with a `pathlib.Path`:
 
-Lyra automatically saves required final outputs and the records, operation pairs, and selection references needed for available root location inputs for every successful managed run. It publishes the final description and complete report together in one transaction, so neither becomes available on its own. The default store is `.lyra/results.sqlite3` under the working directory. To choose another file:
-
-```python {6}
+```python {7}
 from pathlib import Path
+
 from lyra.runtime.local import LocalRunner
 
 runner = LocalRunner(
@@ -249,49 +215,23 @@ runner = LocalRunner(
 )
 ```
 
-For definitions already in memory, use the same keyword:
+**`LocalRunner` requires a `pathlib.Path` for `result_store_path`** (passing a `str` raises `AttributeError`), unlike `ResultStore.open()`, which accepts either `str` or `Path`. Both `LocalRunner(...)` and `LocalRunner.from_definitions(...)` resolve relative paths once at creation, so changing the working directory later doesn’t move the store.
 
-```python {3}
-runner = LocalRunner.from_definitions(
-    {"example": plugin},
-    result_store_path=Path("analysis/results.sqlite3"),
-)
-```
+Lyra reuses stored provider records, operation mappings, and metric outputs automatically when computation identities, declared `granularity`, and versioned `Origin.revision`s match (pass `reuse=False` to force recomputation). Changing revisions or `granularity` never deletes earlier jobs from SQLite; recreate the runner after editing plugin code. Save `result.metadata.store_path` and `result.metadata.job_id` to [reopen results and location inputs](../results/#reopen-a-local-result).
 
-Both constructors resolve default and explicit relative paths to absolute paths when you create the runner. Changing the working directory afterward doesn’t move that runner’s store.
+## Diagnose local failures
 
-During execution, Lyra creates the parent directory and initializes storage when needed. Choose a persistent writable directory outside job scratch space. SQLite also needs permission to create journal files beside the database.
+Catch the specific exception class to distinguish request validation, plugin loading, execution, and persistence errors:
 
-Both `run()` and `run_development()` save results, including empty outputs. Each call gets a fresh job ID, even on a full cache hit. Save `result.metadata.store_path` and `result.metadata.job_id` to [reopen the report or tables](../results/#reopen-a-local-result).
+| Exception | Import path | Cause |
+| --- | --- | --- |
+| `PreparationError` | `lyra.runtime.planning.preparation` | Subclass of `MetricInputError`; invalid metric, parameters, selections, or interventions before execution starts |
+| `MetricInputError` | `lyra.contracts.errors` | Base error for invalid request parameters or inputs |
+| `PluginDefinitionError` | `lyra.contracts.errors` | Invalid plugin declaration, schema, or contract |
+| `ExecutionPersistenceError` | `lyra.contracts.errors` | SQLite write or commit failed; inspect `.job_id` and `__cause__` |
+| `GraphExecutionError` | `lyra.runtime.graph_errors` | Runtime failure inside a provider, operation, resource, or metric; inspect `.node`, `.path`, `.entries`, `.target_paths`, and `__cause__` |
+| `UnresolvedLocationIDsError` | `lyra.contracts.errors` | Chained under `GraphExecutionError`; the provider couldn’t resolve one or more requested IDs |
+| `LocationAcquisitionError` | `lyra.contracts.errors` | Chained under `GraphExecutionError`; provider setup or query failed |
+| `LocationProviderContractError` | `lyra.contracts.errors` | Chained under `GraphExecutionError`; provider returned invalid rows or missing IDs |
 
-Lyra can reuse complete metric values at their [declared granularity](../../concepts/caching/).
-
-With caching enabled, Lyra reuses values when declared identities and effective inputs match. A complete cache hit skips upstream acquisition that the result no longer needs. `run_development()` follows the same policies and can reuse saved values.
-
-Changing identities or cache settings doesn’t delete saved results or reports from the [supported store](../../operate/caching/#preserve-stored-results). Recreate the runner after changing plugin definitions, and update the relevant revision when outputs change.
-
-## Diagnose a local failure
-
-Use the exception type to decide whether to correct the root request, plugin loading, or a dependency’s implementation:
-
-| Exception | Meaning |
-| --- | --- |
-| `PreparationError` (a `MetricInputError`) | The metric, parameters, or selections are invalid; execution has not started |
-| `PluginDefinitionError` | A plugin definition is invalid |
-| `ExecutionPersistenceError` | Lyra could not save required values or publish the result and report; the run returns no `RunResult` |
-| `GraphExecutionError` caused by `UnresolvedLocationIDsError` | The provider could not resolve requested IDs during execution |
-| `GraphExecutionError` caused by `LocationAcquisitionError` | Provider acquisition failed |
-| `GraphExecutionError` caused by `LocationProviderContractError` | The provider returned invalid data during execution |
-| `GraphExecutionError` | Resolution, cleanup, a handler, or a dependency failed; inspect `node`, `path`, and the chained cause |
-
-Package loading errors identify missing or inconsistent distributions, entry points, or factories. Fix those before rerunning the calculation.
-
-Import `ExecutionPersistenceError` from `lyra.contracts.errors` to handle storage failures. Inspect `job_id` to identify the attempt and `__cause__` for the underlying exception. The ID doesn’t guarantee that a report exists.
-
-If publication fails after calculation finishes, the transaction rolls back. A later run can reuse values from earlier publications. In an explicit session, retry `session.publish(result)` with the same result while the session is open.
-
-Session resources close after `runner.run()` commits. A resource close error propagates to the caller, and the publication remains in the store.
-
-Local execution returns results directly to your code. Your application decides whether to retry a failed run.
-
-To inspect [retained location inputs](../results/#read-retained-location-inputs), read `result.metadata.location_inputs` or call `store.describe_result(job_id)`. To load a particular input, call `store.read_location_input(job_id, input_name)`. Both runner methods fail if they can’t save a required input.
+When `max_parallel_metrics > 1` and multiple independent branches fail, `GraphExecutionError.entries` lists every failed invocation in deterministic order. On a failed `runner.run()` or `session.publish()`, Lyra rolls back the SQLite transaction so no partial data commits; inside an open `EvaluationSession`, you can retry `session.publish(result)` after a transient storage failure. Because `runner.run()` closes resources after committing, a resource close error propagates while the committed result stays saved in SQLite.

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -35,7 +36,7 @@ class JsonLineFormatter(logging.Formatter):
 
 def _build_log_handler(log_file: Path | None) -> logging.Handler:
     if log_file is None:
-        return logging.StreamHandler()
+        return logging.StreamHandler(sys.stdout)
 
     log_file.parent.mkdir(parents=True, exist_ok=True)
 

@@ -1,16 +1,96 @@
 ---
-title: Read and download results
-description: Read saved metadata and execution reports, download remote tables, and reopen local results.
+title: Read, download, and export results
+description: Load output DataFrames, inspect descriptions and execution reports, export GeoParquet files, and reopen local SQLite results.
 contentType: How-to
-contentPlan: use/results
-sidebar: { label: "Read And Download Results" }
+sidebar: { label: "Read, download, and export results" }
 ---
 
-Use the job ID to read saved tables, metadata, and [execution reports](../../concepts/provenance/), even after the queue record expires. Connect to the deployment with the Python client or open the SQLite file locally with `ResultStore`.
+Use a completed run’s `job_id` to load output DataFrames, read saved descriptions and [execution reports](../../concepts/provenance/), export GeoParquet files, or reopen local SQLite results. Completed results and reports stay saved in SQLite across runs and plugin updates.
 
-## Read a retained description
+## Choose a result format
 
-Pass your job ID to `client.results.describe()` with a [connected Python client](../python-client/#connect-and-inspect-a-metric). The description lists the named outputs and their schemas without loading any rows.
+Pick the method or HTTP route that matches the format you need for single-metric or named-target runs:
+
+| Need | Python client (`LyraClient`) | HTTP API | Local (`ResultStore`) |
+| --- | --- | --- | --- |
+| All outputs as DataFrames | `client.results.tables(job_id, target=...)` | `GET /results/{job_id}` and `/tables/download` | `store.read_result(job_id, target=...)` |
+| One output as DataFrame or Arrow | `client.results.table(job_id, name, target=...)` or `download_table(...)` | `GET /results/{job_id}/tables/download?output_name=...` | `store.read_table(job_id, name, target=...)` |
+| Complete terminal JSON result | `client.results.get(job_id)` or `download(job_id, path)` | `GET /jobs/{job_id}/result` or `/result/download` | Use `read_result()` |
+| Bounded summary and preview | `client.results.inspect(job_id)` | `GET /jobs/{job_id}/result/inspection` | Use `describe()` |
+| Output and input schemas | `client.results.describe(job_id)` | `GET /results/{job_id}` | `store.describe(job_id, target=...)` or `describe_job(job_id)` |
+| Execution report | `client.reports.get(job_id)`, `inspect()`, or `download()` | `GET /executions/{job_id}/report/download` or `/inspection` | `store.read_report(job_id)` |
+| Saved location input | `client.results.location_input(job_id, name, target=...)` | `GET /results/{job_id}/location-inputs/download?input_name=...` | `store.read_location_input(job_id, name, target=...)` |
+| GeoParquet with metadata | `client.results.export_geoparquet(...)` | Export via client or GeoPandas | `store.export_geoparquet(...)` |
+
+Install only the extras your workflow needs:
+
+- **`lyra[client]`**: submit jobs, download JSON, and save raw Arrow IPC streams
+- **`lyra[client,tables]`**: adds pandas, GeoPandas, and PyArrow to decode Arrow streams into DataFrames
+- **`lyra[client,data]`**: adds `pyogrio` on top of `lyra[client,tables]` for GeoParquet and other GIS formats
+- **`lyra[runtime]`**: includes `lyra[data]` plus local execution and `ResultStore` access
+
+For jobs submitted with named `targets={...}`, pass `target="exact_name"` to every table, location-input, and export call, even when the job has only one named target. Omit `target` for single-metric jobs. With `AsyncLyraClient`, `await` each remote call.
+
+## Read output tables as DataFrames
+
+Load all outputs for a completed job as pandas DataFrames or GeoPandas GeoDataFrames inside a [connected Python client](../python-client/):
+
+```python {1,4-5}
+tables = client.results.tables(job_id)
+print(tables["maintenance"].head())
+
+single = client.results.table(job_id, "maintenance")
+client.results.download_table(job_id, "maintenance", "maintenance.arrow")
+```
+
+For a named-target job, pass the target name to load its tables:
+
+```python
+target_tables = client.results.tables(job_id, target="threshold_50")
+print(target_tables["maintenance"])
+```
+
+`client.results.tables()` checks job status once, verifies the saved description, and downloads one Arrow IPC stream per output. Nonspatial outputs decode to pandas DataFrames; spatial outputs decode to GeoPandas GeoDataFrames with their original CRS, declared nullable types, and distinct missing vs. empty geometries. Empty tables preserve their full schema and CRS.
+
+`download_table()` needs only `lyra[client]` and writes an Arrow IPC stream regardless of filename extension. Open a saved stream directly with PyArrow or GeoPandas:
+
+```python {6,10}
+import geopandas as gpd
+import pyarrow as pa
+
+with open("maintenance.arrow", "rb") as source:
+    with pa.ipc.open_stream(source) as reader:
+        maintenance = reader.read_all().to_pandas()
+
+with open("inspection_points.arrow", "rb") as source:
+    with pa.ipc.open_stream(source) as reader:
+        points = gpd.GeoDataFrame.from_arrow(reader.read_all())
+```
+
+### Preview or download complete JSON
+
+Call `client.results.inspect(job_id)` or `GET /jobs/{job_id}/result/inspection` to preview row counts, column summaries, up to five preview rows across all outputs, compact provenance, and a relative `download` path without transferring full tables.
+
+Call `client.results.get(job_id)` or `client.results.download(job_id, "result.json")` (HTTP `GET /jobs/{job_id}/result` or `/result/download`) for the complete JSON result. Spatial outputs in JSON use WGS84 GeoJSON; use Arrow or `client.results.table()` to keep the original CRS.
+
+Read these top-level fields on a complete terminal JSON result:
+
+| Field | Value |
+| --- | --- |
+| `kind` | `"table"` (single metric), `"targets"` (named targets), or `"failed"` |
+| `job_id` | 32-character lowercase hexadecimal job ID |
+| `status` | `"succeeded"` or `"failed"` |
+| `outputs` | Present when `kind="table"`; maps output names to row arrays or GeoJSON FeatureCollections |
+| `output_metadata` | Present when `kind="table"`; schema declarations for each output |
+| `targets` | Present when `kind="targets"`; maps each target name to its `outputs` and `output_metadata` |
+| `error` | Present when `kind="failed"`; structured execution error details |
+| `provenance` | Accepted submission plan and execution observations |
+
+## Read descriptions and execution reports
+
+Fetch schemas and provenance by `job_id` without downloading table rows or rerunning any calculation.
+
+Call `client.results.describe(job_id)` (HTTP `GET /results/{job_id}`) to inspect output schemas, resolved parameters (including defaults), provider ownership (`owner_scope`), and location inputs:
 
 ```python {1}
 description = client.results.describe(job_id)
@@ -19,159 +99,99 @@ for name, output in description.outputs.items():
     print(name, output.table_schema, output.owner_scope)
 ```
 
-Read these fields on the returned [`ResultDescription`](../../api/lyra/contracts/results/):
+For single-metric jobs, `describe()` returns a [`ResultDescription`](../../api/lyra/contracts/results/). For named-target jobs, it returns a [`NamedJobDescription`](../../api/lyra/contracts/results/) whose `targets` mapping holds one `ResultDescription` per target name. In Model Context Protocol (MCP), `lyra_describe_result` switches to a preview with an authenticated `download_url` when the response exceeds 64&nbsp;KB.
 
-- `job_id`: identifies the saved result and its execution report
-- `metric_name`: identifies the requested calculation
-- `parameters`: records effective parameter values, including defaults
-- `outputs`: maps each output name to its scope, schema, and provider ownership
+### Read an execution report
 
-With `AsyncLyraClient`, use `await client.results.describe(job_id)`. Both clients fetch the complete metadata in one GET.
-
-You can still read the description after queue expiry or plugin changes while the store retains the result. Editing the returned model leaves the saved metadata intact.
-
-### Inspect a description over HTTP
-
-Send an authenticated `GET /results/{job_id}` to receive the complete description as JSON. The response includes the schema, availability, provider scope, and applicable source scope of each retained location input.
-
-The MCP tool `lyra_describe_result` returns a preview when its response would exceed 64 KiB. Follow its `download_url` with the same agent Bearer credential to fetch this HTTP endpoint under the deployment’s public path prefix.
-
-Handle lookup failures using the HTTP status and error code.
-
-| Code | HTTP status | Meaning |
-| --- | --- | --- |
-| `result_not_found` | `404` | No result exists for this job ID |
-| `result_integrity_error` | `500` | Required metadata or relationships are damaged |
-
-Python clients raise the corresponding [result lookup exceptions](#handle-lookup-failures). Each exception identifies the requested `job_id` and sets `output_name=None` and `input_name=None` for this whole-result lookup.
-
-## Read a retained table
-
-Use an output name from `description.outputs` with the saved `job_id`. Install `lyra[client,tables]` to reconstruct native pandas and GeoPandas tables from Arrow:
+Use `client.reports` to retrieve the complete [`ExecutionReport`](../../api/lyra/contracts/reports/) for single-metric jobs or [`NamedExecutionReport`](../../api/lyra/contracts/reports/) (with `.targets`, `.requests`, and `.for_target(name)`) for named jobs:
 
 ```python
-maintenance = client.results.table(job_id, "maintenance")
-client.results.download_table(job_id, "maintenance", "maintenance.arrow")
-
-print(maintenance)
-```
-
-Run these calls inside your client context. With `AsyncLyraClient`, await each call. These lookups remain available after queue expiry and plugin registration changes while the retained store is available.
-
-`table()` returns an independent DataFrame or GeoDataFrame with declared columns and nullable string, integer, float, and boolean types. Spatial tables keep active `geometry` in the native CRS, including empty and all-null outputs. Missing geometry and empty geometry remain distinct. You can use the frame after closing the client. Editing its values, columns, geometry, CRS, or attributes cannot change stored data, another read, or the separate description.
-
-Read provider ownership from `description.outputs[name].owner_scope`. Equal location IDs from different provider scopes or revisions identify different data. Frame attributes do not establish that ownership.
-
-### Save and open an Arrow stream
-
-Install `lyra[client]` and create the destination directory before calling `download_table(job_id, output_name, path)`. The client streams the Arrow bytes to disk and replaces the destination when the download finishes. It returns `None`. If the download fails or you cancel it, the client removes the temporary file and preserves any existing destination.
-
-The file always contains an Arrow IPC stream, regardless of its filename extension. With `lyra[data]`, open a nonspatial table using an ordinary PyArrow reader:
-
-```python
-import pyarrow as pa
-
-with open("maintenance.arrow", "rb") as source:
-    with pa.ipc.open_stream(source) as reader:
-        maintenance = reader.read_all().to_pandas()
-```
-
-For a spatial output, use GeoPandas to restore geometry and CRS from the stream metadata:
-
-```python
-import geopandas as gpd
-
-with open("inspection_points.arrow", "rb") as source:
-    with pa.ipc.open_stream(source) as reader:
-        points = gpd.GeoDataFrame.from_arrow(reader.read_all())
-```
-
-Both methods use the authenticated [Arrow download endpoint](../rest-api/#download-a-retained-table). [Lookup errors](#handle-lookup-failures) identify the job ID and output name. Transport failures, unexpected content types, and malformed table responses raise `DownloadError`.
-
-## Read an execution report
-
-Save `job_id` from submission. With a [connected Python client](../python-client/#connect-and-inspect-a-metric), choose how to read the report:
-
-```python {1-3}
 report = client.reports.get(job_id)
 inspection = client.reports.inspect(job_id)
 client.reports.download(job_id, "report.json")
 ```
 
-Call `get()` for the complete [`ExecutionReport`](../../api/lyra/contracts/reports/), `inspect()` for a bounded response, or `download()` to save JSON. Use `await` for each operation with `AsyncLyraClient`.
+Call `reports.get()` whenever you want the complete validated report. Call `reports.inspect()` for a bounded response within 64&nbsp;KB: when `inspection.kind == "complete"`, read `inspection.report`; when `inspection.kind == "preview"`, `inspection.omitted` is `["report"]` and `inspection.download_url` points to the full JSON download under your deployment’s public base URL.
 
-These methods work after queue expiry or plugin changes, while the retained store remains available. They don’t load output tables or rerun the calculation. You can use returned models after closing the client; editing them doesn’t change later reads.
+The matching HTTP routes require your agent key:
 
-Use the report to inspect these saved execution details:
+- **`GET /executions/{job_id}/report/inspection`**: returns a complete report or a fixed preview (HTTP 200) within 64&nbsp;KB
+- **`GET /executions/{job_id}/report/download`**: returns the full report as `application/json` with no size limit
 
-- Your normalized request and effective parameters, including defaults and nulls
-- Input and parameter bindings, provider scopes, and revisions
-- Observed execution outcomes, including reuse and skipped work
+In a full JSON job result, `provenance.accepted` mirrors the submission shape: read `provenance.accepted.plan.request` for single-metric jobs or `provenance.accepted.targets[name].request` for named-target jobs. `provenance.execution` contains resolved input summaries and node outcomes, or `null` before execution starts. Read [Execution reports and provenance](../../concepts/provenance/) to interpret node outcomes and cache reuse.
 
-### Choose an inspection or complete download
+## Read location inputs and export GeoParquet
 
-Read `inspection.kind` to decide whether you need a download. When it equals `"complete"`, read the entire report from `inspection.report`.
+Retrieve the exact spatial inputs a run consumed, and export spatial outputs or inputs to GeoParquet files with embedded Lyra metadata.
 
-When the encoded report exceeds the inspection limit, Lyra returns these preview fields:
+Choose an `input_name` from `description.location_inputs` (or `description.targets[name].location_inputs` for a named job) to inspect the saved selection without querying any provider again:
 
-| Field | Value |
-| --- | --- |
-| `kind` | `"preview"` |
-| `job_id` | The saved job ID |
-| `metric` | The root metric’s name |
-| `status` | `"succeeded"` |
-| `omitted` | `["report"]` |
-| `download_url` | Absolute URL for the complete report; requires your agent credential |
+```python title="read_location_input.py" {3-4}
+description = client.results.describe(job_id)
+input_description = description.location_inputs[input_name]
+frame = client.results.location_input(job_id, input_name)
+client.results.download_location_input(job_id, input_name, "input.arrow")
+```
 
-Large parameters and large graphs produce the same preview. Lyra omits the entire report from the inspection and preserves it in the download. Call `reports.get(job_id)` whenever you need the complete report, regardless of the inspection’s `kind`.
+Direct inputs (`kind="provider"`) hold unique provider records, including any added intervention records that the run selected. Operation-derived inputs (`kind="correspondence"`) hold immediate `(source_location_id, location_id)` pairs with the target’s attributes and geometry, so a target selected by two sources appears twice; read `source_scope` and `provider_scope` to identify both datasets. To see every submitted intervention, read `report.request.interventions`.
 
-For HTTP access, use these endpoints relative to your deployment’s public API base URL:
+Check `input_description.availability` before loading rows:
 
-| Endpoint | Response |
-| --- | --- |
-| `GET /executions/{job_id}/report/inspection` | Complete inspection or fixed preview, both HTTP `200`, within 65,536 encoded bytes |
-| `GET /executions/{job_id}/report/download` | Complete report as `application/json`, without an inspection wrapper or size limit |
+- **`available`**: returns the complete saved selection, including a typed empty GeoDataFrame for a zero-row selection
+- **`not_materialized`**: raises `LocationInputUnavailableError` because execution skipped the input (for example, an unused reference input on a skipped metric)
 
-Authenticate both endpoints with your agent Bearer credential. Use the same credential when following `download_url`; the URL includes your deployment’s public path prefix.
+### Export spatial tables to GeoParquet
 
-Create the destination’s parent directory before calling `reports.download()`. The method returns `None` and replaces an existing file only after the download finishes and its resources close successfully. If the download fails or you cancel it, the client removes the temporary file and preserves your original destination.
+Install `lyra[client,data]` (or `lyra[runtime]` locally) to export a spatial output or location input as GeoParquet with its Lyra description embedded in `attrs["lyra"]`. Set `LYRA_SERVER`, `LYRA_AGENT_API_KEY`, and `LYRA_JOB_ID`, then export one spatial output and one location input:
 
-### Handle report lookup failures
+```python title="export_geoparquet.py" {10-15}
+import os
 
-Check the error code when either HTTP endpoint fails. Each error identifies the requested `job_id`:
+from lyra.api import LyraClient
 
-| Code | HTTP status | Meaning |
-| --- | --- | --- |
-| `report_not_found` | `404` | No retained report matches the job ID |
-| `report_integrity_error` | `500` | The retained report or its required relationships are damaged |
+job_id = os.environ["LYRA_JOB_ID"]
+with LyraClient(
+    os.environ["LYRA_SERVER"],
+    agent_api_key=os.environ["LYRA_AGENT_API_KEY"],
+) as client:
+    client.results.export_geoparquet(job_id, "inspection_points", "output.parquet")
+    client.results.export_location_input_geoparquet(job_id, "streets", "input.parquet")
+```
 
-Python raises the corresponding [lookup exception](#handle-lookup-failures). A missing required final result description causes an integrity error. Reports remain valid when they describe intermediate results that execution didn’t need to store.
+`export_geoparquet()` requires a spatial table with an active geometry column and raises `ValueError` on nonspatial tables such as `maintenance`. Pass `target="name"` for named-target jobs. For local SQLite stores, call `store.export_geoparquet(...)` and `store.export_location_input_geoparquet(...)` on `ResultStore`; with `AsyncLyraClient`, `await` both calls.
 
-## Inspect before downloading
+Open the exported files with GeoPandas and inspect the embedded metadata and originating `job_id`:
 
-Use `client.results.inspect(job_id)` or `GET /jobs/{job_id}/result/inspection` to read summaries without downloading the complete tables. For a successful job, inspection includes:
+```python title="read_export.py" {4-5,9}
+import geopandas as gpd
 
-- Output declarations and row counts
-- The durable `job_id`
-- Numeric summaries and preview rows
-- Compact [provenance](../../concepts/provenance/): a summary of the request and execution identity
+output = gpd.read_parquet("output.parquet")
+metadata = output.attrs["lyra"]
+selected = metadata["description"]
+print(metadata["job_id"], selected["table_schema"], output.crs)
 
-Use the relative path in `download` to fetch the full result. Truncation fields describe what inspection omits. The saved report stays complete, and both HTTP and Model Context Protocol (MCP) inspections include the job ID.
+locations = gpd.read_parquet("input.parquet")
+input_description = locations.attrs["lyra"]["description"]
+print(input_description["kind"], input_description["provider_scope"])
+```
 
-Both clients validate that the job ID contains exactly 32 lowercase hexadecimal characters before sending a request.
+Pass `metadata["job_id"]` back to `client.results.describe()` / `client.reports.get()` (or `ResultStore`) to fetch the full description and report for an exported file. To save edited frames or convert to GeoPackage or Shapefile, clear `attrs` first because it describes the unmodified Lyra output:
 
-For HTTP requests, use the links from the submission response or insert the job ID directly into the route.
+```python {3-5}
+output = gpd.read_parquet("output.parquet").to_crs(4326)
+output.attrs.clear()
+output.to_parquet("edited.parquet", index=False)
+output.to_file("points.gpkg", layer="points", driver="GPKG", index=False)
+output.to_file("points.shp", driver="ESRI Shapefile", index=False)
+```
+
+Read [Native tables and GeoParquet exports](../../reference/location-artifacts/) for the full metadata contract.
 
 ## Reopen a local result
 
-Keep these values together after a [local run](../local-execution/):
+Keep `result.metadata.store_path` and `result.metadata.job_id` from a [local run](../local-execution/) to reopen saved tables, location inputs, descriptions, and reports from SQLite without loading any plugins.
 
-| Value | Purpose |
-| --- | --- |
-| `result.metadata.store_path` | Resolved path to the SQLite file |
-| `result.metadata.job_id` | Identifies that execution’s saved final result |
-
-Install `lyra[runtime]` and the [city plugin](../local-execution/#load-an-installed-plugin) to use the bundled street data. Save the following snippets as `reopen_result.py`. Run the same request twice and keep the first run’s store path and job ID.
+Install `lyra[runtime]` and the [city plugin](../local-execution/#load-an-installed-plugin), then save these two blocks as `reopen_result.py`. Every run receives a fresh `job_id`, even on a cache hit:
 
 ```python title="reopen_result.py" {7-9}
 from lyra.runtime.local import LocalRunner
@@ -185,221 +205,59 @@ job_id = first.metadata.job_id
 assert job_id != second.metadata.job_id
 ```
 
-Each run receives a fresh job ID, even when it reuses stored values. Open the store read-only to retrieve the report, all outputs, or one named table:
+Open the SQLite file read-only with `ResultStore.open()` to read the description, report, tables, and location inputs:
 
-```python title="reopen_result.py" {4-7}
+```python title="reopen_result.py" {4-8}
 from lyra.runtime.results import ResultStore
 
 with ResultStore.open(store_path) as store:
-    description = store.describe_result(job_id)
+    description = store.describe(job_id)
     report = store.read_report(job_id)
     restored = store.read_result(job_id)
     maintenance = store.read_table(job_id, "maintenance")
+    streets = store.read_location_input(job_id, "streets")
 
 print(maintenance)
-print(restored.metadata.parameters)
+print(streets.geometry)
 assert restored.metadata.job_id == job_id
 assert restored.report == report
 assert description.outputs == restored.metadata.outputs
 ```
 
-Run `uv run python reopen_result.py`. To reopen the result in another process, supply the saved path and job ID. That process needs `lyra[runtime]` and access to the SQLite file.
+Run `uv run python reopen_result.py`. Choose the `ResultStore` method that matches what you need:
 
-Choose the read method for the data you need:
+- **`store.describe(job_id, target=...)`**: returns one `ResultDescription` without loading tables or reports
+- **`store.describe_job(job_id)`**: returns a `ResultDescription` for single-metric runs or a `NamedJobDescription` for named runs
+- **`store.read_report(job_id)`**: returns the complete `ExecutionReport` or `NamedExecutionReport`
+- **`store.read_result(job_id, target=...)`**: loads all output tables, metadata, and the report into a `RunResult`
+- **`store.read_table(job_id, output_name, target=...)`**: loads one output DataFrame or GeoDataFrame
+- **`store.read_location_input(job_id, input_name, target=...)`**: loads one saved location input GeoDataFrame
 
-- `describe_result()` (also `describe()`): complete `ResultDescription`, with no inspection limit or table or report-body reads
-- `read_report()`: complete `ExecutionReport`, without loading output tables
-- `read_result()`: all named tables, metadata, and the complete report attached as `.report`
-- `read_table()`: one named output DataFrame or GeoDataFrame
-- `read_location_input()`: one named root location input as an independent GeoDataFrame
+Exiting the `with` block closes SQLite connections while leaving returned objects usable. Calling a method on a closed `ResultStore` raises `RuntimeError`, and opening a missing path raises `FileNotFoundError` without creating a database file.
 
-The metadata describes the metric, effective parameters, output schemas and ownership, and saved addresses. Table-reading methods reconstruct declared types and the CRS, including empty and all-null columns.
+## Understand row identity, durability, and errors
 
-Leaving the context closes the reader’s connections, but you can still use the returned values. Editing them, including nested report fields, doesn’t change saved values or later reads. Field access doesn’t copy them again.
+Align joined data with declared identifier columns rather than pandas indices, rely on atomic file writes for downloads, and handle lookup exceptions using `lyra.contracts.errors`.
 
-Reading through a closed reader raises `RuntimeError`. Opening a missing file raises `FileNotFoundError` without creating a store.
+Every returned DataFrame has a fresh `RangeIndex`, and Lyra does not guarantee row order across reads. Join rows by the plugin’s identifier columns (`(location_id, row_key)` within `owner_scope` for [location-scoped outputs](../../plugins/outputs/#declare-location-ownership)) and sort explicitly when display order matters. Because [canonical selection](../../concepts/graphs/#convert-accepted-public-selections) preserves the metric’s row granularity, selecting blocks for a street metric still returns street rows.
 
-Two jobs can reuse the same rows and still have different reports. Read the [execution observations](#inspect-execution-provenance) to see which handlers ran.
+Returned DataFrames, descriptions, and reports are detached copies: editing values, geometry, CRS, or attributes never alters saved SQLite rows or later reads. Completed jobs, outputs, descriptions, and reports remain saved in SQLite across code and revision updates; changing revisions or `granularity` never deletes existing jobs.
+
+:::note[Atomic file writes]
+Create the destination parent directory before calling `download_table()`, `download_location_input()`, `reports.download()`, `export_geoparquet()`, or `export_location_input_geoparquet()`. Each method writes to a temporary file in the destination directory, atomically replaces the target file only after writing succeeds, returns `None`, and deletes the temporary file on error or cancellation while leaving any existing destination intact.
+:::
 
 ### Handle lookup failures
 
-Import these exceptions from `lyra.contracts.errors`:
-
-| Exception | Meaning |
-| --- | --- |
-| `ResultNotFoundError` | The store has no result for that job ID or no output with that name |
-| `ResultIntegrityError` | Required retained data or relationships are damaged |
-
-Both result exceptions include `job_id` and `output_name`. For a whole-result read, `output_name` is `None`. Report lookups also identify the job in each exception.
-
-| Exception | Meaning |
-| --- | --- |
-| `ReportNotFoundError` | A valid job ID has no retained report in this store |
-| `ReportIntegrityError` | The retained report or its required relationships are damaged |
-
-All four exceptions inherit from `ResultAccessError`. Use their attributes to identify the job and, for table lookups, the selected output.
-
-If a saved result lacks its required report, reading the result raises `ResultIntegrityError`. If no run published a report for the job ID, reading the report raises `ReportNotFoundError`.
-
-Lookup doesn’t repair missing data or rerun a calculation. Reports can describe intermediates that execution didn’t need to store. Report-only reads check descriptive relationships without loading every stored table; table reads check the data they need.
-
-## Read retained location inputs
-
-Choose an input from `description.location_inputs`. It lists each named `LocationDependency` of the requested metric, including reference inputs and inputs from operations. Read input tables separately from the metric outputs in `RunResult.tables`.
-
-When you read or export an available input, Lyra returns the saved selection, including any added records the calculation selected. Retrieval uses the saved values without querying the provider again. To see every submitted change, including additions outside the selection and all removal IDs, read `report.request.interventions`.
-
-For the city result above, inspect and read the `streets` input:
-
-```python title="reopen_result.py"
-with ResultStore.open(store_path) as store:
-    input_description = store.describe_result(job_id).location_inputs["streets"]
-    streets = store.read_location_input(job_id, "streets")
-
-print(input_description.provider_scope)
-print(streets.geometry)
-```
-
-Inspect the description for column units and provider scopes, including revisions and origin descriptions. Read the GeoDataFrame for the saved rows, nullable types, and CRS. Both remain available after queue expiry or plugin changes. Editing either leaves the stored data intact.
-
-An input includes its complete selection. If the run reuses A and B and computes C, the primary input contains all three. A shared reference selection appears once.
-
-For a correspondence, each (`source_location_id`, `location_id`) pair has the target’s attributes and geometry. A target selected by two sources appears twice. For a route from A through P to T, the input retains the final P to T pairs.
-
-Read `source_scope` for P and `provider_scope` for T. The scope distinguishes records with the same ID across providers or revisions. Input tables have no metric `row_key` or output ownership.
-
-Check `availability` before reading:
-
-| State | Read behavior |
-| --- | --- |
-| `available` | Returns the complete input, including a typed empty frame for a known empty selection or completed zero-match operation |
-| `not_materialized` | Raises `LocationInputUnavailableError`; execution skipped work without a complete retained binding |
-
-An empty output can have nonempty inputs. If the run skips a metric with an empty primary input, its independent reference input may be unavailable. Later runs preserve that published state.
-
-Missing data for an available input raises `ResultIntegrityError`. An unknown input name raises `ResultNotFoundError`. Both errors include `job_id`, `input_name`, and `output_name=None`.
-
-### Read the same input remotely
-
-Choose an `input_name` from the saved description. With the same job ID, you can read the input as a GeoDataFrame or download Arrow bytes.
-
-```python title="read_location_input.py"
-description = client.results.describe(job_id)
-input_description = description.location_inputs[input_name]
-frame = client.results.location_input(job_id, input_name)
-client.results.download_location_input(job_id, input_name, "input.arrow")
-```
-
-With `AsyncLyraClient`, await each call. Downloads accept a string or `Path` and return `None`. Create the parent directory first. The client replaces the destination only after a successful download.
-
-The Arrow stream preserves nullable types, CRS, and GeoArrow WKB geometry. Even an empty input retains the declared schema.
-
-
-| Access | Description or input operation |
-| --- | --- |
-| HTTP description | `GET /results/{job_id}` |
-| HTTP Arrow | `GET /results/{job_id}/location-inputs/download?input_name={input_name}` |
-| MCP description | `lyra_describe_result(job_id)` |
-| MCP Arrow link | `lyra_download_location_input(job_id, input_name)` |
-
-Use the agent Bearer credential for HTTP reads and downloads. Arrow responses use `application/vnd.apache.arrow.stream`.
-
-For error codes, see the [REST guide](../rest-api/) or [MCP guide](../mcp/).
-
-## Retrieve tables in Python
-
-Install `lyra[client,tables]` to retrieve remote tables. Pass the job ID to your connected client:
-
-```python
-tables = client.result_tables(job_id)
-table = tables["maintenance"]
-print(table.head())
-```
-
-`client.results.tables(job_id)` is equivalent. Both methods return a dictionary, including for a single output. Await either method when using an async client. The client checks job status once. Queued or running jobs raise `JobNotReadyError`, failed jobs raise `MetricRunError`, and an unknown job ID returns HTTP 404.
-
-Ordinary outputs become pandas DataFrames; spatial outputs become GeoPandas GeoDataFrames. After observing success, the client verifies the retained description and downloads one Arrow stream per output. Each frame has the same logical dtypes, geometry, and CRS as a call to `results.table(job_id, output_name)`, including for typed empty tables. The downloads can finish after the queue record expires.
-
-Returned tables have fresh positional indices. Align rows with declared identifier columns and sort explicitly for presentation; storage and retrieval promise no implicit row order.
-
-## Save the complete JSON result
-
-Save a successful job’s complete result to a local file with the download method:
-
-```python
-client.results.download(job_id, "result.json")
-```
-
-The HTTP equivalent is `GET /jobs/{job_id}/result/download`, using the agent Bearer credential. The client checks the HTTP response status before opening the destination file.
-
-The successful download contains the same full JSON object as `GET /jobs/{job_id}/result`:
-
-| Field | Meaning |
-| --- | --- |
-| `job_id` | Job ID from submission |
-| `outputs` | Output names mapped to record arrays or GeoJSON FeatureCollections |
-| `output_metadata` | The declarations that describe those outputs |
-| `provenance` | The accepted request and transient execution observations |
-
-Empty ordinary outputs are empty arrays. Empty spatial outputs have an empty `features` array. Missing cells become null. Temporal and categorical concepts use the strings or numbers declared by the plugin.
-
-## Inspect execution provenance
-
-Read full `provenance` from the result or download. Use these fields to compare your request with the execution:
-
-| Field | What to inspect |
-| --- | --- |
-| `provenance.accepted.plan.request` | Your validated location selections and the requested metric’s parameters after defaults and validation |
-| `provenance.accepted.plan.request.parameters` | Effective parameter values, including defaults |
-| `provenance.execution` | Resolved input summaries and node outcomes from the execution attempt; `null` if execution has not started |
-
-A planned dependency can reuse a cached result without running its handler. Read [execution reports and provenance](../../concepts/provenance/) to interpret reuse and failures. For local success, inspect `result.report`; use `runner.inspect()` for diagnostics from the latest attempt.
-
-Use `client.results.describe(job_id)` for saved output metadata or `client.reports.get(job_id)` for the complete report. Both methods accept the job ID you received at submission.
-
-## Understand row identity
-
-When joining results to other data, use the producing plugin’s identifier columns. Its row counts and identifiers can differ from the features in your original request.
-
-[Location-scoped outputs](../../plugins/outputs/#declare-location-ownership) use `(location_id, row_key)` within their owning provider scope. Unpartitioned outputs can contain equal-valued duplicate rows. Store any meaningful sequence in an explicit column.
-
-[Canonical selection](../../concepts/selection/) preserves what each output row represents. For example, a tract metric selected through a state still returns tract rows. Your selected IDs do not automatically identify output rows. Your plugin or application must explicitly aggregate, join, or align data when needed.
-
-## Understand spatial results
-
-The full job result from `client.results.get(job_id)` represents spatial outputs as GeoJSON in the World Geodetic System 1984 (WGS84).
-
-Use `client.results.table(job_id, output_name)` for one output or `client.results.tables(job_id)` for all outputs. Both decode Arrow streams with the stored column types, native coordinates, and CRS. Returned frames have fresh positional indices, and empty spatial outputs retain their schema and CRS. You can also [save and open an Arrow stream](#save-and-open-an-arrow-stream).
-
-For an AI assistant, use [`lyra_download_table`](../mcp/#download-a-retained-table) to get the table’s download address. Fetch that address with your agent Bearer credential.
-
-Request provenance records your submitted ID selections. The provider declares the CRS it uses during resolution.
-
-[Local execution](../local-execution/) returns native GeoDataFrames with declared data types, a fresh `RangeIndex`, and their original CRS. Server serialization leaves the worker’s native graph table unchanged.
-
-## Keep access after queue expiry
-
-Save the deployment address and `job_id` at submission. Terminal job status and downloads remain available from SQLite after queue expiry.
-
-To [reconnect with the job ID](../python-client/#reconnect-with-the-job-id), use `client.results.describe(job_id)` for metadata. Pass the same ID and an output name to `client.results.table()` or `client.results.download_table()`. These methods read the [shared SQLite store](../../operate/caching/).
-
-With access to the SQLite file, you can also [reopen the report and tables locally](#reopen-a-local-result). Use the same job ID for each lookup.
-
-Changed keys and cache policies don’t delete saved records. Retention applies within a [supported store](../../operate/caching/#preserve-stored-results); incompatible schema changes can require an explicit development-store reset. A reset removes the store’s contents.
-
-A job-status lookup returns HTTP 404 for an unknown job ID. A job-result lookup returns HTTP 500 with `invalid_job_result` if required stored data is corrupt, inconsistent, or missing.
-
-Repeated downloads cannot recover missing retained data. A new submission creates another job, which may reuse cached calculations.
-
-MCP previews contain only a bounded sample. Use the authenticated [download handoff](../mcp/#4-download-the-complete-result) to obtain the full result.
-
-## Export retained spatial selections
-
-Export a retained spatial output or location input through `ResultStore` or `client.results`. Choose the method for your selection:
-
-- `export_geoparquet(job_id, output_name, path)` for a named spatial output
-- `export_location_input_geoparquet(job_id, input_name, path)` for a direct provider or correspondence input
-
-Await either method with the async client. Known empty spatial selections retain their schema and scopes. Unavailable inputs raise `LocationInputUnavailableError`; nonspatial outputs raise `ValueError`.
-
-See [export spatial tables to GIS files](../location-exports/) for examples using local destinations and retained originals. The guide also covers GeoPandas writes for edited frames and other formats.
+All six subclasses of `ResultAccessError` live in **`lyra.contracts.errors`** (not `lyra.api`). Both `ResultStore` and remote Python clients raise these exceptions with structured attributes (`job_id`, `target`, `output_name`, `input_name`):
+
+| Exception (`lyra.contracts.errors`) | HTTP status and code | Cause |
+| --- | --- | --- |
+| `ResultNotFoundError` | HTTP 404 `result_not_found` | No saved result, target, output, or location input matches |
+| `TargetSelectionError` | HTTP 422 `invalid_target_selection` | Subclass of `ResultNotFoundError`; you supplied `target` for a single-metric job or omitted it for a named job |
+| `ResultIntegrityError` | HTTP 500 `result_integrity_error` | Required stored result data or relationships are missing or corrupt |
+| `LocationInputUnavailableError` | HTTP 409 `location_input_unavailable` | Input has `availability="not_materialized"` |
+| `ReportNotFoundError` | HTTP 404 `report_not_found` | No saved execution report matches the job ID |
+| `ReportIntegrityError` | HTTP 500 `report_integrity_error` | Required stored report data or relationships are missing or corrupt |
+
+Job-level endpoints (`GET /jobs/{job_id}`, `/result`, `/result/inspection`, and `/result/download`) validate that `job_id` has 32 lowercase hexadecimal characters before lookup. Unknown job IDs return HTTP 404 (raising `DownloadError` in Python clients). Damaged SQLite terminal metadata or missing stored outputs return HTTP 500 with `detail.code: "invalid_job_result"` and `retryable: false`, raising `ServiceUnavailableError` (`retryable=False`) in Python clients.

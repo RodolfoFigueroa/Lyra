@@ -1,16 +1,15 @@
 [
   {
-    "label": "Start Here",
+    "label": "Start here",
     "items": [
       "index",
-      "start/choose-execution",
       "start/installation",
       "start/local",
       "quickstart"
     ]
   },
   {
-    "label": "Run Metrics",
+    "label": "Run metrics",
     "items": [
       "use/local-execution",
       "use/python-client",
@@ -18,78 +17,66 @@
       "use/mcp",
       "use/spatial-inputs",
       "use/jobs",
-      "use/results",
-      "use/location-exports"
+      "use/results"
     ]
   },
   {
-    "label": "Build Plugins",
+    "label": "Build plugins",
     "items": [
       "plugins/index",
       {
-        "label": "Build A City Plugin",
+        "label": "Build a city plugin",
         "items": [
           "plugins/tutorial/index",
           "plugins/tutorial/first-metric",
           "plugins/tutorial/select-streets",
           "plugins/tutorial/parameters",
           "plugins/tutorial/dependencies",
-          "plugins/tutorial/blocks",
           "plugins/tutorial/canonical",
-          "plugins/tutorial/testing",
-          "plugins/tutorial/package"
+          "plugins/tutorial/blocks",
+          "plugins/tutorial/test-and-package"
         ]
       },
       {
-        "label": "Define Calculations",
+        "label": "Define calculations",
         "items": [
           "plugins/authoring",
-          "plugins/outputs",
-          "plugins/metrics",
-          "plugins/descriptions"
+          "plugins/outputs"
         ]
       },
       {
-        "label": "Compose Graphs",
+        "label": "Compose graphs",
         "items": [
           "plugins/dependencies",
-          "plugins/location-example",
-          "plugins/location-operations",
-          "plugins/canonical-selection"
+          "plugins/location-operations"
         ]
       },
       {
-        "label": "Access Data",
+        "label": "Access data",
         "items": [
           "plugins/location-providers",
           "plugins/resources",
-          "plugins/runtime",
           "plugins/earth-engine"
         ]
       },
       {
-        "label": "Develop And Deliver",
+        "label": "Test and ship",
         "items": [
           "plugins/testing",
           "plugins/development",
-          "plugins/quickstart",
-          "plugins/publish-and-debug",
+          "plugins/packaging",
           "plugins/agent-assisted-authoring"
         ]
       }
     ]
   },
   {
-    "label": "Deploy and Operate",
+    "label": "Deploy and operate",
     "items": [
-      "operate/requirements",
       "operate/deployment",
       "operate/configuration",
-      "operate/resources",
-      "operate/caching",
       "operate/plugins",
-      "operate/runbook",
-      "operate/admin-cli",
+      "operate/monitoring",
       "operate/updates",
       "operate/troubleshooting"
     ]
@@ -97,14 +84,11 @@
   {
     "label": "Understand Lyra",
     "items": [
-      "concepts/model",
-      "concepts/identity",
-      "concepts/selection",
+      "concepts/how-lyra-works",
       "concepts/graphs",
-      "concepts/caching",
-      "concepts/provenance",
       "concepts/lifecycle",
-      "concepts/architecture"
+      "concepts/caching-and-revisions",
+      "concepts/provenance"
     ]
   },
   {
@@ -115,11 +99,18 @@
       "reference/parameters",
       "reference/target-selection",
       "reference/units",
-      "reference/locations",
       "reference/location-artifacts",
       "reference/mcp-payloads",
       "reference/generated",
       "api/lyra"
+    ]
+  },
+  {
+    "label": "Contribute",
+    "items": [
+      "contribute/development",
+      "contribute/documentation",
+      "contribute/benchmarks"
     ]
   }
 ]

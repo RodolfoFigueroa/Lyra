@@ -12,6 +12,7 @@ def test_example_config_matches_config_contract() -> None:
     config = LyraConfig.model_validate(raw_config)
 
     assert config.jobs.queue == "lyra"
+    assert config.valkey.url == "redis://valkey:6379/0"
     assert "admin" not in raw_config
     assert "agent" not in raw_config
     assert config.api.forwarded_allow_ips == ["127.0.0.1"]

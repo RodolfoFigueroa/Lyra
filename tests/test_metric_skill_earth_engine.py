@@ -12,10 +12,10 @@ import geopandas as gpd
 import pandas as pd
 import pandera.pandas as pa
 import pytest
+from shapely.geometry import Polygon
 from typing_extensions import override
 
 from lyra.contracts.errors import ResourceConfigurationError
-from lyra.contracts.geometry import GeoJSON
 from lyra.contracts.resources import IOConfig, ResourceConfig, SecretReference
 from lyra.data.results import serialize_outputs
 from lyra.runtime.execution import GraphExecutionError
@@ -25,10 +25,8 @@ from lyra.runtime.resources import ResourceScope
 from lyra.sdk.locations import LocationProvider
 from lyra.sdk.plugin import PluginDefinition, metric
 from lyra.sdk.plugin_cli import render_manifest
-from lyra.utils.geometry import convert_geojson_to_gdf
 from test_support.location_helpers import output_schema
 from test_support.native_providers import native_schema
-from tests.smoke_plugin_helpers import feature_collection
 
 SCENARIOS = Path(__file__).parent / "fixtures/skill_workflows/scenarios"
 ADAPTER = """from typing import Annotated
@@ -172,13 +170,31 @@ def test_import_factory_and_manifest_do_not_use_earth_engine(
     assert engine.mock_calls == []
 
 
+def _zone_polygons(zone_ids: tuple[str, ...]) -> gpd.GeoDataFrame:
+    geometries = [
+        Polygon(
+            [
+                (-99.20 + index * 0.02, 19.30),
+                (-99.10 + index * 0.02, 19.30),
+                (-99.10 + index * 0.02, 19.40),
+                (-99.20 + index * 0.02, 19.40),
+                (-99.20 + index * 0.02, 19.30),
+            ]
+        )
+        for index in range(len(zone_ids))
+    ]
+    return gpd.GeoDataFrame(
+        geometry=geometries,
+        index=pd.Index(zone_ids),
+        crs="EPSG:4326",
+    )
+
+
 def test_earth_engine_adapter_preserves_reprojection_and_missing_values(
     adapted: tuple[ModuleType, ModuleType, Mock],
 ) -> None:
     workflow, adapter, engine = adapted
-    geographic = convert_geojson_to_gdf(
-        GeoJSON.model_validate(feature_collection(("zone-z", "zone-a")))
-    )
+    geographic = _zone_polygons(("zone-z", "zone-a"))
     projected = geographic.to_crs("EPSG:3857")
     # No workflow-specific feature properties are supplied.
     location = projected.reset_index(names="location_id")
@@ -253,9 +269,7 @@ class PolygonProvider(LocationProvider[IOConfig]):
 
     @override
     def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
-        frame = convert_geojson_to_gdf(
-            GeoJSON.model_validate(feature_collection(tuple(ids)))
-        )
+        frame = _zone_polygons(tuple(ids))
         frame["location_id"] = frame.index
         return frame[["location_id", "geometry"]].reset_index(drop=True)
 

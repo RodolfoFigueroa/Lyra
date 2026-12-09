@@ -45,5 +45,7 @@ mount_path = "/mcp"
 distribution = "lyra-city-example"
 
 [worker]
+# max_parallel_metrics = 1
+# session_cache_bytes = 268435456
 concurrency = 6
 # temp_dir = "/lyra_data/cache/jobs"

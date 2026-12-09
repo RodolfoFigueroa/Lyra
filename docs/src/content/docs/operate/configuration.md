@@ -1,94 +1,166 @@
 ---
-title: Configure credentials and networking
-description: Supply settings and secrets, validate the TOML, and expose the API through a trusted proxy.
+title: Configure Lyra, resources, and storage
+description: Configure lyra.toml, worker parallelism, plugin resources, Valkey, reverse-proxy trust, and shared SQLite result storage.
 contentType: How-to
-contentPlan: operate/configuration
-sidebar: { label: "Configure Credentials And Networking" }
+sidebar: { label: "Configure Lyra, resources, and storage" }
 ---
 
-Configure Lyra through `lyra.toml`, supply credentials to each process, and validate the file before deployment. Give the API and every worker the same configuration, then restart them to apply edits.
+Configure a Lyra deployment through one shared `lyra.toml`, pass API keys through environment variables, bind plugin resource credentials, connect Valkey, and manage single-host SQLite result storage. Each API process loads one startup snapshot shared by its HTTP endpoints and [Model Context Protocol (MCP) tools](../../use/mcp/).
 
-Each API application keeps a startup snapshot of its configuration and credentials. Its HTTP endpoints and [Model Context Protocol (MCP) tools](../../use/mcp/) share that snapshot and its service resources.
+Use the [configuration reference](../../reference/generated/configuration/) for every field, default, and constraint.
 
-The [configuration reference](../../reference/generated/configuration/) lists exact fields, defaults, and constraints. This guide explains how to supply them.
+## Start from a minimal configuration
+
+Every valid `lyra.toml` requires `schema_version = 8` plus `[api]`, `[valkey]`, `[logging]`, and `[plugins]` sections. Optional sections apply field defaults automatically even when you set only a subset of keys:
+
+```toml title="lyra.toml"
+schema_version = 8
+result_store_path = "/lyra_data/results.sqlite3"
+
+[api]
+public_base_url = "https://lyra.example.com"
+
+[valkey]
+url = "redis://valkey:6379/0"
+
+[logging]
+level = "INFO"
+
+[plugins]
+[[plugins.installed]]
+distribution = "lyra-city-example"
+
+[worker]
+concurrency = 6
+max_parallel_metrics = 1
+session_cache_bytes = 268435456
+```
+
+Give the API and every worker the same configuration file, validate it offline, and restart both services after edits.
 
 ## Place configuration and secrets
 
-Mount `lyra.toml` read-only at `/lyra_data/config/lyra.toml` for the API and workers. Set `jobs.queue` to choose a queue name (default `lyra`). Set `worker.max_parallel_metrics` to a positive integer to limit simultaneous metric handlers within each job (default `1`). Set `worker.concurrency` to choose how many processes the worker service starts.
+Mount `lyra.toml` read-only at `/lyra_data/config/lyra.toml` in containers, or pass `--config /path/to/lyra.toml` to both `python -m lyra.server.main` and `python -m lyra.server.worker_launcher`.
 
-Supply secrets through the environment according to each process’s role:
+Tune queue routing, process concurrency, in-job parallelism, and session memory through `[jobs]` and `[worker]`:
+
+- **`jobs.queue`**: Redis Queue (RQ) name shared by the API and workers (default `"lyra"`)
+- **`worker.concurrency`**: number of RQ worker processes pulling jobs from the queue (default `1`; each process executes one job at a time)
+- **`worker.max_parallel_metrics`**: maximum metric handler threads running independent ready branches inside one job (default `1`, sequential; increase only when all enabled plugins are thread-safe)
+- **`worker.session_cache_bytes`**: in-memory byte limit per session for `SessionMemo`, defaulting to `268435456` (256&nbsp;MB); values exceeding this limit spill to temporary disk files until the session closes, and `0` spills immediately
+- **`worker.temp_dir`**: absolute parent directory for per-job scratch files (defaults to `/lyra_data/cache/jobs`)
+
+Supply API credentials through environment variables on the API process only:
 
 | Variable | Required by | Purpose |
 | --- | --- | --- |
-| `LYRA_AGENT_API_KEY` | API | Job routes and MCP |
-| `LYRA_ADMIN_API_KEY` | API | Administrator routes and CLI |
+| `LYRA_AGENT_API_KEY` | API | Job submission, result downloads, reports, and MCP |
+| `LYRA_ADMIN_API_KEY` | API | Administrator HTTP routes and `lyra-admin` CLI |
 
-The API requires both keys even when you disable MCP. Use different values for the agent and administrator keys. Give consumers the agent key and keep the administrator key for operators.
+The API requires both keys with distinct values even when `mcp.enabled` is `false`. Give consumers the agent key, keep the administrator key for operators, and never pass API keys to worker processes.
 
 ## Configure plugin resources
 
-Follow [Configure plugin data resources](../resources/) for named settings, secret references, and the designated location provider. Supply required credentials to the workers that acquire that data.
+Configure each plugin’s [I/O resources](../../plugins/resources/#define-an-io-resource) under `[resources.resource_name]` using the exact registration name declared by the plugin. Multiple plugins can register distinct location providers and resources in the same deployment; `lyra-city-example` reads bundled data and needs no resource entries.
 
-## Pass credentials to Python entry points
+For a PostgreSQL with PostGIS resource named `city_db` backed by `PostgresIO`, set non-secret connection fields under `[resources.city_db.config]` and bind its `password` secret to a mounted UTF-8 file in `/lyra_data/secrets/`:
 
-When you start Lyra from Python, pass credentials separately from configuration:
+```toml
+[resources.city_db.config]
+host = "postgis.internal"
+port = 5432
+database = "urban_analytics"
+user = "lyra_reader"
 
-- Pass validated `ApiCredentials` through the `credentials` argument of `create_app`.
-- Pass explicit configuration through the `config` argument of `launch_worker`.
+[resources.city_db.secrets.password]
+file = "/lyra_data/secrets/city-db-password"
+```
 
-`ApiCredentials` rejects changes after construction and excludes secrets from serialized output and object representations. Configuration parsing and offline validation require no credentials.
+To read the password from a worker environment variable instead, replace the secret block with an `env` reference:
+
+```toml
+[resources.city_db.secrets.password]
+env = "CITY_DB_PASSWORD"
+```
+
+Each secret block accepts exactly one key: `file` or `env`. Mount credential files or export referenced environment variables on every worker that runs the resource. Workers validate plugin-specific resource settings and resolve credentials when they first acquire the resource during a job; offline validation checks only the TOML structure.
 
 ## Validate a configuration file
 
-Validate the source TOML before applying it, using either readable output or JSON for a script:
+Validate `lyra.toml` offline before deploying, in human-readable text or JSON:
 
 ```sh
 uv run lyra-admin config validate ./lyra.toml
 uv run lyra-admin --json config validate ./lyra.toml
 ```
 
-The command checks the file’s syntax and configuration fields, including the plugin entries. You can run it without credentials or a running server.
-
-On success, `--json` prints `{"valid": true, "schema_version": 8}`. The command exits with code 2 for invalid configuration or code 1 if it can’t read the file.
+Offline validation checks TOML syntax, schema constraints, URL rules, and plugin entries without connecting to Valkey or reading secrets. With `--json`, valid files print `{"valid": true, "schema_version": 8}` and exit with code `0`; invalid configuration exits with code `2`, and unreadable files exit with code `1`.
 
 ## Connect the API and workers to Valkey
 
-Set `valkey.url` to an endpoint that both the API and workers can reach.
+Set `valkey.url` to an endpoint reachable from both the API and workers. Lyra accepts `redis://`, `rediss://`, and absolute three-slash `unix:///` URLs (and rejects `valkey://` because the underlying `redis-py` and RQ clients require `redis://`, `rediss://`, or `unix:///`):
 
-| Connection | Example |
+| Transport | Example `valkey.url` |
 | --- | --- |
 | Network | `redis://valkey:6379/0` |
-| Encrypted network | `rediss://valkey.example.com:6380/0` |
+| Encrypted network with TLS and auth | `rediss://:your_valkey_password_here@valkey.example.com:6380/0` |
 | Unix socket | `unix:///run/valkey/valkey.sock` |
 
-After deployment, check `valkey.status` in the `/ready` response. A value of `ok` confirms that Valkey answered the probe. Set `valkey.readiness_timeout_seconds` to change the default timeout of 1s. Workers connect to plugin data sources when they run a job.
+Configure Valkey with `maxmemory-policy noeviction` (never `allkeys-lru` or `volatile-lru`). Evicting active RQ keys drops queued jobs, worker heartbeats, and live progress records.
+
+`GET /ready` probes both SQLite and Valkey within `valkey.readiness_timeout_seconds` (default `1s`). When both respond, `/ready` returns HTTP 200 with `status: "ready"`. When SQLite is readable but Valkey is unreachable, `/ready` returns HTTP 200 with `status: "degraded"`: callers can still retrieve completed jobs and reports from SQLite, while new submissions and live queue queries fail. Check `status == "ready"` in deployment healthchecks before sending new job traffic.
 
 ## Set the public URL
 
-Set `api.public_base_url` to the URL clients can reach. Lyra uses it in authenticated result handoffs.
+Set `api.public_base_url` to the external URL clients use to reach Lyra. Lyra builds authenticated download handoff URLs from this value.
 
-The value can contain a path prefix, but cannot contain credentials, a query, or a fragment. Remote deployments use HTTPS; loopback HTTP is accepted for local development.
+Follow these validation rules when setting `api.public_base_url` and `mcp.mount_path`:
 
-When MCP is enabled, its public endpoint ends with the configured `mcp.mount_path` and a trailing slash, such as `/mcp/`.
+- **`api.public_base_url`**: must be an absolute `http://` or `https://` URL with no embedded credentials, query string, or fragment; remote deployments require HTTPS and a multi-label hostname (`api.public_base_url` rejects single-label internal Docker hostnames such as `http://api:5219`, allowing HTTP only for loopback addresses like `http://localhost:5219`)
+- **`mcp.mount_path`**: must start with `/` and **rejects a trailing `/`** (set `mount_path = "/mcp"`, not `"/mcp/"`), even though MCP clients connect to the public endpoint with a trailing slash (`https://lyra.example.com/mcp/`)
 
 ## Configure a reverse proxy
 
-Preserve `Host`, `Authorization`, `X-Forwarded-Proto`, and `X-Forwarded-For` at the proxy. Restrict forwarded-header trust with `api.forwarded_allow_ips` to the proxy’s actual IP addresses or CIDR ranges.
+When running Lyra behind your own reverse proxy, set `api.public_base_url` to the external proxy URL and restrict `api.forwarded_allow_ips` to the proxy’s exact IP addresses or CIDR ranges (avoid wildcard trust if untrusted clients can reach the API port directly).
 
-Use the exact container network range when appropriate. Avoid wildcard trust when untrusted clients can reach the application port.
+Configure the proxy to forward `Authorization`, `X-Forwarded-Proto`, and `X-Forwarded-For`, and **preserve the `Host` header** matching `api.public_base_url`. Lyra’s MCP server enables DNS-rebinding protection and rejects requests whose `Host` header does not match the configured public host. Verify that clients can both submit jobs and download results through the proxy path.
 
-Verify that the public URL and proxy path let callers fetch authenticated result downloads as well as submit jobs.
+## Store computation results
 
-## Cache metric tables
+Configure one SQLite database file on a single host so the API and every worker share durable job history and cached computations. Keep the file outside per-job scratch directories.
 
-Follow [Configure computation caching](../caching/) to enable persistent reuse and manage invalidation.
+`result_store_path` defaults to `/lyra_data/results.sqlite3`. To choose another absolute path, set it before any TOML table header:
+
+```toml
+result_store_path = "/srv/lyra/results.sqlite3"
+```
+
+Lyra creates the parent directory on initialization and requires read/write permission on both the file and its parent directory for SQLite journal files. Keep `/lyra_data/results.sqlite3` on local filesystem storage on **one host**; do **not** put it on NFS or other network filesystems where concurrent SQLite locking is unreliable.
+
+`/lyra_data/results.sqlite3` stores durable terminal job history (final statuses, structured failures, and full JSON results), cached outputs, descriptions, and execution reports. If the API cannot read this file, `GET /ready` returns HTTP 503 (`not_ready`).
+
+### Preserve stored results
+
+Keep the SQLite volume across restarts and updates. Workers evaluate graphs transiently and commit validated tables, descriptions, and reports in one atomic transaction; failed jobs write nothing to SQLite and leave earlier saved results intact. Read [Commit evaluations atomically](../../concepts/caching-and-revisions/#commit-evaluations-atomically) for the exact commit contract.
+
+Lyra keeps saved job history, results, descriptions, and reports indefinitely across queue expiry, worker restarts, and revision changes. Plan for disk growth and operate backups and scratch cleanup explicitly:
+
+- **Online SQLite backups**: copy the live database safely with `sqlite3 /lyra_data/results.sqlite3 ".backup '/backups/results.sqlite3'"` rather than copying the file directly with `cp` while workers write to it
+- **Scratch directory cleanup**: remove completed job folders under `/lyra_data/cache/jobs` (or `worker.temp_dir`) older than active jobs, because Lyra doesn’t purge old scratch files automatically
+- **Automatic cache reuse**: Lyra reuses cached values automatically based on each node’s computation granularity and versioned origins rather than TOML settings; coordinate `code_revision` and `Origin.revision` updates using the two-row table in [Keep cached results current](../../concepts/caching-and-revisions/#keep-cached-results-current)
+
+Callers can read saved results by `job_id` through the HTTP API or open the SQLite file locally with `ResultStore` (no plugins or provider connections required); see [Read, download, and export results](../../use/results/#reopen-a-local-result).
+
+### Plan storage for saved location inputs
+
+Completed jobs save the provider records, operation pairs, and selection metadata needed to serve location-input downloads as Arrow IPC streams. Lyra stores each unique provider record batch once per qualified identity, references shared memberships across partitions, and joins correspondence pairs to saved target records on read without storing pre-rendered Arrow files.
+
+Storage still grows with dense correspondence pairs, updated revisions, and distinct selections. Reading saved location inputs allocates memory proportional to the requested selection, while `describe()` reads metadata without decoding geometries. Review the [benchmark guide](../../contribute/benchmarks/) to measure storage and memory behavior for your workload.
 
 ## Apply a change
 
-Edit the source TOML, validate it, and follow the [drain and restart procedure](../updates/). Configuration summaries describe the settings loaded by the current process.
+Edit `lyra.toml`, validate it offline with `uv run lyra-admin config validate ./lyra.toml`, and follow [Update a deployment safely](../updates/).
 
-To select a plugin or use an editable checkout, follow [Enable plugins](../plugins/).
+When verifying live settings with `uv run lyra-admin config-summary`, remember that `/admin/config-summary` reports only the API process’s subset (`api_host`, `api_port`, `queue`, `worker.concurrency`, `worker.temp_dir`, and `rq_retention_seconds`). It omits `worker.max_parallel_metrics`, `worker.session_cache_bytes`, and plugin resource secrets.
 
-In Python, validate deployment settings with `lyra.contracts.config.LyraConfig`. For resource settings and credential references, use `IOConfig`, `ResourceConfig`, and `SecretReference` from `lyra.contracts.resources`. These models validate settings without reading credentials or creating directories.
-
-The API reads its credentials at startup. Workers resolve a plugin’s credentials when they first acquire its resource.
+Follow [Install plugins in Docker](../plugins/) to add or enable plugin distributions. To validate configuration files or resource blocks programmatically from Python (`LyraConfig`, `IOConfig`, `ResourceConfig`, `SecretReference`), see the [Python API overview](../../reference/python/).

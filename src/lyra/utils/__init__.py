@@ -1,1 +1,1 @@
-"""Shared utilities; import helpers from the date, ee, or geometry modules."""
+"""Shared utilities; import helpers from the date or ee modules."""

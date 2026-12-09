@@ -47,7 +47,7 @@ def published_python_files(relative: str) -> dict[str, str]:
 
 @contextmanager
 def city_tutorial_project(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chapter: int = 8
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chapter: int = 7
 ) -> Generator[tuple[dict[str, str], pytest.MonkeyPatch], None, None]:
     """Expose the reader's source package without installing a distribution.
 
@@ -59,10 +59,9 @@ def city_tutorial_project(
         "select-streets.mdx",
         "parameters.mdx",
         "dependencies.mdx",
+        "canonical.mdx",
         "blocks.mdx",
-        "canonical.md",
-        "testing.md",
-        "package.md",
+        "test-and-package.mdx",
     )
     shutil.copytree(
         CITY_PLUGIN_DIR / "city_example",
@@ -75,9 +74,16 @@ def city_tutorial_project(
         for filename, source in published_python_files(
             f"plugins/tutorial/{page}"
         ).items():
-            # Later complete definitions replace earlier ones through normal
-            # Python rebinding, matching the tutorial's incremental edits.
-            sources[filename] = sources.get(filename, "") + "\n\n" + source
+            if filename in {"run_tutorial.py", "city_example/__init__.py"}:
+                sources[filename] = source
+            else:
+                # Later complete definitions replace earlier ones through normal
+                # Python rebinding, matching the tutorial's incremental edits.
+                sources[filename] = (
+                    f"{sources[filename]}\n\n{source}"
+                    if filename in sources
+                    else source
+                )
     for filename, source in sources.items():
         destination = tmp_path / filename
         destination.parent.mkdir(parents=True, exist_ok=True)

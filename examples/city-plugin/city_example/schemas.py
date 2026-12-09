@@ -46,12 +46,14 @@ STREET_SCHEMA = location_schema(
         ),
     }
 )
+# docs:start block_schema
 BLOCK_SCHEMA = location_schema(
     {
-        "street_records": column("str", "Complete member street records as JSON", None),
+        "street_records": column("str", "Member street records as JSON", None),
         "allocations": column("str", "Street allocation weights as JSON", None),
     }
 )
+# docs:end block_schema
 STREETS = "city_streets"
 BLOCKS = "city_blocks"
 
@@ -59,10 +61,13 @@ BLOCKS = "city_blocks"
 LENGTHS = pa.DataFrameSchema(
     {
         "street_id": column("str", "Street identifier", None),
-        "length_m": column("float64", "Centreline length in metres", "m"),
+        "length_m": column("float64", "Centerline length in meters", "m"),
     },
     strict=True,
-    metadata={"meaning": "Street lengths", "granularity": "One row per street"},
+    metadata={
+        "meaning": "Street lengths",
+        "granularity": "One row per street",
+    },
 )
 # docs:end lengths
 

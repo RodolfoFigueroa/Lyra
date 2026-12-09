@@ -10,5 +10,5 @@ class DataTypesResponse(StrictBaseModel):
     """Schema accepted by every named location input."""
 
     location_selection_schema: JsonObject = Field(
-        description="Select opaque IDs by collection and unit type.",
+        description="Select location records by provider ID and record IDs.",
     )

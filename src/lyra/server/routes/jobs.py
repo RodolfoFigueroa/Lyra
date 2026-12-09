@@ -7,7 +7,8 @@ from fastapi.responses import JSONResponse
 
 from lyra.contracts.inspection import (
     MAX_INSPECTION_BYTES,
-    ResultInspection,
+    ActiveResultOutput,
+    TerminalResultOutput,
     json_size,
     trim_inspection,
 )
@@ -100,6 +101,10 @@ async def create_job(
 @router.post(
     "/jobs",
     status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        404: {"description": "Unknown metric."},
+        503: {"description": "Job submission or Valkey is unavailable."},
+    },
 )
 async def create_job_route(
     request: JobCreateRequest | NamedJobCreateRequest,
@@ -125,7 +130,7 @@ async def create_job_route(
 
 @router.get("/jobs/{job_id}", responses=JOB_LOOKUP_RESPONSES)
 async def get_job(job_id: JobId, jobs: JobStoreDependency) -> JobStatusInfo:
-    """Return the latest observed status for a retained job.
+    """Return the latest observed status for a job.
 
     Returns:
         The current lifecycle, progress, and error metadata.
@@ -160,7 +165,10 @@ def _pending(observation: JobObservation) -> JSONResponse | None:
 @router.get(
     "/jobs/{job_id}/result",
     response_model=TerminalJobResult,
-    responses={**JOB_LOOKUP_RESPONSES, 202: {"model": JobStatusInfo}},
+    responses={
+        **JOB_LOOKUP_RESPONSES,
+        202: {"model": JobStatusInfo, "description": "Job is queued or running."},
+    },
 )
 async def get_job_result(
     job_id: JobId, results: ResultServiceDependency
@@ -183,8 +191,21 @@ async def get_job_result(
 
 @router.get(
     "/jobs/{job_id}/result/inspection",
-    response_model=ResultInspection,
-    responses={**JOB_LOOKUP_RESPONSES, 202: {"model": ResultInspection}},
+    response_model=TerminalResultOutput,
+    responses={
+        **JOB_LOOKUP_RESPONSES,
+        202: {
+            "model": ActiveResultOutput,
+            "description": "Job is queued or running.",
+        },
+        500: {
+            **JOB_LOOKUP_RESPONSES[500],
+            "description": (
+                "A required stored job relationship is invalid or mandatory "
+                "inspection fields exceed the response byte limit."
+            ),
+        },
+    },
 )
 async def inspect_job_result(
     job_id: JobId, results: ResultServiceDependency
@@ -216,7 +237,10 @@ async def inspect_job_result(
 @router.get(
     "/jobs/{job_id}/result/download",
     response_model=TerminalJobResult,
-    responses={**JOB_LOOKUP_RESPONSES, 202: {"model": JobStatusInfo}},
+    responses={
+        **JOB_LOOKUP_RESPONSES,
+        202: {"model": JobStatusInfo, "description": "Job is queued or running."},
+    },
 )
 async def download_job_result(
     job_id: JobId, results: ResultServiceDependency

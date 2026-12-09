@@ -117,7 +117,6 @@ def test_date_helpers_load_without_native_or_earth_engine_modules() -> None:
     assert_fresh_imports(
         ["lyra.utils", "lyra.utils.date"],
         blocked=(
-            "lyra.utils.geometry",
             "lyra.utils.ee",
             "ee",
             "lyra.data",
@@ -133,10 +132,6 @@ def test_date_helpers_load_without_native_or_earth_engine_modules() -> None:
         assert get_date_range(2, 2024) == ("2024-02-01", "2024-02-29")
         """,
     )
-
-
-def test_geometry_helper_loads_without_earth_engine() -> None:
-    assert_fresh_imports(["lyra.utils.geometry"], blocked=("lyra.utils.ee", "ee"))
 
 
 @pytest.mark.parametrize(

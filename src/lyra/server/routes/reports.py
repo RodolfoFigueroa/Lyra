@@ -13,7 +13,10 @@ from lyra.contracts.reports import (
 from lyra.server.agent_auth import require_agent_key
 from lyra.server.response_budget import http_json_response, http_response_budget
 from lyra.server.results import inspect_report
-from lyra.server.routes.retrieval_errors import retrieval_error_response
+from lyra.server.routes.retrieval_errors import (
+    REPORT_RESPONSES,
+    retrieval_error_response,
+)
 from lyra.server.runtime import ConfigDependency, ResultServiceDependency
 
 router = APIRouter(tags=["Reports"], dependencies=[Depends(require_agent_key)])
@@ -22,6 +25,7 @@ router = APIRouter(tags=["Reports"], dependencies=[Depends(require_agent_key)])
 @router.get(
     "/executions/{job_id}/report/inspection",
     response_model=ExecutionReportInspection,
+    responses=REPORT_RESPONSES,
 )
 async def inspect_execution_report(
     job_id: JobId, results: ResultServiceDependency, config: ConfigDependency
@@ -43,11 +47,12 @@ async def inspect_execution_report(
 @router.get(
     "/executions/{job_id}/report/download",
     response_model=ExecutionReport | NamedExecutionReport,
+    responses=REPORT_RESPONSES,
 )
 async def download_report(
     job_id: JobId, results: ResultServiceDependency
 ) -> JSONResponse:
-    """Return complete report JSON from retained metadata without a size limit."""
+    """Return complete report JSON from saved metadata without a size limit."""
     try:
         report = await results.report(job_id)
     except ResultAccessError as error:

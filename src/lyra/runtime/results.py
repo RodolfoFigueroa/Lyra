@@ -19,8 +19,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "EvaluationResult",
+    "EvaluationTarget",
     "ExecutionMetadata",
     "NamedEvaluationResult",
+    "NamedRunMetadata",
     "NamedRunResult",
     "ResultStore",
     "RunMetadata",

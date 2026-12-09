@@ -140,7 +140,11 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m lyra.server.worker_launcher",
         description="Launch a Lyra RQ worker.",
     )
-    parser.add_argument("--config", default=DEFAULT_CONFIG_PATH)
+    parser.add_argument(
+        "--config",
+        default=DEFAULT_CONFIG_PATH,
+        help="Path to the Lyra TOML configuration file (default: %(default)s).",
+    )
     return parser
 
 

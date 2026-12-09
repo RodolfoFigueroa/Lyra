@@ -14,7 +14,7 @@ or performance requirement. Make that requirement clear in the test; internal
 access alone is not a reason to remove coverage, and an existing assertion alone
 does not establish a requirement.
 
-Use the [benchmark guide](benchmarks/USAGE.md) for ASV execution-time and memory
+Use the [benchmark guide](docs/src/content/docs/contribute/benchmarks.mdx) for ASV execution-time and memory
 comparisons. Ordinary optimization differences belong in those comparisons;
 deliberate performance requirements still deserve targeted regression tests.
 Do not replace incidental helper counts with fragile wall-clock thresholds.

@@ -19,15 +19,19 @@ dev = ["lyra[runtime]", "pytest>=9.1.1"]
 [tool.uv.sources]
 lyra = { path = "../..", editable = true }
 
+# docs:start entry-point
 [project.entry-points."lyra.plugins"]
 plugin = "city_example:create_plugin"
+# docs:end entry-point
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# docs:start wheel
 [tool.hatch.build.targets.wheel]
 packages = ["city_example"]
+# docs:end wheel
 
 [tool.hatch.build.targets.sdist]
 include = ["city_example", "tests", "pyproject.toml", "README.md"]

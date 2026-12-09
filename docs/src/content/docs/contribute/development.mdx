@@ -1,0 +1,97 @@
+---
+title: Set up and verify changes
+description: Navigate the Lyra repository, run a local development server, run required verification checks, and follow contributor standards.
+contentType: How-to
+sidebar: { label: "Set up and verify changes" }
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+Set up a local Lyra checkout with uv, run the development server against the bundled city plugin, and verify Python, test, and documentation changes before opening a pull request.
+
+## Navigate the repository
+
+Use this map to locate the source modules, examples, tests, and documentation you need to change:
+
+| Path | Responsibility |
+| --- | --- |
+| `src/lyra/server/` | HTTP routes, configuration, plugin catalog, job store, workers, Model Context Protocol (MCP) server, and deployment runtime |
+| `src/lyra/contracts/` | Shared models for manifests, configuration, and wire formats |
+| `src/lyra/data/` | Native tables, geometry, and serialization |
+| `src/lyra/sdk/` | Plugin authoring and manifest generation |
+| `src/lyra/runtime/` | Catalog planning and metric execution, including local runs |
+| `src/lyra/api/` | HTTP clients and the administrative CLI |
+| `src/lyra/utils/` | Optional geospatial, date, and Earth Engine helpers |
+| `examples/city-plugin/` | Standalone teaching plugin, bundled data, runnable checkpoints, and isolated tests |
+| `examples/lyra-plugin/` | Smoke and integration test fixture |
+| `skills/lyra-metric/` | Portable agent instructions and bundled references for adapting workflows into metrics |
+| `tests/` | Unit, contract, route, client, worker, and documentation tests |
+| `benchmarks/` | Airspeed Velocity (ASV) performance suites and selector profiles |
+| `docs/` | Astro Starlight site and generated-reference tooling |
+
+Common starting points inside those directories:
+
+- **Server routes**: `src/lyra/server/routes/`
+- **Worker execution**: `src/lyra/server/worker.py`
+- **HTTP clients**: `src/lyra/api/client/`
+
+## Prepare your environment
+
+Install the repository’s Python environment with uv and start a local API, worker, and private Valkey broker against the city example.
+
+<Steps>
+
+1. From the repository root, install dependencies with uv:
+
+   ```sh
+   uv sync
+   ```
+
+2. Confirm `valkey-server` is on your `PATH` on Linux, macOS, or Windows Subsystem for Linux (WSL), then launch the city plugin’s development session:
+
+   ```sh
+   uv run lyra-plugin dev --project examples/city-plugin
+   ```
+
+3. Press Ctrl-C once to let the worker finish its active job, or twice to interrupt it. Rerun the command to load edits to Lyra or the plugin.
+
+</Steps>
+
+Read [Run a local plugin server](../../plugins/development/) for credential files, external Valkey connections, and multi-plugin sessions.
+
+## Run required verification
+
+After changing Python code, run every check below from the repository root and fix any failure your change introduces:
+
+```sh
+uv run ruff format .
+uv run ruff check .
+uv run ty check
+uv run pytest -n auto \
+  --cov=lyra \
+  --cov-report=term-missing \
+  --cov-report=xml
+```
+
+Run the affected test file first for faster feedback while iterating, then run the full suite before handoff. Keep all lint, type, and coverage rules intact rather than weakening checks to make a change pass.
+
+For documentation edits, run `npm ci --prefix docs` and `npm run ci --prefix docs`, following [Write and validate documentation](../documentation/). For execution-time, memory, and storage comparisons across commits, follow [Run and compare performance benchmarks](../benchmarks/).
+
+## Follow testing standards
+
+Write behavioral tests that protect supported contracts and run offline without contacting external services:
+
+- **Behavioral coverage**: assert returned values, supported interfaces, validation, mutation isolation, cache hits avoiding handlers, and resource lifecycles rather than incidental algorithms or helper counts; use internal assertions only for explicit correctness, resource, or performance requirements
+- **Service isolation**: replace every database, Redis/Valkey, HTTP, cloud API, localhost, or Unix-socket boundary with mocks, dummies, or in-process fakes; keep the test-suite service-access guard enabled (it allows in-process transports, temporary files, and asyncio internal socket pairs)
+- **Documentation tests**: check structure, layout, rendering, links, schemas, and executable examples instead of pinning prose or wording with substring assertions or snapshots
+
+## Follow change discipline
+
+Keep runtime boundaries, public contracts, examples, skills, and commit titles aligned across every pull request:
+
+- **API and worker separation**: keep API catalog loading separate from worker code execution (API processes read installed manifests; workers import trusted plugin code)
+- **Coordinated contract updates**: update shared contracts, routes, clients, tests, and documentation together when a public contract changes, keeping one authoritative example or explanation and linking to it elsewhere
+- **SDK and unit changes**: when SDK authoring contracts or column units change, update `skills/lyra-metric/`, its bundled references, native authoring helpers and tests, the documented contract revision, and [Use agent-assisted authoring](../../plugins/agent-assisted-authoring/) together, then rerun the offline [skill evaluations](https://github.com/RodolfoFigueroa/Lyra/blob/main/tests/fixtures/skill_workflows/scenarios/README.md)
+- **Conventional Commits**: use Conventional Commit titles (`fix`, `feat`, `!`, or a `BREAKING CHANGE` footer; below `1.0`, breaking changes advance the minor version) so Release Please calculates the next version
+
+Maintainer release procedures and failed-release recovery steps live in [CONTRIBUTING.md](https://github.com/RodolfoFigueroa/Lyra/blob/main/CONTRIBUTING.md#publish-a-lyra-release).

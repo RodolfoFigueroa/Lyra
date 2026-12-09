@@ -11,7 +11,6 @@ from copy import deepcopy
 from importlib import import_module
 from inspect import signature
 from pathlib import Path
-from textwrap import dedent
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -37,6 +36,7 @@ from docs.scripts.versioned_site import (
 )
 from lyra.contracts.config import LyraConfig, WorkerConfig
 from lyra.contracts.errors import LocationProviderContractError
+from lyra.contracts.inspection import TerminalResultOutput
 from lyra.contracts.plugins import PluginInfo
 from lyra.contracts.resources import ResourceConfig
 from lyra.runtime.execution import GraphExecutionError
@@ -47,6 +47,11 @@ from lyra.sdk.plugin_cli import build_parsers as build_plugin_parsers
 from lyra.sdk.plugin_cli import main as plugin_main
 from lyra.sdk.plugin_cli import render_manifest
 from lyra.server.main import create_app
+from lyra.server.mcp.models import (
+    DownloadResultOutput,
+    InspectionOutput,
+    RunMetricOutput,
+)
 from tests.config_helpers import api_credentials, load_test_config
 from tests.plugin_helpers import plugin_config
 from tests.smoke_plugin_helpers import SMOKE_PLUGIN_DIR
@@ -107,33 +112,12 @@ def assert_excerpt_matches(excerpt: object, complete: object) -> None:
         assert excerpt == complete
 
 
-def test_editorial_plans_cover_all_published_guides() -> None:
-    plans = json.loads((ROOT / "docs" / "content-plan.json").read_text())["pages"]
-    for page in navigation_pages():
-        content = page.read_text()
-        plan_key = re.search(r"^contentPlan: (.+)$", content, re.MULTILINE)
-        content_type = re.search(r"^contentType: (.+)$", content, re.MULTILINE)
-        assert plan_key is not None, page
-        assert content_type is not None, page
-        plan = plans[plan_key[1]]
-        assert plan["contentType"] == content_type[1]
-        assert all(
-            plan[field] for field in ("overview", "goal", "audience", "contentPlan")
-        )
-        assert isinstance(plan["openQuestions"], list)
-
-
 def test_mdx_exports_preserve_nested_examples_without_component_markup() -> None:
     body = """import { Steps } from '@astrojs/starlight/components';
 
 <Steps>
 
-<MaintenanceDependenciesDiagram />
-<BlockWorkloadDiagram />
-
-1. <span id="example"></span>
-
-   Read the package metadata:
+1. Read the package metadata:
 
    <CodeExample path="examples/lyra-plugin/pyproject.toml" lang="toml" />
 
@@ -142,10 +126,7 @@ def test_mdx_exports_preserve_nested_examples_without_component_markup() -> None
     markdown = generate_docs.normalize_mdx(body)
     assert "import { Steps }" not in markdown
     assert "<Steps>" not in markdown
-    assert "<span" not in markdown
     assert "<CodeExample" not in markdown
-    assert "<MaintenanceDependenciesDiagram" not in markdown
-    assert "<BlockWorkloadDiagram" not in markdown
     assert '   ```toml\n   [project]\n   name = "lyra-smoke-plugin"' in markdown
     assert markdown.rstrip().endswith("```")
 
@@ -239,6 +220,11 @@ def test_portable_markdown_resolves_links_and_preserves_code() -> None:
 [Code](../unchanged/)
 ```
 
+```mermaid
+flowchart LR
+  A[Source] --> B[Target]
+```
+
 [External](https://example.org/path) and [Email](mailto:reader@example.org).
 """
     page_url = "https://example.org/Lyra/versions/test/use/page/"
@@ -256,6 +242,7 @@ def test_portable_markdown_resolves_links_and_preserves_code() -> None:
     assert "(https://example.org/Lyra/versions/test/use/list/)" in rendered
     assert "`[Code](../unchanged/)`" in rendered
     assert "```markdown\n[Code](../unchanged/)\n```" in rendered
+    assert "```mermaid\nflowchart LR\n  A[Source] --> B[Target]\n```" in rendered
     assert "(https://example.org/path)" in rendered
     assert "(mailto:reader@example.org)" in rendered
     assert "[shared]" not in rendered
@@ -462,6 +449,38 @@ def test_mcp_workflow_examples_match_serialization_schemas(relative: str) -> Non
     assert examples
     tools = advertised_tools()
     for index, payload in enumerate(examples):
+        if "mcpServers" in payload:
+            validate(
+                payload,
+                {
+                    "type": "object",
+                    "required": ["mcpServers"],
+                    "properties": {
+                        "mcpServers": {
+                            "type": "object",
+                            "minProperties": 1,
+                            "additionalProperties": {
+                                "type": "object",
+                                "required": ["url", "headers"],
+                                "properties": {
+                                    "url": {"type": "string", "pattern": r"/mcp/$"},
+                                    "headers": {
+                                        "type": "object",
+                                        "required": ["Authorization"],
+                                        "properties": {
+                                            "Authorization": {
+                                                "type": "string",
+                                                "pattern": r"^Bearer ",
+                                            }
+                                        },
+                                    },
+                                },
+                            },
+                        }
+                    },
+                },
+            )
+            continue
         if set(payload) in ({"outputs"}, {"provenance"}):
             assert_excerpt_matches(payload, examples[index + 1]["result"])
             continue
@@ -494,6 +513,34 @@ def test_mcp_workflow_examples_match_serialization_schemas(relative: str) -> Non
             else "lyra_get_job_result"
         )
         validate(payload, tools[name].outputSchema)
+        _validate_mcp_output_model(name, payload)
+
+
+def _validate_mcp_output_model(name: str, payload: dict) -> None:
+    models = {
+        "lyra_run_metric": RunMetricOutput,
+        "lyra_download_result": DownloadResultOutput,
+        "lyra_get_job_result": InspectionOutput,
+    }
+    models[name].model_validate(payload)
+
+
+def test_static_mcp_examples_pass_strict_pydantic_validation() -> None:
+    example_dir = generate_docs.PUBLIC_DIR / "examples" / "mcp"
+    files = sorted(example_dir.glob("*.json"))
+    assert [path.name for path in files] == [
+        "compact-provenance.json",
+        "multiple-outputs.json",
+        "table-result.json",
+    ]
+    for path in files:
+        parsed = InspectionOutput.model_validate_json(path.read_text(encoding="utf-8"))
+        assert isinstance(parsed.result, TerminalResultOutput)
+        assert "truncation" in json.loads(path.read_text(encoding="utf-8"))["result"]
+        if parsed.result.provenance is not None:
+            assert "provenance.accepted.plan details" in (
+                parsed.result.truncation.omitted_sections
+            )
 
 
 def validate_retrieval_example(payload: dict, tools: dict[str, Tool]) -> bool:
@@ -549,23 +596,34 @@ def test_generated_field_tables_preserve_union_variants_and_constraints() -> Non
 
     assert "Variant: `Active`" in rendered
     assert "Variant: `Terminal`" in rendered
-    assert '| `status` | `string` | yes | `—` | Constant: "running" |' in rendered
+    assert '| `status` | `string` | yes | `—` | const="running" |' in rendered
     assert r"| `note` | `string \| null` | no | `null` | One \| two lines |" in rendered
     assert "| `limit` | `integer` | no | `5` | minimum=1 |" in rendered
     assert "| `outputs` | `array of string` | yes |" in rendered
+
+    wrapped = {
+        "$defs": schema["$defs"],
+        "type": "object",
+        "properties": {"result": {"anyOf": schema["anyOf"]}},
+        "required": ["result"],
+    }
+    wrapped_rendered = "\n".join(schema_fields(wrapped, root=wrapped))
+    assert "Wrapped inside `result`:" in wrapped_rendered
+    assert "Variant: `Active`" in wrapped_rendered
+    assert "Variant: `Terminal`" in wrapped_rendered
 
 
 def test_published_local_tutorial_runs_without_services(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    source = published_python("start/local.mdx", "first_metric.py")
-    path = tmp_path / "first_metric.py"
+    source = published_python("start/local.mdx", "try_local.py")
+    path = tmp_path / "try_local.py"
     path.write_text(source)
-    spec = importlib.util.spec_from_file_location("first_metric", path)
+    spec = importlib.util.spec_from_file_location("try_local", path)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "first_metric", module)
+    monkeypatch.setitem(sys.modules, "try_local", module)
     spec.loader.exec_module(module)
 
     assert list(module.tables) == ["maintenance"]
@@ -614,9 +672,7 @@ def test_published_dependency_example_runs_with_a_fake_source(
 ) -> None:
     monkeypatch.syspath_prepend(str(SMOKE_PLUGIN_DIR))
     path = tmp_path / "maintenance_graph.py"
-    path.write_text(
-        published_python("plugins/dependencies.mdx", "maintenance_graph.py")
-    )
+    path.write_text(published_python("plugins/dependencies.md", "maintenance_graph.py"))
     spec = importlib.util.spec_from_file_location("population_graph", path)
     assert spec is not None
     assert spec.loader is not None
@@ -750,25 +806,16 @@ def test_retained_result_example_reopens_detached_values(
     pd.testing.assert_frame_equal(module.maintenance, again.tables["maintenance"])
 
 
-def test_plugin_quickstart_python_excerpts_are_executable(
+def test_plugin_packaging_python_excerpts_are_executable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    body = generate_docs.normalize_mdx(
-        (CONTENT_DIR / "plugins/quickstart.mdx").read_text()
-    )
-    blocks = re.findall(
-        r"^[ \t]*```python[^\n]*\n(.*?)^[ \t]*```",
-        body,
-        re.MULTILINE | re.DOTALL,
-    )
-    assert blocks
-    path = tmp_path / "explore_plugin.py"
-    path.write_text("\n\n".join(dedent(block) for block in blocks))
-    spec = importlib.util.spec_from_file_location("explore_plugin", path)
+    path = tmp_path / "inspect_plugin.py"
+    path.write_text(published_python("plugins/packaging.md", "inspect_plugin.py"))
+    spec = importlib.util.spec_from_file_location("inspect_plugin", path)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "explore_plugin", module)
+    monkeypatch.setitem(sys.modules, "inspect_plugin", module)
     spec.loader.exec_module(module)
     runner = LocalRunner.from_definitions({"example": module.create_plugin()})
     tables = runner.run(
@@ -785,7 +832,7 @@ def test_plugin_quickstart_python_excerpts_are_executable(
     assert tables["maintenance"].maintenance_length_m.tolist() == [100.0]
 
 
-@pytest.mark.parametrize("chapter", range(1, 9))
+@pytest.mark.parametrize("chapter", range(1, 8))
 def test_published_city_tutorial_builds_progressively(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -805,34 +852,28 @@ def verify_city_tutorial_workspace(
     sources: dict[str, str],
 ) -> None:
     """Verify the current executable example and every test authored so far."""
-    scripts = (
-        ("first_metric", "lengths", "length_m", [100.0, 200.0, 300.0]),
-        ("selected_metric", "lengths", "length_m", [300.0, 100.0]),
-        ("maintenance_metric", "maintenance", "maintenance_length_m", [0.0, 100.0]),
-        ("run_tutorial", "maintenance", "maintenance_length_m", [300.0, 100.0]),
-        ("block_report", "summary", "maintenance_length_m", [100.0, 300.0, 0.0]),
-        (
-            "canonical_request",
-            "maintenance",
-            "maintenance_length_m",
-            [100.0, 0.0, 300.0],
-        ),
-        (
-            "inspect_tutorial",
-            "maintenance",
-            "maintenance_length_m",
-            [100.0, 0.0, 300.0],
-        ),
-        (
-            "canonical_request",
-            "maintenance",
-            "maintenance_length_m",
-            [100.0, 0.0, 300.0],
-        ),
+    expected_runs = (
+        ("lengths", "length_m", [100.0, 200.0, 300.0]),
+        ("lengths", "length_m", [300.0, 100.0]),
+        ("maintenance", "maintenance_length_m", [0.0, 100.0]),
+        ("maintenance", "maintenance_length_m", [300.0, 100.0]),
+        ("maintenance", "maintenance_length_m", [100.0, 0.0, 300.0]),
+        ("summary", "maintenance_length_m", [100.0, 300.0, 0.0]),
+        ("maintenance", "maintenance_length_m", [100.0, 0.0, 300.0]),
     )
-    name, output, column, expected = scripts[chapter - 1]
-    module = load_documented_module(project / f"{name}.py", name, monkeypatch)
-    frame = module.tables[output]
+    output, column, expected = expected_runs[chapter - 1]
+    monkeypatch.chdir(project)
+    capsys.readouterr()
+    runner_module = load_documented_module(
+        project / "run_tutorial.py", "run_tutorial", monkeypatch
+    )
+    # Importing run_tutorial.py must not execute runs or create a local store.
+    assert not capsys.readouterr().out
+    assert not (project / ".lyra").exists()
+
+    result = runner_module.main()
+    assert capsys.readouterr().out.strip()
+    frame = result.tables[output]
     assert frame[column].tolist() == expected
     assert frame.index.tolist() == list(range(len(expected)))
     identity = "block_id" if output == "summary" else "street_id"
@@ -843,15 +884,16 @@ def verify_city_tutorial_workspace(
             module = load_documented_module(
                 project / filename, f"authored_{Path(filename).stem}", monkeypatch
             )
-            for name, test in vars(module).items():
-                if name.startswith("test_") and callable(test):
-                    test(
-                        **{"tmp_path": project / name}
-                        if "tmp_path" in signature(test).parameters
-                        else {}
-                    )
+            for test_name, test in vars(module).items():
+                if test_name.startswith("test_") and callable(test):
+                    if "tmp_path" in signature(test).parameters:
+                        test_dir = project / test_name
+                        test_dir.mkdir(parents=True, exist_ok=True)
+                        test(tmp_path=test_dir)
+                    else:
+                        test()
 
-    if chapter == 8:
+    if chapter == 7:
         verify_city_tutorial_manifest(project, capsys)
 
 
@@ -1034,12 +1076,12 @@ def test_release_build_cleans_worktree_after_failure(
     )
 
 
-@pytest.mark.parametrize("invalid_id", [None, "unknown", "block-a"])
+@pytest.mark.parametrize("invalid_id", [None, "unknown", "block-1"])
 def test_published_location_graph(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid_id: str | None
 ) -> None:
     """Exercise published bindings and provider failures without service access."""
-    source = published_python("plugins/location-example.mdx", "location_example.py")
+    source = published_python("plugins/location-providers.md", "location_example.py")
     path = tmp_path / "location_example.py"
     path.write_text(source)
     spec = importlib.util.spec_from_file_location("location_example", path)
@@ -1050,14 +1092,14 @@ def test_published_location_graph(
     spec.loader.exec_module(module)
     events = []
 
-    class FakeLots(module.Lots):
+    class FakeStreets(module.Streets):
         @override
         def setup(self) -> None:
             events.append("setup")
 
         @override
         def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
-            events.append(("lot", ids.copy()))
+            events.append(("street", ids.copy()))
             return super().resolve(ids)
 
         @override
@@ -1066,34 +1108,34 @@ def test_published_location_graph(
 
     runner = LocalRunner.from_definitions(
         {"metrics": module.plugin, "geography": module.provider},
-        resource_overrides={"lots": FakeLots},
-        result_store_path=tmp_path / "lots.sqlite",
+        resource_overrides={"streets": FakeStreets},
+        result_store_path=tmp_path / "streets.sqlite3",
     )
     request = deepcopy(module.request)
     if invalid_id is not None:
-        request["lots"]["ids"].append(invalid_id)
+        request["streets"]["ids"].append(invalid_id)
         with pytest.raises(GraphExecutionError) as error:
             runner.run(
-                "block_population",
+                "block_length_totals",
                 inputs={k: v for k, v in request.items() if k != "parameters"},
                 parameters=request.get("parameters"),
             )
-        assert error.value.node == "block_population"
+        assert error.value.node == "block_length_totals"
         cause = error.value.__cause__
         assert isinstance(cause, LocationProviderContractError)
-        assert cause.input_name == "lots"
+        assert cause.input_name == "streets"
         assert cause.ids == (invalid_id,)
     else:
-        request["lots"]["ids"].append("lot-x")
+        request["streets"]["ids"].append("street-1")
         result = runner.run(
-            "block_population",
+            "block_length_totals",
             inputs={k: v for k, v in request.items() if k != "parameters"},
             parameters=request.get("parameters"),
         ).tables
         assert result["block_totals"].to_dict("records") == [
-            {"block_id": "block-a", "population": 8}
+            {"block_id": "block-1", "length_m": 300.0}
         ]
-        assert events[1:-1] == [("lot", ["lot-x", "lot-y"])]
+        assert events[1:-1] == [("street", ["street-1", "street-2"])]
     assert events[0] == "setup"
     assert events[-1] == "close"
 
@@ -1132,11 +1174,10 @@ def test_resource_guide_execution_and_inherited_dependency(
     path.write_text(source)
     monkeypatch.chdir(tmp_path)
     example = load_documented_module(path, "resource_example", monkeypatch)
-    config = {
-        "shared_files": ResourceConfig(
-            config={"directory": str(tmp_path / "example-data")}
-        )
-    }
+    # Importing the resource module must not write sample fixtures on disk.
+    assert not (tmp_path / "example-data").exists()
+    data_dir = example.write_sample_data(tmp_path / "example-data")
+    config = {"shared_files": ResourceConfig(config={"directory": str(data_dir)})}
     runner = LocalRunner.from_definitions(
         {"example": example.plugin}, resource_config=config
     )

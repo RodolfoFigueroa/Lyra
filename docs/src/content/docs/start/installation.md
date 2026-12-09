@@ -1,52 +1,51 @@
 ---
 title: Install Lyra for Python
-description: Set up the city example or install Lyra in an existing Python project.
+description: Set up the city example or install Lyra extras in an existing Python project.
 contentType: How-to
-contentPlan: start/installation
-sidebar: { label: "Install Lyra For Python" }
+sidebar: { label: "Install Lyra for Python" }
 ---
 
-To try Lyra, start with the city example and its bundled street data. For your own project, choose the dependencies you need. Use Python 3.11 or later and a Lyra checkout for both. To manage the dependencies, install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+Install the bundled city example to try Lyra immediately, or add specific extras to an existing Python project. Both paths require Python 3.11 or later, [uv](https://docs.astral.sh/uv/getting-started/installation/), and a Lyra repository checkout.
 
 ## Prepare the city example environment
 
-From the root of your Lyra checkout, install the city example and its locked dependencies.
+Install the city example and its locked dependencies from the root of your Lyra checkout:
 
 ```sh
 cd examples/city-plugin
 uv sync
 ```
 
-The example uses the SDK to define the city plugin and the runtime to execute it. To try it with the bundled data, [run your first metric locally](../local/).
+This command installs `lyra[sdk]` to define the city plugin and `lyra[runtime]` to execute it locally. Follow [Run your first metric locally](../local/) to execute a metric against the bundled street data.
 
-If you’re developing Lyra itself, follow the [contributor setup instructions](https://github.com/RodolfoFigueroa/Lyra/blob/main/CONTRIBUTING.md).
+If you’re contributing to Lyra itself, follow [Set up and verify changes](../../contribute/development/).
 
 ## Add Lyra to an existing project
 
-Check out the Lyra release or commit you want to use. Choose the Lyra requirement for your task. The names in brackets select optional dependencies, called extras. Pass each extra to uv with `--extra`.
+Choose the Lyra extras that match your task and pass each one to `uv add` with `--extra`. Extras select optional dependency groups so you only install what your project uses:
 
-| What you want to do | What to install |
+| Extra | What it installs and enables |
 | --- | --- |
-| Validate contracts or use date helpers | `lyra` |
-| Submit server jobs, download results, or run `lyra-admin` | `lyra[client]` |
-| Convert client results to pandas or GeoPandas tables | `lyra[client,tables]` |
-| Read native table files, export geospatial files, or work with geometry | `lyra[data]` |
-| Define and inspect plugins with `lyra-plugin` | `lyra[sdk]` |
-| Run plugins locally and cache results | `lyra[runtime]` |
-| Serve metrics over the web, expose Model Context Protocol tools, and run background workers | `lyra[server]` |
-| Summarize Earth Engine imagery within polygons | `lyra[earth-engine]` |
+| `lyra` | Core contract models, Pint unit validation, and date helpers |
+| `lyra[client]` | HTTP client (`httpx`) to submit server jobs, download JSON results, and run `lyra-admin` |
+| `lyra[client,tables]` | Client plus pandas, GeoPandas, and PyArrow to load downloaded Arrow tables as DataFrames |
+| `lyra[client,data]` | Everything in `lyra[client,tables]` plus `pyogrio` for GeoParquet and geospatial file exports |
+| `lyra[sdk]` | Everything in `lyra[data]` plus Pandera and Ibis to author and inspect plugins with `lyra-plugin` |
+| `lyra[runtime]` | Everything in `lyra[sdk]` plus DuckDB, SQLAlchemy, and Psycopg to run plugins locally and cache results in SQLite |
+| `lyra[server]` | Everything in `lyra[runtime]` plus FastAPI, Uvicorn, Redis Queue (RQ), and Model Context Protocol (MCP) server support |
+| `lyra[earth-engine]` | Everything in `lyra[data]` plus the Earth Engine API to summarize imagery inside polygons |
 
-Run the commands for your task from your project directory. Replace `/your_lyra_checkout_here` with the absolute path to your checkout. Keep the checkout at that path and commit the updated `pyproject.toml` and `uv.lock`.
+Run these commands from your project directory. Replace `/your_lyra_checkout_here` with the absolute path to your Lyra checkout, keep the checkout at that path, and commit the updated `pyproject.toml` and `uv.lock`.
 
 ### Write and test a plugin
 
-Add the SDK as a plugin dependency. Declare any other libraries your plugin imports directly.
+Add the SDK as a runtime dependency of your plugin package, alongside any other libraries your calculations import directly:
 
 ```sh
 uv add --extra sdk /your_lyra_checkout_here
 ```
 
-If your tests run the plugin locally, add the runtime as a development dependency.
+Add the local runtime as a development dependency so your test suite can execute your plugin in-process:
 
 ```sh
 uv add --dev --extra runtime /your_lyra_checkout_here
@@ -54,18 +53,20 @@ uv add --dev --extra runtime /your_lyra_checkout_here
 
 ### Connect to a server
 
-For server requests and downloads, install the client extra.
+Add the client extra to submit jobs, poll status, download JSON results, or run `lyra-admin`:
 
 ```sh
 uv add --extra client /your_lyra_checkout_here
 ```
 
-If you also want pandas or GeoPandas tables, use this command to install both extras together.
+Add `tables` alongside `client` when you want pandas or GeoPandas DataFrames from `client.results.tables()`:
 
 ```sh
 uv add --extra client --extra tables /your_lyra_checkout_here
 ```
 
+Swap `--extra tables` for `--extra data` if you also export spatial results to GeoParquet or other geospatial file formats.
+
 ## Choose your next task
 
-[Run a calculation locally](../local/) or [connect the Python client to a server](../../use/python-client/). To deploy your own server, check the [service and data requirements](../../operate/requirements/).
+Follow [Run your first metric locally](../local/) to run a calculation in Python, or [Use the Python client](../../use/python-client/) to connect to a running server. To deploy a shared server, check the prerequisites in [Deploy Lyra](../../operate/deployment/#before-you-start).

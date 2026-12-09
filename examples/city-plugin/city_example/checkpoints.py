@@ -11,8 +11,12 @@ from city_example.metrics import (
     street_lengths,
     street_maintenance,
 )
-from city_example.plugin import build_plugin, create_plugin
-from city_example.provider import CITY_ORIGIN, CityStreetProvider
+from city_example.plugin import create_plugin, streets_for_blocks
+from city_example.provider import (
+    CITY_ORIGIN,
+    CityBlockProvider,
+    CityStreetProvider,
+)
 from city_example.schemas import LENGTHS, MAINTENANCE, STREETS
 from lyra.sdk import LocationDependency, PluginDefinition, metric
 
@@ -21,7 +25,7 @@ from lyra.sdk import LocationDependency, PluginDefinition, metric
 @metric(
     code_revision="1",
     name="city_street_lengths",
-    description="Centreline lengths for all three streets in the bundled city.",
+    description="Centerline lengths for all three streets in the bundled city.",
     origins=(CITY_ORIGIN,),
     outputs={"lengths": LENGTHS},
 )
@@ -29,9 +33,12 @@ def fixture_lengths() -> pd.DataFrame:
     """Expose the existing calculation over a fixed fixture.
 
     Returns:
-        Three identified lengths, measured in projected metres.
+        Three identified lengths, measured in projected meters.
     """
     return calculate_lengths(street_frame(load_city()))
+
+
+# docs:end first
 
 
 def first_plugin() -> PluginDefinition:
@@ -39,10 +46,6 @@ def first_plugin() -> PluginDefinition:
     return PluginDefinition(metrics=[fixture_lengths])
 
 
-# docs:end first
-
-
-# docs:start selected
 def selected_plugin() -> PluginDefinition:
     """Return street selection without the later maintenance graph."""
     return PluginDefinition(
@@ -51,14 +54,11 @@ def selected_plugin() -> PluginDefinition:
     )
 
 
-# docs:end selected
-
-
 # docs:start direct
 @metric(
     code_revision="1",
     name="city_street_maintenance",
-    description="Street maintenance workload under a chosen condition threshold.",
+    description="Street maintenance workload at the chosen threshold.",
     inputs={"streets": LocationDependency(provider=STREETS)},
     outputs={"maintenance": MAINTENANCE},
 )
@@ -70,9 +70,9 @@ def direct_maintenance(
     Returns:
         One maintenance decision per selected street.
     """
-    conditions = pd.DataFrame(
-        streets.drop_duplicates("location_id")[["location_id", "condition_score"]]
-    ).rename(columns={"location_id": "street_id"})
+    unique = streets.drop_duplicates("location_id")
+    rows = unique[["location_id", "condition_score"]]
+    conditions = pd.DataFrame(rows).rename(columns={"location_id": "street_id"})
     return calculate_maintenance(
         calculate_lengths(streets),
         conditions,
@@ -99,6 +99,18 @@ def dependencies_plugin() -> PluginDefinition:
     )
 
 
+def canonical_plugin() -> PluginDefinition:
+    """Return the street graph with canonical block-to-street routing."""
+    return PluginDefinition(
+        metrics=[street_lengths, street_conditions, street_maintenance],
+        location_operations=[streets_for_blocks],
+        resources={
+            "city_streets": CityStreetProvider,
+            "city_blocks": CityBlockProvider,
+        },
+    )
+
+
 def checkpoint(chapter: int) -> PluginDefinition:
     """Return exactly the definitions introduced through a chapter.
 
@@ -113,12 +125,11 @@ def checkpoint(chapter: int) -> PluginDefinition:
         2: selected_plugin,
         3: parameters_plugin,
         4: dependencies_plugin,
+        5: canonical_plugin,
+        6: create_plugin,
+        7: create_plugin,
     }
     if chapter in factories:
         return factories[chapter]()
-    if chapter == 5:
-        return build_plugin(canonical=False)
-    if chapter in {6, 7}:
-        return create_plugin()
     message = "Runnable chapters are numbered 1 through 7."
     raise ValueError(message)

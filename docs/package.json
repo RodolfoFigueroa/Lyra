@@ -20,6 +20,8 @@
     "@astrojs/markdown-remark": "7.3.8",
     "@astrojs/starlight": "^0.41.3",
     "astro": "^7.4.11",
+    "hast-util-from-html": "^2.0.3",
+    "pele": "^1.13.0",
     "starlight-pydocs": "0.3.0"
   },
   "devDependencies": {

@@ -1,0 +1,20 @@
+.lyra-mermaid {
+  margin: 1.5rem 0;
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+
+.lyra-mermaid .pele {
+  --pele-bg: var(--sl-color-bg);
+  --pele-fg: var(--sl-color-text);
+  --pele-muted: var(--sl-color-gray-3);
+  --pele-line: var(--sl-color-gray-2);
+  --pele-surface: var(--sl-color-bg-nav);
+  --pele-surface-alt: var(--sl-color-gray-6);
+  --pele-border: var(--sl-color-hairline-light);
+  --pele-accent: var(--sl-color-text-accent);
+  --pele-font: var(--sl-font);
+  --pele-font-mono: var(--sl-font-mono);
+  --pele-radius: 6px;
+}

@@ -1,76 +1,72 @@
 ---
 title: Troubleshoot a deployment
-description: Diagnose startup failures, missing metrics, queued work, and failed calculations.
+description: Diagnose startup failures, missing metrics, queued work, and worker graph failures from symptoms and job diagnostics.
 contentType: Troubleshooting
-contentPlan: operate/troubleshooting
-sidebar: { label: "Troubleshoot A Deployment" }
+sidebar: { label: "Troubleshoot a deployment" }
 ---
 
-Start with the symptom you can observe. Use the job’s identifiers and logs to trace failures across the API and workers.
+Start from the symptom you observe, then narrow the cause with health probes, `lyra-admin` diagnostics, and structured worker logs.
 
 ## Start with a short inspection
 
-Collect these observations before restarting a process, so you can identify where the failure occurs:
+Gather live state before restarting services so you can pinpoint where the failure occurred:
 
-1. Check `/live` and `/ready`.
-2. Inspect administrator status and its observation metadata.
-3. Run `lyra-admin catalog show` and look for the requested metric.
-4. Run `lyra-admin queue show` and check for an active worker.
-5. Read worker startup logs and the job’s administrator diagnostics.
+1. Check `GET /live` and `GET /ready`.
+2. Run `uv run lyra-admin status` to verify the API version, Valkey health, catalog fingerprint, and queue settings.
+3. Run `uv run lyra-admin catalog show` and verify the requested metric appears.
+4. Run `uv run lyra-admin queue show` and check for active workers in `observed_workers`.
+5. Read worker startup logs and `uv run lyra-admin jobs get your_job_id_here` for failing jobs.
 
-Use the [command-line interface (CLI) guide](../admin-cli/) to find the inspection commands. Correct invalid plugin definitions or install missing packages before restarting.
+Use [Monitor and administer a deployment](../monitoring/) for connection options (or substitute `docker compose exec api lyra-admin` inside the Compose example).
 
 ## Diagnose startup and discovery
 
-If a process fails to start or a metric is missing, check the deployment inputs that control discovery and worker loading:
+When the API or worker fails to boot or a metric is absent from `/metrics`, check these deployment causes:
 
-| Symptom | Check |
+| Symptom | Diagnosis and fix |
 | --- | --- |
-| Process exits during startup | TOML syntax, required credentials, and readable paths |
-| `/live` succeeds but `/ready` reports `degraded` | Check the API’s connection to Valkey. |
-| `/ready` returns HTTP 503 | Check that the API can read the configured SQLite result store. |
-| Metric is absent from the catalog | Installed distribution, enabled entry, factory import, and registered metrics |
-| Worker fails to start | Plugin imports, name collisions, and graph validation |
+| Process exits during startup | Check `lyra.toml` syntax with `uv run lyra-admin config validate`, confirm `LYRA_AGENT_API_KEY` and `LYRA_ADMIN_API_KEY` are distinct and set on the API, and verify mounted paths exist |
+| `/live` succeeds but `/ready` returns `degraded` | Verify Valkey is running, reachable at `valkey.url`, and not rejecting connections; completed jobs stay readable from SQLite while Valkey is down |
+| `/ready` returns HTTP 503 (`not_ready`) | Verify the API has read/write access to `result_store_path` and its parent directory on local single-host storage |
+| Metric is absent from the catalog | Confirm the distribution is installed in the image, enabled under `[[plugins.installed]]`, exports its `lyra.plugins` entry point, and registers the metric as public (`private=False`) |
+| Worker fails to start | Inspect worker logs for plugin import failures, duplicate node or provider names, and invalid dependency graphs |
 
-For plugin resource failures, check the resource settings and credential references on workers executing the affected job. Follow [Configure plugin resources](../configuration/#configure-plugin-resources) to check the setup.
+The API validates the complete plugin catalog at startup before accepting traffic. An empty catalog is valid, but startup stops on:
 
-The API validates plugin catalogs before creating service clients. An empty catalog is valid. Validation stops startup if it finds:
+- Invalid plugin definitions or schemas
+- Duplicate metric, operation, or provider names
+- Invalid dependency graphs or ambiguous canonical routes
 
-- Invalid plugin definitions
-- Duplicate declarations
-- Invalid graphs
-
-Read the process logs, correct the reported plugin or configuration error, then restart the API and workers.
-
-At startup, the API and workers import enabled plugin factories and validate their definitions. Install each plugin and its dependencies in the shared deployment image, and use matching configuration for both processes.
+Both the API and workers must run the same plugin versions and configuration. For plugin resource startup or acquisition errors, verify `[resources.resource_name.config]` and `[resources.resource_name.secrets]` on workers using [Configure plugin resources](../configuration/#configure-plugin-resources).
 
 ## Diagnose submission and execution
 
-Once startup succeeds, use the observed job behavior or error code to narrow the investigation:
+`POST /jobs` runs full schema and Pydantic validation (including cross-field model validators) synchronously before enqueueing work. Use the HTTP status or worker `error.type` to isolate the failure:
 
-| Symptom | Check |
+| Symptom or `error.type` | Diagnosis and fix |
 | --- | --- |
-| Job stays queued | Run `lyra-admin workers list`. If no worker has a fresh heartbeat, check the worker startup logs. If all workers are busy, the job waits for one to finish. |
-| Worker reports an unknown metric | API and worker package/configuration agreement |
-| Submission returns 422 | The live request schema, required parameters, and named ID selections |
-| Job location resolution fails | Read the failure’s node, input, and reason. Check worker logs, provider configuration, credentials, and source availability. |
-| Job fails with `invalid_input` | Python validators, defaults, and cross-field rules |
-| Job fails with `invalid_result` | Output keys, native table types, CRS, and public serialization |
-| Job fails with `resource_configuration` | The named resource’s settings and credential references in `lyra.toml` |
-| Job fails while querying a source | The failing node’s logs, source availability, and the plugin’s connection settings |
+| Job stays `queued` | Run `uv run lyra-admin workers list`; inspect worker logs if no worker has a fresh heartbeat, or wait if all workers are busy |
+| `POST /jobs` returns HTTP 404 or HTTP 422 | Check the metric name, required parameters, cross-field validation rules, provider selections, and intervention schemas against `GET /metrics/{name}` |
+| Job fails with `bound_plan` | The worker’s compiled catalog produced a different computation plan than the API recorded at submission; align API and worker plugin versions and `lyra.toml`, then run [Update a deployment safely](../updates/) |
+| Job fails with `location_resolution` | Read `node`, `path` (the failing input name), `ids`, `reason`, `receiving_input`, and `target_paths`; check worker logs, provider credentials, unknown IDs, and base-dataset intervention conflicts |
+| Job fails with `invalid_input` | Read `node`, `path`, and `message`; verify worker plugin definitions match the API catalog |
+| Job fails with `invalid_result` | Read `node`, `path`, `failures`, and `truncated`; fix output keys, DataFrame/GeoDataFrame dtypes, CRS, or JSON serialization in the plugin |
+| Job fails with `resource_configuration` | Read `path` (the failing resource name) and check its `[resources.resource_name]` settings and secret files or environment variables on workers |
+| Job fails with `concurrent_metric_failures` | Read `entries` (one failure record per failed parallel branch, each carrying `node`, `dependency_path`, `receiving_input`, and `target_paths` for named jobs) and resolve each underlying error |
+| Job fails with `worker` | Inspect worker logs for the full traceback on `node`, verify external source availability, and review plugin connection settings |
 
-A schema-valid request can fail Python validation before its handler runs. Fix the underlying input or semantic rule rather than repeatedly submitting the same payload.
+Fix the underlying input, configuration, or plugin error before submitting a new job; retrying an identical failing payload reproduces the failure.
 
 ## Diagnose a graph failure
 
-Find the failing node and dependency path in the job details, then inspect the worker logs for the exception. One worker runs the whole graph. Check that it has the plugins, source clients, and permissions the failing node needs.
+Inspect `node`, `dependency_path`, `receiving_input`, and (for named-target jobs) `target_paths` in `uv run lyra-admin jobs get your_job_id_here`, then find the matching `job_id` and `node` in worker JSON logs for the full Python traceback. Because one worker executes the entire graph, verify that worker containers have every plugin, resource credential, and network route the failing node needs.
 
-Execution stops at the first failure and publishes no partial outputs. A new submission starts a fresh graph; it does not resume a failed node.
+When `worker.max_parallel_metrics` is `1` (the default), execution stops after the first failing node. When `worker.max_parallel_metrics > 1`, Lyra stops launching new metric handlers after a failure, drains already-running handlers without waking downstream dependents, and reports multiple failures together under `concurrent_metric_failures` (`entries`).
+
+Worker jobs evaluate transiently and commit atomically only after full validation, so a failed job writes nothing to SQLite and leaves earlier saved results intact. Submitting a new job always starts fresh rather than resuming a failed node.
 
 ## Distinguish missing results from active work
 
-Check terminal history by job ID. Restore Valkey access to inspect queued and running jobs.
+Completed job statuses, structured errors, outputs, and reports stay readable in SQLite by `job_id` even when Valkey is down. Restore Valkey connectivity to inspect queued or running jobs, check worker heartbeats, or accept new submissions.
 
-A local wait timeout leaves the remote job running. Reconnect with its ID. See [job handling](../../use/jobs/) and [results](../../use/results/) for the consumer-facing behavior.
-
-After correcting a deployment, follow [the safe update procedure](../updates/) before reopening submissions.
+A client-side wait timeout leaves the server job running; reconnect with the same `job_id` instead of submitting a duplicate job. Read [Monitor jobs and handle failures](../../use/jobs/) and [Read, download, and export results](../../use/results/) for consumer recovery, and follow [Update a deployment safely](../updates/) before reopening traffic after a fix.

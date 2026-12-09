@@ -98,7 +98,6 @@ def test_command_reports_absent_extra(
 @pytest.mark.parametrize(
     ("module", "missing", "extra"),
     [
-        ("lyra.utils.geometry", "geopandas", "data"),
         ("lyra.utils.ee", "ee", "earth-engine"),
     ],
 )

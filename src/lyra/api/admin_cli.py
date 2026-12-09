@@ -60,7 +60,7 @@ _COMMANDS = (
     ),
     _Command(
         "jobs list",
-        "List retained jobs.",
+        "List live or completed jobs.",
         lambda c, a: c.jobs.list(limit=a.limit, status=a.status, offset=a.offset),
     ),
     _Command(
@@ -161,17 +161,36 @@ def _command_arguments(parser: argparse.ArgumentParser, command: _Command) -> No
             help="Check process liveness instead of readiness.",
         )
     elif command.name == "jobs list":
-        parser.add_argument("--limit", type=_limit, default=50)
+        parser.add_argument(
+            "--limit",
+            type=_limit,
+            default=50,
+            help="Maximum number of jobs to return (1-200, default: %(default)s).",
+        )
         parser.add_argument(
             "--status",
             required=True,
             choices=("queued", "running", "succeeded", "failed"),
+            help="Job lifecycle status to list.",
         )
-        parser.add_argument("--offset", type=int, default=0)
+        parser.add_argument(
+            "--offset",
+            type=int,
+            default=0,
+            help="Number of matching jobs to skip (default: %(default)s).",
+        )
     elif command.name == "jobs get":
-        parser.add_argument("id", type=_nonempty)
+        parser.add_argument(
+            "id",
+            type=_nonempty,
+            help="32-character hexadecimal job ID.",
+        )
     elif command.name == "workers get":
-        parser.add_argument("name", type=_nonempty)
+        parser.add_argument(
+            "name",
+            type=_nonempty,
+            help="Registered worker name.",
+        )
 
 
 def build_parsers() -> list[argparse.ArgumentParser]:
@@ -233,8 +252,21 @@ def build_parsers() -> list[argparse.ArgumentParser]:
             )
         else:
             if group not in groups:
+                group_descriptions = {
+                    "jobs": "Inspect live and completed jobs.",
+                    "workers": "Inspect registered RQ workers.",
+                    "queue": "Inspect the deployment job queue.",
+                    "plugins": "Inspect configured installed plugins.",
+                    "catalog": "Inspect the loaded metric catalog.",
+                }
+                group_description = group_descriptions.get(
+                    group, f"Inspect {group} on a running Lyra server."
+                )
                 group_parser = roots.add_parser(
-                    group, help=f"Inspect {group}.", allow_abbrev=False
+                    group,
+                    help=group_description,
+                    description=group_description,
+                    allow_abbrev=False,
                 )
                 parsers.append(group_parser)
                 groups[group] = group_parser
@@ -258,14 +290,26 @@ def build_parsers() -> list[argparse.ArgumentParser]:
                 _command_arguments(leaf, command)
                 parsers.append(leaf)
     config_group = roots.add_parser(
-        "config", help="Validate local server configuration."
+        "config",
+        help="Validate local server configuration.",
+        description="Validate local Lyra server configuration files offline.",
+        allow_abbrev=False,
     )
     config_commands = config_group.add_subparsers(dest="config_command", required=True)
     validate = config_commands.add_parser(
         "validate",
         help="Check a TOML file offline without credentials or network access.",
+        description=(
+            "Validate a Lyra TOML configuration file offline without credentials "
+            "or network access."
+        ),
+        allow_abbrev=False,
     )
-    validate.add_argument("validate_config_path", metavar="PATH")
+    validate.add_argument(
+        "validate_config_path",
+        metavar="PATH",
+        help="Path to the Lyra TOML configuration file to validate.",
+    )
     parsers.extend([config_group, validate])
     return parsers
 

@@ -1,62 +1,80 @@
 ---
 title: Run a local plugin server
-description: Run your plugin through the API and worker from an editable checkout.
+description: Run a local Lyra API and worker against editable plugin checkouts using lyra-plugin dev.
 contentType: How-to
-contentPlan: plugins/development
-sidebar: { label: "Run a Local Plugin Server" }
+sidebar: { label: "Run a local plugin server" }
 ---
 
 import { Steps } from '@astrojs/starlight/components';
 
-Use `lyra-plugin dev` to test your plugin through the local API and worker. The launcher installs your plugins in a separate uv environment. It uses the same Lyra checkout, Git commit, or release as your SDK.
+Use `lyra-plugin dev` to run a local Lyra API and worker against one or more editable plugin checkouts. The launcher creates an isolated `uv` environment using the same Lyra checkout, Git commit, or release installed in your SDK, and runs with Model Context Protocol (MCP) disabled (`mcp.enabled = False`; there is no `--mcp` flag).
 
-## Start the city example <span id="develop-with-editable-sources"></span>
+## Start the city example
 
-Install [uv and the Lyra SDK](../../start/installation/) on Linux, macOS, or Windows Subsystem for Linux (WSL). For the default setup, install Valkey and make sure `valkey-server` is on your `PATH`. You can also [use an existing Valkey server](#use-an-existing-valkey-server) without installing Valkey locally.
+Install [uv and the Lyra SDK](../../start/installation/) on Linux, macOS, or Windows Subsystem for Linux (WSL). For the default private broker, install Valkey so `valkey-server` is available on your `PATH`; otherwise follow [Use an existing Valkey server](#use-an-existing-valkey-server).
 
 <Steps>
 
-1. From the Lyra repository root, start the city plugin’s API and worker. The launcher starts a private Valkey server with an empty queue and stops it after the worker exits.
+1. From the Lyra repository root, start the city plugin’s local API and worker:
 
    ```sh
    cd examples/city-plugin
    uv run lyra-plugin dev
    ```
 
-2. Leave that terminal open for API and worker logs. In another terminal, open the credentials file at the path the launcher prints. Use `LYRA_AGENT_API_KEY` from that file to [submit a city job](../../quickstart/#set-your-connection-details) at `http://127.0.0.1:5219`.
+   By default, `lyra-plugin dev` launches a private `valkey-server` bound to an ephemeral Unix socket in `/tmp/lyra-*/sock` (`--port 0`, `--save ""`, `--appendonly no`). This avoids TCP port conflicts and discards live queue state when the session exits, while stopping the broker cleanly after the worker exits.
+
+2. Leave that terminal open for API and worker logs. In a second terminal, source the printed `Credentials:` file to export `LYRA_AGENT_API_KEY` and `LYRA_ADMIN_API_KEY`, then [submit a city job](../../quickstart/#set-server-details) to `http://127.0.0.1:5219`:
+
+   ```sh
+   set -a
+   source /path/to/keys.env
+   set +a
+   export LYRA_URL="http://127.0.0.1:5219"
+   ```
 
 </Steps>
 
-For your own plugin, install `lyra[sdk]` in its checkout and run `uv run lyra-plugin dev` there.
+For your own plugin checkout, install `lyra[sdk]` in its environment and run `uv run lyra-plugin dev` from the checkout root.
 
 ## Use an existing Valkey server
 
-From your plugin checkout, pass the server’s URL to `--valkey-url`. After startup checks pass, the launcher **discards waiting jobs from this checkout’s queue**. Other queues on the server keep their jobs.
+Pass `--valkey-url` to connect to an external Valkey server instead of launching a private `valkey-server`. Lyra probes Valkey readiness for up to 10s; once startup checks pass, the launcher **discards waiting jobs from this checkout’s queue** while leaving other queues on the server intact.
 
-For a Valkey server running on your machine at port 6379, run this command. The server keeps running when you stop the dev session.
+`--valkey-url` accepts three URL schemes:
+
+- **`redis://host:port/db`**: unencrypted TCP connection (for example, `redis://localhost:6379/0`)
+- **`rediss://host:port/db`**: TCP connection encrypted with TLS
+- **`unix:///absolute/path/to/sock`**: three-slash absolute Unix socket path
+
+Lyra rejects `valkey://` and `valkeys://` URLs (because it connects through `redis-py` and Redis Queue (RQ) underneath), as well as `unix:/path` and relative `unix://` paths. For a local Valkey server on port `6379`, run:
 
 ```sh
 uv run lyra-plugin dev --valkey-url redis://localhost:6379/0
 ```
 
-## Load your edits
+Your external Valkey server keeps running after you stop `lyra-plugin dev`.
 
-Saving a Python file leaves the running services on the code they loaded at startup. When an edit changes results for the same inputs, update the affected node’s [`code_revision`](../../concepts/caching/#keep-cached-results-current) before restarting.
+## Load your edits and locate persisted files
 
-Press Ctrl-C once to stop submissions and let the worker finish its active job. Press Ctrl-C again if you want to interrupt that job.
+Running services keep the code they loaded at startup. Update the affected node’s [`code_revision`](../../concepts/caching-and-revisions/#keep-cached-results-current) whenever an edit changes results for identical inputs, then restart the dev session:
 
-Rerun `uv run lyra-plugin dev` to load your edits and synchronize dependency changes. The launcher keeps the uv environment and worker scratch files in a cache directory for each checkout. Your API keys and completed SQLite results persist there across sessions.
+- Press Ctrl-C once to stop new submissions and let the worker finish its active job.
+- Press Ctrl-C a second time to interrupt the active job immediately.
+- Rerun `uv run lyra-plugin dev` to load your edits and sync dependency changes.
+
+Each primary checkout stores its development files under `$XDG_CACHE_HOME/lyra/lyra-dev-<hash>` (or `~/.cache/lyra/lyra-dev-<hash>` when `XDG_CACHE_HOME` isn’t set). The isolated `uv` environment, `keys.env`, and SQLite result store (`results.sqlite3`) persist across sessions in that directory, while the private Valkey queue starts empty on each run.
 
 ## Add another checkout
 
-Stop the session, then relaunch with `--plugin` for each additional checkout. If your provider plugin lives in `../city-providers`, start both plugins together.
+Stop the session, then relaunch with `--plugin` for each extra editable checkout (for example, a companion provider plugin in `../city-providers`):
 
 ```sh
 uv run lyra-plugin dev --plugin ../city-providers
 ```
 
-Run the command in the primary plugin’s directory, or pass its path with `--project`. For an independent session, start a different primary checkout with `--port 5220`. Each checkout has its own waiting queue.
+Run the command from the primary plugin directory or pass its path with `--project`. To run two independent dev checkouts side by side, pass `--port 5220` to the second session; each checkout uses its own queue name.
 
 ## Supply plugin settings and credentials
 
-Pass `--resources resources.toml` to load the plugin’s [resource settings and credential references](../../operate/resources/). Specify relative credential file paths from the directory containing `resources.toml`. Export any referenced environment variables before starting the session.
+Pass `--resources resources.toml` to load `[resources.*]` blocks written in TOML matching [Configure plugin resources](../../operate/configuration/#configure-plugin-resources). Relative credential file paths resolve from the directory containing `resources.toml`, and any referenced environment variables must be exported before launching `lyra-plugin dev`.

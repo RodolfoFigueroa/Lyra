@@ -3,15 +3,28 @@
     "job_id": "12345678901234567890123456789013",
     "status": "succeeded",
     "result_kind": "table",
+    "metric": "built_form",
+    "completed_at": "2026-10-27T00:00:05Z",
+    "download": "/jobs/12345678901234567890123456789013/result/download",
+    "provenance": {
+      "metric": "built_form",
+      "catalog_fingerprint": "catalog-1",
+      "plugin": {
+        "name": "city",
+        "version": "1"
+      },
+      "created_at": "2026-10-27T00:00:00Z",
+      "input": {
+        "location": {
+          "type": "object",
+          "count": 2
+        }
+      }
+    },
     "outputs": {
       "summary": {
         "metadata": {
           "row_count": 1,
-          "declaration": {
-            "kind": "table",
-            "columns": [],
-            "geometry": null
-          },
           "spatial": false,
           "crs": null,
           "geometry_types": [],
@@ -23,6 +36,27 @@
               "minimum": 1,
               "maximum": 1
             }
+          },
+          "declaration": {
+            "kind": "table",
+            "meaning": null,
+            "granularity": null,
+            "columns": [
+              {
+                "name": "count",
+                "dtype": "int64",
+                "parameters": {},
+                "unique": false,
+                "checks": [],
+                "unit": "count",
+                "description": "Summary record count",
+                "nullable": false
+              }
+            ],
+            "geometry": null,
+            "checks": [],
+            "ordered": false,
+            "unique": null
           }
         },
         "preview": [
@@ -40,11 +74,6 @@
       "parcels": {
         "metadata": {
           "row_count": 1,
-          "declaration": {
-            "kind": "table",
-            "columns": [],
-            "geometry": "geometry"
-          },
           "spatial": true,
           "crs": "EPSG:4326",
           "geometry_types": [
@@ -58,6 +87,37 @@
               "minimum": 2,
               "maximum": 2
             }
+          },
+          "declaration": {
+            "kind": "table",
+            "meaning": null,
+            "granularity": null,
+            "columns": [
+              {
+                "name": "count",
+                "dtype": "int64",
+                "parameters": {},
+                "unique": false,
+                "checks": [],
+                "unit": "count",
+                "description": "Parcel count",
+                "nullable": false
+              },
+              {
+                "name": "geometry",
+                "dtype": "geometry",
+                "parameters": {},
+                "unique": false,
+                "checks": [],
+                "unit": null,
+                "description": "Parcel geometry",
+                "nullable": false
+              }
+            ],
+            "geometry": "geometry",
+            "checks": [],
+            "ordered": false,
+            "unique": null
           }
         },
         "preview": {
@@ -65,15 +125,15 @@
           "features": [
             {
               "type": "Feature",
+              "properties": {
+                "count": 2
+              },
               "geometry": {
                 "type": "Point",
                 "coordinates": [
-                  -99,
-                  20
+                  -99.0,
+                  20.0
                 ]
-              },
-              "properties": {
-                "count": 2
               }
             }
           ]
@@ -86,21 +146,15 @@
         }
       }
     },
-    "provenance": {
-      "metric": "built_form",
-      "catalog_fingerprint": "catalog-1",
-      "plugin": {
-        "name": "city",
-        "version": "1"
-      },
-      "created_at": "2026-10-27T00:00:00Z",
-      "input": {
-        "location": {
-          "type": "object",
-          "count": 2
-        }
-      }
-    },
-    "download": "/jobs/12345678901234567890123456789013/result/download"
+    "error": null,
+    "truncation": {
+      "omitted_rows": 0,
+      "omitted_columns": 0,
+      "shortened_strings": 0,
+      "omitted_sections": [
+        "provenance.accepted.plan details",
+        "provenance.input details"
+      ]
+    }
   }
 }

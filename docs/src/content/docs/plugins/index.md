@@ -2,30 +2,33 @@
 title: Build plugins
 description: Choose a guided plugin tutorial or an independent authoring task.
 contentType: Landing
-contentPlan: plugins/index
-sidebar: { label: "Choose An Authoring Guide" }
+sidebar: { label: "Choose an authoring guide" }
 ---
 
-A plugin makes your Python calculations available for other people to discover and run through Lyra. You describe their inputs and result tables, and connect calculations when one needs another’s output. Start with the guided city project if you’re new to Lyra, or choose an individual guide for a change to an existing plugin.
+A plugin exposes your Python calculations so people can discover and run them through Lyra. You declare typed inputs, output tables, and data providers, and connect metrics when one calculation reuses another’s table. Start with the guided city tutorial if you’re new to Lyra, or pick a standalone guide for your specific task.
 
 ## Build your first plugin
 
-[Build a city analysis plugin](./tutorial/) develops a street maintenance report across eight runnable chapters. You’ll measure streets, decide which need maintenance, and share that workload between blocks. The project includes the data, calculation helpers, and tests. You can run it without services or credentials.
+[Build a city plugin](./tutorial/) develops a street-maintenance plugin across seven runnable chapters. You’ll measure streets, classify maintenance need, route block selections to streets, and aggregate workload by block. The project bundles its sample data, calculation helpers, and tests so you can run every step without external services or credentials.
 
-## Adapt or extend a calculation
+If you’re creating a new plugin repository instead of starting from the city example, use the [from-scratch package template](./packaging/#start-a-new-plugin-from-scratch).
 
-Use the guide matching your task:
+## Choose a standalone authoring guide
+
+Pick the guide that matches the change you need to make:
 
 | Task | Guide |
 | --- | --- |
-| Accept settings and selected locations | [Define metric inputs](./authoring/) |
-| Describe and validate returned tables | [Declare output tables](./outputs/) |
-| Reuse another metric’s table | [Connect metric dependencies](./dependencies/) |
-| Select existing target locations for a calculation | [Location operations](./location-operations/) |
-| Resolve IDs from your own source | [Location providers](./location-providers/) |
-| Supply data clients, settings, or credentials | [Runtime services and resources](./runtime/) |
-| Check behavior without services | [Plugin tests](./testing/) |
-| Give an operator a verified package | [Package a plugin](./publish-and-debug/) |
-| Adapt a workflow with a coding agent | [Agent-assisted authoring](./agent-assisted-authoring/) |
+| Write and register metrics, parameters, and descriptions | [Write and register metrics](./authoring/) |
+| Describe and validate returned tables and units | [Declare output tables and units](./outputs/) |
+| Connect metrics and forward parameters or locations | [Connect metrics and dependencies](./dependencies/) |
+| Derive locations and configure canonical routing | [Derive and route locations](./location-operations/) |
+| Resolve location IDs from a custom or managed source | [Define location providers](./location-providers/) |
+| Share data clients, credentials, and runtime context | [Resources and runtime context](./resources/) |
+| Access Google Earth Engine inside metrics | [Use Earth Engine in metrics](./earth-engine/) |
+| Test metric functions and graphs without live services | [Test a plugin](./testing/) |
+| Run a local API and worker against editable checkouts | [Run a local plugin server](./development/) |
+| Start a new package, inspect definitions, and hand off | [Package and inspect a plugin](./packaging/) |
+| Adapt an existing calculation with a coding agent | [Use agent-assisted authoring](./agent-assisted-authoring/) |
 
-For shared vocabulary, read [metrics and plugins](../concepts/model/). Look up exact supported values in [reference](../reference/). Operators [install and enable packages](../operate/plugins/) independently of authoring.
+For shared concepts and vocabulary, read [How Lyra works](../concepts/how-lyra-works/). Look up exact rules and schemas in [Reference](../reference/). Operators [install and enable plugin packages](../operate/plugins/) separately from plugin authoring.

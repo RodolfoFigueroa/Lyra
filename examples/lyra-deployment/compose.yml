@@ -22,7 +22,11 @@ services:
     ports:
       - "5219:5219"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5219/ready', timeout=2).read()"]
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, sys, urllib.request; data = json.load(urllib.request.urlopen('http://localhost:5219/ready', timeout=2)); sys.exit(0 if data.get('status') == 'ready' else 1)"
       interval: 5s
       timeout: 3s
       retries: 20

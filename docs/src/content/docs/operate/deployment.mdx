@@ -1,72 +1,93 @@
 ---
 title: Deploy Lyra
-description: Start the city example deployment with a shared image, configuration, and Valkey.
+description: Start the canonical Docker Compose deployment or run the API and workers directly, then verify readiness and worker heartbeats.
 contentType: How-to
-contentPlan: operate/deployment
 sidebar: { label: "Deploy Lyra" }
 ---
 
 import { Steps } from '@astrojs/starlight/components';
 
-Use Docker Compose to run the city plugin on your server. Build one image for the API and workers, then check API readiness and worker heartbeats.
+Deploy Lyra with Docker Compose using `examples/lyra-deployment/` as your canonical production template, building one shared image for the API and workers, or launch both processes directly on a host. If you want to test a calculation without running services, follow [Run your first metric locally](../../start/local/).
 
-Follow the [deployment requirements](../requirements/) before you start. Compose starts Valkey for the job queue, and the city plugin reads its bundled dataset.
+## Before you start
+
+Prepare the shared queue, credentials, configuration, and persistent storage that the API and workers require:
+
+| Requirement | What to prepare |
+| --- | --- |
+| Container tools | Docker with Compose and named build contexts, or Python 3.11+ with `uv` for bare-metal processes and host `lyra-admin` commands |
+| Application environment | `lyra[server,client]` (included in `examples/lyra-deployment/pyproject.toml`) plus every enabled plugin and its transitive dependencies from a locked dependency set |
+| Valkey | Version 7.2 or later reachable from the API and workers for Redis Queue (RQ) queueing, live progress, worker heartbeats, and temporary tracebacks |
+| Data services (optional) | PostgreSQL with PostGIS or other external services required by your plugins, configured under [named resources](../configuration/#configure-plugin-resources) |
+| API credentials | One random agent key (`LYRA_AGENT_API_KEY`) and one distinct administrator key (`LYRA_ADMIN_API_KEY`) |
+| Configuration | One `lyra.toml` shared by the API and every worker |
+| Persistent storage | A writable `/lyra_data` volume on one host shared by the API and workers for durable SQLite job history, execution reports, and result tables |
+
+Use `examples/lyra-deployment/` as the canonical Docker Compose deployment template: it starts Valkey, builds one shared image containing `lyra-city-example`, and bundles the city dataset with no external database required. The repository root `Dockerfile` builds only the bare core Lyra image without plugins, and root `config.example.toml` and `.env.example` serve as reference templates.
+
+Prepare the data source for each [location provider](../../plugins/location-providers/) following its record ID and CRS rules, and install every enabled plugin and transitive dependency in the shared deployment image. If you copy `examples/lyra-deployment/` into an independent deployment repository, pin production Git plugin sources to full commits and commit `uv.lock`; review [Install plugins in Docker](../plugins/) when adding packages.
 
 <Steps>
 
-1. ## Prepare the example configuration <span id="1-prepare-the-example-configuration"></span>
+1. ## Prepare the example configuration
 
-   From the repository root:
+   From the repository root, copy the example environment file:
 
    ```sh
    cd examples/lyra-deployment
    cp .env.example .env
    ```
 
-   Set `api.public_base_url` in the example’s `lyra.toml` to the server URL your clients can reach.
+   Inspect `examples/lyra-deployment/lyra.toml` before editing it. The file declares `schema_version = 8`, sets `result_store_path = "/lyra_data/results.sqlite3"`, points `[valkey]` at `redis://valkey:6379/0` (the Compose Valkey service), configures `[logging]`, `[jobs]`, and `[mcp]`, enables `lyra-city-example` under `[plugins]`, and starts six RQ worker processes under `[worker]`.
 
-   For local development, the public URL can be `http://localhost:5219`. For remote use, configure your public HTTPS URL and [reverse proxy](../configuration/#configure-a-reverse-proxy).
+   Set `api.public_base_url` in `lyra.toml` to the URL your clients reach. Keep `http://localhost:5219` for local evaluation, or set your public HTTPS URL when running behind a [reverse proxy](../configuration/#configure-a-reverse-proxy).
 
-   The example sets `valkey.url` to `redis://valkey:6379/0`, where `valkey` is the Compose service name. The configuration enables `lyra-city-example` and its bundled dataset. The first server job uses `street-1` from this provider.
+   When you complete the city tutorial in this repository checkout, the default `CITY_PLUGIN_SOURCE=../city-plugin` includes your edits. To package a separate checkout instead, set `CITY_PLUGIN_SOURCE` in `.env` to its absolute path and [export your entry-point factory](../../plugins/tutorial/test-and-package/#export-your-factory) before building.
 
-   If you completed the city tutorial in this checkout, the default `CITY_PLUGIN_SOURCE=../city-plugin` includes your changes. For a separate copy, set `CITY_PLUGIN_SOURCE` in `.env` to that project’s absolute directory. [Export your entry-point factory](../../plugins/tutorial/package/) before building the deployment image.
+1. ## Supply credentials
 
-1. ## Supply credentials <span id="2-supply-credentials"></span>
-
-   Set these variables in `.env`:
+   Set distinct random secrets in `.env`:
 
    ```text
-   LYRA_AGENT_API_KEY=your_random_agent_secret_here
-   LYRA_ADMIN_API_KEY=your_different_random_admin_secret_here
+   LYRA_AGENT_API_KEY=your_random_agent_key_here
+   LYRA_ADMIN_API_KEY=your_different_admin_key_here
    ```
 
-   Keep `.env` outside version control. The example mounts configuration read-only and includes the city data in the plugin package. Only API services receive API keys.
+   Keep `.env` out of version control. Compose passes both keys only to the `api` service and mounts `lyra.toml` read-only on both `api` and `worker`.
 
-1. ## Validate the TOML <span id="3-validate-the-toml"></span>
+1. ## Validate the configuration
 
-   From `examples/lyra-deployment`, validate the configuration using the repository’s Python environment.
+   Validate `lyra.toml` offline before starting containers. From `examples/lyra-deployment` in a repository checkout with `uv` installed, run `lyra-admin` through the root project environment (in a standalone project with `lyra[client]`, omit `--project ../..`):
 
    ```sh
    uv run --project ../.. lyra-admin config validate lyra.toml
    ```
 
-   This offline check validates the file’s syntax and field values. Check service health after startup.
-
-1. ## Build and start <span id="4-build-and-start"></span>
-
-   From `examples/lyra-deployment`:
+   If you don’t have `uv` installed on the host, build the image first and validate inside a one-off container:
 
    ```sh
-   docker compose up -d --build
+   docker compose build api
+   docker compose run --rm --no-deps api \
+     lyra-admin config validate /lyra_data/config/lyra.toml
    ```
 
-   The production build installs the locked dependencies into one image for API and workers. At startup, both processes import enabled distributions through their entry-point factories and compile the live definitions.
+   Offline validation checks TOML syntax and configuration fields without connecting to Valkey or reading secrets.
 
-   The example starts six worker processes that read from the same queue, `lyra`. Each process can run one graph at a time. To change the queue or process count, set `jobs.queue` or `worker.concurrency` in the [shared configuration](../configuration/#place-configuration-and-secrets).
+1. ## Build and start
 
-1. ## Check API readiness and worker heartbeats <span id="5-check-api-readiness-and-worker-heartbeats"></span>
+   Build the shared image and start Valkey, the API, and workers from `examples/lyra-deployment`:
 
-   Check the API health endpoints and read the most recent startup logs for both services.
+   ```sh
+   docker compose up -d --build --wait
+   ```
+
+   Compose builds one image for both `api` and `worker` from locked dependencies, and `--wait` waits until the API healthcheck confirms `GET /ready` returns `status: "ready"` (both SQLite and Valkey healthy). At startup, both services import enabled plugins through their `lyra.plugins` entry points and compile the registered plugin catalog.
+
+   The example starts six worker processes consuming queue `lyra`, each running one job at a time. Adjust `jobs.queue`, `worker.concurrency`, or `worker.max_parallel_metrics` in [Configure Lyra, resources, and storage](../configuration/#place-configuration-and-secrets).
+
+1. ## Check API readiness and worker heartbeats
+
+   Check the public health endpoints and recent logs for both services:
 
    ```sh
    curl -i http://localhost:5219/live
@@ -74,34 +95,52 @@ Follow the [deployment requirements](../requirements/) before you start. Compose
    docker compose logs --tail=100 api worker
    ```
 
-   Expect HTTP 200 from both endpoints. `/live` confirms that the API is running. In the `/ready` response, check that both `sqlite.status` and `valkey.status` are `ok`.
+   Expect HTTP 200 from both endpoints. Confirm `/live` reports `"status": "ok"` and `/ready` reports `"status": "ready"` with both `sqlite.status` and `valkey.status` set to `"ok"`.
 
-   Check for active workers from the API container, where Compose sets the administrator key.
+   Verify active workers through the `api` container, which includes `lyra[client]` and inherits `LYRA_ADMIN_API_KEY` from Compose:
 
    ```sh
    docker compose exec api lyra-admin --json queue show
    ```
 
-   Look for the queue name `lyra` and at least one worker ID in `observed_workers`. An empty list means no worker has reported a fresh heartbeat on that queue.
+   Confirm `name` is `"lyra"` and `observed_workers` lists at least one worker ID. An empty list means no worker has sent a fresh heartbeat. If you run `uv run lyra-admin` directly from the host instead of `docker compose exec api`, export `LYRA_ADMIN_API_KEY` in your shell first so the CLI authenticates against `/admin/*` routes.
 
-   To verify a complete calculation, follow [Run your first server job](../../quickstart/).
+   Follow [Run your first server job](../../quickstart/) to verify an end-to-end calculation.
 
 </Steps>
 
+## Run without Docker
+
+Run the API and worker processes directly on a Linux or macOS host when you manage your own process supervisor. Install `lyra[server,client]` and your plugins into one Python 3.11+ environment, start Valkey 7.2 or later, and export `LYRA_AGENT_API_KEY` and `LYRA_ADMIN_API_KEY` in the API process environment.
+
+Start the API server and worker launcher with `--config` pointing to your shared TOML file (both launchers default to `/lyra_data/config/lyra.toml` when you omit `--config`):
+
+```sh
+uv run python -m lyra.server.main --config /path/to/lyra.toml
+uv run python -m lyra.server.worker_launcher --config /path/to/lyra.toml
+```
+
+Run both processes on the same host with read/write access to the shared SQLite file and its parent directory.
+
 ## Know where files live
 
-All application containers share a writable `/lyra_data` volume:
+All application processes share one writable `/lyra_data` directory on a single host:
 
 ```text
 /lyra_data/
   config/lyra.toml
+  secrets/
   results.sqlite3
   cache/jobs/
   logs/
 ```
 
-The configuration file mounts read-only at `config/lyra.toml`. Both example configurations select `/lyra_data/results.sqlite3`. Give the account running Lyra write access to the database’s parent directory for SQLite journal files.
+Each path has a distinct operational role:
 
-Preserve the data volume across restarts and deployments because Lyra retains written results indefinitely. Enabled plugins and their entry points belong to the image’s Python environment.
+- **`config/lyra.toml`**: shared deployment configuration mounted read-only
+- **`secrets/`**: optional mounted UTF-8 secret files referenced by `[resources.resource_name.secrets]` entries
+- **`results.sqlite3`**: shared SQLite database holding durable job history, execution reports, and cached result tables (the service user requires write permission to `/lyra_data/` for SQLite journal files)
+- **`cache/jobs/`**: default parent directory for per-job worker scratch files (override with `worker.temp_dir`)
+- **`logs/`**: optional destination when you set `logging.file`
 
-Use [updates](../updates/) for changes to a running deployment and [troubleshooting](../troubleshooting/) if startup or the first job fails.
+Preserve `/lyra_data/results.sqlite3` across restarts and updates because Lyra saves completed results indefinitely. Follow [Update a deployment safely](../updates/) for package or configuration changes, and [Troubleshoot a deployment](../troubleshooting/) if startup or jobs fail.

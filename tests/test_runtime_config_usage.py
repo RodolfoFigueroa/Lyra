@@ -92,3 +92,38 @@ def test_configure_logging_uses_configured_level_and_file(tmp_path: Path) -> Non
         logger.handlers = original_handlers
         logger.setLevel(original_level)
         logger.propagate = original_propagate
+
+
+def test_configure_logging_writes_console_logs_to_stdout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = load_test_config(tmp_path)
+    config = config.model_copy(
+        update={
+            "logging": config.logging.model_copy(update={"level": "INFO", "file": None})
+        }
+    )
+    logger = logging.getLogger("lyra.server")
+    original_handlers = list(logger.handlers)
+    original_level = logger.level
+    original_propagate = logger.propagate
+    logger.handlers.clear()
+
+    try:
+        configured = configure_logging(config)
+        handler = configured.handlers[0]
+        configured.info("stdout runtime log")
+        handler.flush()
+
+        captured = capsys.readouterr()
+        assert not captured.err
+        payload = json.loads(captured.out)
+        assert payload["level"] == "INFO"
+        assert payload["logger"] == "lyra.server"
+        assert payload["message"] == "stdout runtime log"
+    finally:
+        for handler in logger.handlers:
+            handler.close()
+        logger.handlers = original_handlers
+        logger.setLevel(original_level)
+        logger.propagate = original_propagate

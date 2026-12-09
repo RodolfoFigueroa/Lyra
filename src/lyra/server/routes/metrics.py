@@ -29,7 +29,10 @@ async def list_metrics(
     return page
 
 
-@router.get("/metrics/{metric_name}")
+@router.get(
+    "/metrics/{metric_name}",
+    responses={404: {"description": "Metric not found."}},
+)
 async def get_metric(metric_name: str, catalog: CatalogDependency) -> MetricInspection:
     """Inspect a registered public metric.
 

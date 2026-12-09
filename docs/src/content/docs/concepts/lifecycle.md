@@ -1,72 +1,64 @@
 ---
-title: How jobs execute and complete
-description: Understand background execution, worker failures, and access to saved results after queue expiry.
+title: Jobs, timeouts, and terminal history
+description: Understand background execution, accepted computation plans, named targets, timeouts, and durable terminal history.
 contentType: Conceptual
-contentPlan: concepts/lifecycle
-sidebar: { label: "Job Lifecycle And Retention" }
+sidebar: { label: "Jobs, timeouts, and terminal history" }
 ---
 
-A server submission creates an independent background job that continues after the client’s request returns. The server manages execution and result retention; you can use the job ID to check its status:
+Submitting a request to a Lyra server creates an asynchronous background job that runs after the HTTP response returns. The server tracks active queue state in Valkey through Redis Queue (RQ) and saves terminal status, results, and reports durably in SQLite:
 
 ```text
 queued → running → succeeded
                  → failed
 ```
 
-Polling reads the job’s current status; it does not drive execution.
-
-A job ID contains exactly 32 lowercase hexadecimal characters. The same ID identifies the queue record, every node context, and the retained report and tables.
+Polling checks the job’s current state; it never drives execution. Every job receives a 32-character lowercase hexadecimal `job_id` that links its RQ queue record, node runtime contexts, and saved SQLite outputs.
 
 ## Submission captures the request
 
-The API server validates your request against the selected metric. Before queueing the job, it applies parameter defaults and saves these execution bindings:
+When you submit a single metric or named targets (`targets={...}`), the API validates inputs, parameters (including Pydantic cross-field validators), and interventions before accepting the job. Pass `reuse=False` to bypass saved cache lookups for that run.
 
-- The concrete metric node
-- The [canonical route](../selection/) for each named input
-- Pinned location revisions, which fix the requested data versions
+Before queueing the job in Valkey, the API resolves defaults and saves the accepted computation plan:
 
-When the worker receives a job, it checks whether its current definitions can execute the plan the API accepted.
+- The concrete root metric nodes (one per target for named-target jobs)
+- The [canonical route](../graphs/#convert-accepted-public-selections) selected for each named location input
+- Resolved parameters (values after validation and defaults) and pinned provider scopes and revisions
+- Any requested interventions, shared across all targets in a named-target job
 
-1. The worker matches the accepted job ID to the queue record.
-2. It prepares the request using its own definitions and checks the effective parameter values.
-3. It checks the selected computation and routes, including their provider scopes and interventions.
+When a worker starts the job, it verifies that its own loaded plugins match the accepted plan before opening resources or running metric functions:
 
-The worker can still run the job if you update an unrelated plugin. If you change a selected dependency’s revision, the plans disagree. The worker reports `bound_plan` for an incompatible plan before opening resources or running handlers.
+1. It checks that the accepted `job_id` matches the RQ queue record.
+2. It re-prepares the request against its catalog and verifies the resolved parameters.
+3. It verifies the computation identities, canonical routes, provider scopes, and intervention declarations.
 
-After validation, the worker resolves your selected IDs inside a [resource scope](../../plugins/runtime/#manage-resource-clients-and-credentials), which manages data clients.
+Updating an unrelated plugin lets queued jobs keep running. If a plugin update changes a selected node’s revision, route, or schema, the plans disagree and the worker fails the job immediately with `bound_plan`.
 
-[Provenance](../provenance/) records your selections and effective parameters, including defaults and nulls. It separates the accepted request from observations of resolved inputs and calculations that ran or reused cached results. Your plugin must honor the captured identities; Lyra can’t detect source changes that its declarations omit.
-
-Every submission creates a new job. There is no automatic deduplication or submission retry. After a transport timeout, you may not know whether the server accepted your job.
+Every submission creates a new job ID without automatic deduplication or retry. If a submission request times out in transit, check whether the server already accepted the job before submitting again.
 
 ## Execution has its own deadline
 
-Jobs can wait in the queue indefinitely. Once a worker starts a job, Redis Queue (RQ) enforces the execution timeout. Set `jobs.execution_timeout_seconds` to change the default of 18000s (five hours).
+Queued jobs can wait in Valkey indefinitely. Once a worker starts a job, RQ enforces the execution timeout set by `jobs.execution_timeout_seconds`, which defaults to 18000s (five hours).
 
-During execution, the worker runs the calculation and validates its output tables. The API and worker use the same Pydantic parameter models to validate your request.
+During execution, the worker opens declared resources inside one [resource scope](../../plugins/resources/#manage-resource-clients-and-credentials), evaluates the full dependency graph transiently, and validates every output table. On success, the worker commits newly computed outputs, provider records, operation mappings, result descriptions, the [execution report](../provenance/), and terminal job status together in one SQLite transaction.
 
-The worker commits the result description and [execution report](../provenance/) together in SQLite. You can then read them by job ID, even if the worker stops before RQ records success.
+If evaluation or SQLite commit fails, the job writes no new outputs or cached values to SQLite; results from earlier jobs stay intact. The worker records a structured failure payload, including `target_paths` for named targets and `concurrent_metric_failures` for concurrent errors. Python job-handle wait and result methods raise `MetricRunError`.
 
-If storage or publication fails, the job fails even when calculation finished. Python job-handle result and wait methods raise `MetricRunError`. Complete cache values saved earlier can remain reusable after a later publication failure.
-
-Progress reports describe the latest available estimate and may be absent throughout a calculation. Use lifecycle status to determine whether the job has finished, even when no progress updates appear.
+Progress updates are optional best-effort estimates that a metric function emits during long runs. Always check job `status` to confirm completion rather than waiting for progress fields.
 
 ## Client waiting is separate
 
-A client’s wait deadline limits how long it observes a job. Timing out, interrupting a synchronous wait, or cancelling an asynchronous wait leaves the server job running.
+A client’s wait timeout limits only how long that client polls the server. Timing out, interrupting a synchronous wait, or canceling an asynchronous wait leaves the background worker running.
 
-Resume observation using the saved job ID. A second submission creates another execution. The consumer interface has no remote cancellation operation.
-
-[Job handling](../../use/jobs/) explains polling and error recovery.
+Save the `job_id` so you can resume polling later; submitting again starts a second independent job. The consumer API exposes no remote cancellation endpoint. Read [Monitor jobs and handle failures](../../use/jobs/) for polling strategies and error handling.
 
 ## RQ detects worker failure
 
-RQ supervises execution, tracks worker heartbeats, and detects failures. Worker maintenance detects abandoned jobs, although outages or saturation can delay that check. API reads do not clean up or repair records.
+RQ tracks worker heartbeats and detects workers that exit or stop responding mid-job. Worker maintenance marks abandoned jobs as failed, though Valkey outages or heavy load can delay detection. API read endpoints never repair or mutate queue state.
 
-Execution failure does not automatically replay the job. Operators inspect the failed job and source condition before deciding whether to request new work.
+Lyra never replays failed jobs automatically. Inspect the structured error and check external data sources before submitting a replacement job.
 
 ## Terminal job history
 
-SQLite retains successful outcomes and structured failures indefinitely. Look up a completed job by ID or list terminal jobs by status in the admin CLI. Both work during a Valkey outage.
+SQLite stores completed job outcomes (`succeeded` and `failed`), structured failure details, full JSON results, tables, descriptions, and execution reports indefinitely. You can fetch any completed job by ID or list terminal jobs by status in the `lyra-admin` CLI even while Valkey is unavailable.
 
-RQ retains native job records and admin tracebacks for `jobs.rq_retention_seconds`, which defaults to one day. Queued jobs, running jobs, progress, and new submissions require Valkey. If SQLite is temporarily unavailable when a worker records a failure, worker maintenance retries while the RQ failure record remains available.
+Valkey and RQ keep active queue records and administrator tracebacks for `jobs.rq_retention_seconds`, which defaults to 86400s (one day). Active queued jobs, running jobs, live progress updates, and new job submissions require Valkey. If SQLite is temporarily unreachable when a worker finishes recording a failure, worker maintenance retries persisting the terminal failure while the RQ record remains in Valkey.

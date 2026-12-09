@@ -207,13 +207,22 @@ def get_catalog(runtime: RuntimeDependency) -> CatalogSummaryResponse:
     )
 
 
-@router.get("/workers")
+@router.get(
+    "/workers",
+    responses={503: {"description": "Valkey is unavailable."}},
+)
 def list_workers(runtime: RuntimeDependency) -> WorkersResponse:
     """Return native processes registered on the deployment queue."""
     return WorkersResponse(workers=_observed_workers(runtime.jobs.queue))
 
 
-@router.get("/workers/{worker_name}")
+@router.get(
+    "/workers/{worker_name}",
+    responses={
+        404: {"description": "Worker not found."},
+        503: {"description": "Valkey is unavailable."},
+    },
+)
 def get_worker(worker_name: str, runtime: RuntimeDependency) -> WorkerDetail:
     """Return a native worker process by ID.
 
@@ -226,7 +235,10 @@ def get_worker(worker_name: str, runtime: RuntimeDependency) -> WorkerDetail:
     raise HTTPException(status_code=404, detail="Worker not found")
 
 
-@router.get("/queue")
+@router.get(
+    "/queue",
+    responses={503: {"description": "Valkey is unavailable."}},
+)
 def get_queue(runtime: RuntimeDependency) -> QueueSummary:
     """Return the deployment queue depth and its active worker IDs."""
     queue = runtime.jobs.queue
@@ -239,7 +251,10 @@ def get_queue(runtime: RuntimeDependency) -> QueueSummary:
     )
 
 
-@router.get("/jobs")
+@router.get(
+    "/jobs",
+    responses={503: {"description": "Result storage or Valkey is unavailable."}},
+)
 def list_jobs(
     runtime: RuntimeDependency,
     status: JobLifecycleStatus,

@@ -18,12 +18,12 @@ FROM python:3.11-slim AS production
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     VIRTUAL_ENV=/app/.venv PATH="/app/.venv/bin:$PATH"
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates libpq5 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=production-builder /app/.venv /app/.venv
 COPY --from=lyra LICENSE /app/LICENSE
 WORKDIR /app
-RUN mkdir -p /lyra_data/config /lyra_data/secrets /lyra_data/cache/jobs /lyra_data/logs /lyra_data/artifacts
+RUN mkdir -p /lyra_data/config /lyra_data/secrets /lyra_data/cache/jobs /lyra_data/logs
 VOLUME /lyra_data
 EXPOSE 5219
 CMD ["python", "-m", "lyra.server.main"]

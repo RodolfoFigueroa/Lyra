@@ -19,8 +19,8 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from lyra.api import DownloadError
-from lyra.api.client.async_ import _ResultsResource as AsyncResults
-from lyra.api.client.sync import _ResultsResource as SyncResults
+from lyra.api.client.async_ import AsyncResultsResource as AsyncResults
+from lyra.api.client.sync import ResultsResource as SyncResults
 from lyra.contracts.inspection import TerminalResultOutput
 from lyra.contracts.jobs import JobStatusInfo, TableJobResult
 from lyra.runtime.local import LocalRunner

@@ -12,7 +12,6 @@ export const collections = {
         contentType: z.enum([
           'Tutorial', 'How-to', 'Reference', 'Conceptual', 'Troubleshooting', 'Landing',
         ]).optional(),
-        contentPlan: z.string().min(1).optional(),
       }),
     }),
   }),

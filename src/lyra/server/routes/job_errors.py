@@ -20,6 +20,7 @@ JOB_LOOKUP_RESPONSES: dict[int | str, dict[str, Any]] = {
             }
         },
     },
+    503: {"description": "Result storage or Valkey is unavailable."},
 }
 
 

@@ -160,7 +160,8 @@ SERVER_INSTRUCTIONS = (
     "entry in `providers` where `membership_capable` is true. Read "
     "`record_schema` for its columns, units, and geometry CRS. "
     "Submit complete addition records and removal IDs in `interventions`. "
-    "Change the set ID or revision whenever its contents change. "
+    "Set ID and revision trace provenance in reports, while reuse compares "
+    "validated intervention contents. "
     "Lyra converts accepted source selections to the native input through canonical "
     "operations. Select metrics by their registered public names. "
     "Pass declared parameters under parameters. Use lyra_run_targets to submit a "
@@ -181,13 +182,14 @@ SERVER_INSTRUCTIONS = (
     "Inspection groups summaries and bounded previews by output name and is "
     "limited to 64 KiB including "
     "both MCP representations. Truncation is explicit; "
-    "use the authenticated descriptor URL for complete provenance. Unknown "
+    "use the saved result description or authenticated download URL for "
+    "complete provenance. Unknown "
     "job IDs return result_not_found. Missing, corrupt, or inconsistent "
     "required stored data produces result_observation_error. Downloads of active "
     "jobs return result_not_ready; downloads of failed jobs return "
     "result_not_downloadable. Invalid arguments produce validation errors "
     "in text content with isError true. "
-    "Use lyra_describe_result with the durable job_id for retained metadata "
+    "Use lyra_describe_result with the durable job_id for saved metadata "
     "independently of the queue. Read structuredContent.result.kind: complete "
     "contains the whole description; preview omits it and supplies an authenticated "
     "download_url for complete JSON. Descriptions never load tables or report bodies. "
@@ -196,7 +198,7 @@ SERVER_INSTRUCTIONS = (
     "provide the complete authenticated report JSON. Report reads never load tables. "
     "Use lyra_download_table with job_id and output_name for an authenticated "
     "Arrow IPC stream download_url. Read the link from structuredContent; creating "
-    "the link validates the retained output without materializing its rows. "
+    "the link validates the saved output without materializing its rows. "
     "Use lyra_download_location_input with job_id and input_name for an authenticated "
     "Arrow link. Descriptions include every location input and its availability. "
     "Unavailable inputs return location_input_unavailable; reads never acquire data. "
@@ -258,72 +260,67 @@ def create_mcp_app(
         openWorldHint=False,
     )
 
-    @server.tool(annotations=read_only)
+    @server.tool(
+        description=(
+            "List a compact, paginated inventory of Lyra's public metric catalog.\n\n"
+            "Use only when the user explicitly asks which or all metrics are "
+            "available, or after focused searches return no candidates. Includes "
+            "public metrics and their accepted source types. Use "
+            "`lyra_search_metrics` to select a metric for a specific task."
+        ),
+        annotations=read_only,
+    )
     async def lyra_list_metrics(
         offset: Annotated[int, ListMetricsInput.model_fields["offset"]] = 0,
         limit: Annotated[int, ListMetricsInput.model_fields["limit"]] = 20,
     ) -> ListMetricsOutput:
-        """List a compact, paginated inventory of Lyra's public metric catalog.
-
-        Use only when the user explicitly asks which or all metrics are available, or
-        after focused searches return no candidates.  Includes public metrics and their
-        accepted source types. Use `lyra_search_metrics` to select a metric for a
-        specific task.
-
-        Returns:
-            The requested domain response.
-        """
         del offset, limit
         return await tools.list_metrics(_arguments(ListMetricsInput), backend)
 
-    @server.tool(annotations=read_only)
+    @server.tool(
+        description=(
+            "Search Lyra's public metric catalog for task-specific metric "
+            "selection.\n\n"
+            "Use meaningful task terms rather than empty, single-letter, broad, or "
+            "inventory queries. Returns matching public metrics, accepted source "
+            "types, and declared output granularity."
+        ),
+        annotations=read_only,
+    )
     async def lyra_search_metrics(
         query: Annotated[str, SearchMetricsInput.model_fields["query"]],
         limit: Annotated[int, SearchMetricsInput.model_fields["limit"]] = 5,
     ) -> SearchMetricsOutput:
-        """Search Lyra's public metric catalog for task-specific metric selection.
-
-        Use meaningful task terms rather than empty, single-letter, broad, or inventory
-        queries. Returns matching public metrics, accepted source
-        types, and declared output granularity.
-
-        Returns:
-            The requested domain response.
-        """
         del query, limit
         return await tools.search_metrics(_arguments(SearchMetricsInput), backend)
 
-    @server.tool(annotations=read_only)
+    @server.tool(
+        description=(
+            "Inspect a registered public metric.\n\n"
+            "Descriptions include executable bindings. Computed inputs are supplied "
+            "by dependencies, not callers."
+        ),
+        annotations=read_only,
+    )
     async def lyra_get_metric(
         metric: Annotated[str, GetMetricInput.model_fields["metric"]],
     ) -> MetricInspection:
-        """Inspect a registered public metric.
-
-        Descriptions include executable bindings.
-
-        Computed inputs are supplied by dependencies, not callers.
-
-        Returns:
-            The requested domain response.
-        """
         del metric
         return await tools.get_metric(_arguments(GetMetricInput), backend)
 
-    @server.tool(annotations=read_only)
+    @server.tool(
+        description=(
+            "Inspect a concrete metric's dependencies and consumers.\n\n"
+            "Use for calculation structure or relationship questions. Returns at most "
+            "50 relationships in deterministic order with omission counts. Location "
+            "operation outputs use null and receiving inputs use binding paths. "
+            "Routine execution, result interpretation, and errors are self-contained."
+        ),
+        annotations=read_only,
+    )
     async def lyra_get_metric_dependencies(
         metric: Annotated[str, GetMetricDependenciesInput.model_fields["metric"]],
     ) -> MetricDependenciesOutput:
-        """Inspect a concrete metric's dependencies and consumers.
-
-        Use for calculation structure or relationship questions.
-
-        Returns at most 50 relationships in deterministic order with omission counts.
-        Location operation outputs use null and receiving inputs use binding paths.
-        Routine execution, result interpretation, and errors are self-contained.
-
-        Returns:
-            The requested domain response.
-        """
         del metric
         return await tools.get_metric_dependencies(
             _arguments(GetMetricDependenciesInput), backend
@@ -331,25 +328,20 @@ def create_mcp_app(
 
     _register_submission_tools(server, backend)
 
-    @server.tool(annotations=read_only)
+    @server.tool(
+        description=(
+            "Inspect job state once.\n\n"
+            "Wait two seconds before polling again for `queued` or `running` jobs.\n\n"
+            "The tool call succeeds even when the job failed, because it successfully "
+            "reports the outcome. Responses group summaries and previews by output "
+            "name within a 64 KiB limit. Fetch the saved result description for "
+            "complete provenance; unknown job IDs return `result_not_found`."
+        ),
+        annotations=read_only,
+    )
     async def lyra_get_job_result(
         job_id: JobId,
     ) -> Annotated[CallToolResult, InspectionOutput]:
-        """Inspect retained job state once.
-
-        Wait two seconds before polling again for `queued` or `running` jobs.
-
-        The tool call succeeds even when the job failed, because it successfully reports
-        the outcome.  Responses group summaries and previews by output name within a 64
-        KiB limit. Fetch the descriptor for complete provenance; unknown job
-        IDs return `result_not_found`.
-
-        Returns:
-            The requested domain response.
-
-        Raises:
-            tools.ToolCallError: If mandatory fields exceed the wire budget.
-        """
         del job_id
         result = await tools.get_job_result(_arguments(GetJobResultInput), backend)
         response = serialize_result(
@@ -364,15 +356,14 @@ def create_mcp_app(
             )
         return response
 
-    @server.tool(annotations=read_only)
+    @server.tool(
+        description=(
+            "Return authenticated handoff metadata for downloading complete JSON.\n\n"
+            "This does not inline raw data."
+        ),
+        annotations=read_only,
+    )
     async def lyra_download_result(job_id: JobId) -> DownloadResultOutput:
-        """Return authenticated handoff metadata for downloading complete JSON.
-
-        This does not inline raw data.
-
-        Returns:
-            The requested domain response.
-        """
         del job_id
         return await tools.download_result(
             _arguments(JobIdInput), backend, public_api_base_url=public_api_base_url
@@ -396,7 +387,16 @@ def _register_submission_tools(
         openWorldHint=True,
     )
 
-    @server.tool(annotations=submission)
+    @server.tool(
+        description=(
+            "Submit once with optional inputs, parameters, and inline "
+            "interventions.\n\n"
+            "Match the contract from `lyra_get_metric`. Inspect the returned "
+            "`job_id` with `lyra_get_job_result`. Each submission creates a new job, "
+            "so a second submission after a timeout may duplicate accepted work."
+        ),
+        annotations=submission,
+    )
     async def lyra_run_metric(
         metric: Annotated[str, JobCreateRequest.model_fields["metric"]],
         inputs: Annotated[
@@ -411,21 +411,19 @@ def _register_submission_tools(
         *,
         reuse: Annotated[bool, JobCreateRequest.model_fields["reuse"]] = True,
     ) -> RunMetricOutput:
-        """Submit once with optional inputs, parameters, and inline interventions.
-
-        Match the contract from `lyra_get_metric`.
-
-        Inspect the returned `job_id` with `lyra_get_job_result`. Each submission
-        creates a new job, so a second submission after a timeout may duplicate accepted
-        work.
-
-        Returns:
-            The requested domain response.
-        """
         del metric, inputs, parameters, interventions, reuse
         return await tools.run_metric(_arguments(JobCreateRequest), backend)
 
-    @server.tool(annotations=submission)
+    @server.tool(
+        description=(
+            "Submit named targets together as one job and poll with "
+            "`lyra_get_job_result`.\n\n"
+            "Each exact target name selects its own metric, inputs, and parameters. "
+            "Interventions and reuse apply to every target. A successful job "
+            "publishes its results even when reuse is false."
+        ),
+        annotations=submission,
+    )
     async def lyra_run_targets(
         targets: Annotated[
             dict[TargetName, TargetRequest],
@@ -437,15 +435,6 @@ def _register_submission_tools(
         *,
         reuse: Annotated[bool, NamedJobCreateRequest.model_fields["reuse"]] = True,
     ) -> RunMetricOutput:
-        """Submit named targets together as one job and poll with lyra_get_job_result.
-
-        Each exact target name selects its own metric, inputs and parameters.
-        Interventions and reuse apply to every target. A successful job publishes
-        its results even when reuse is false.
-
-        Returns:
-            One job ID for the whole scenario.
-        """
         del targets, interventions, reuse
         request = server.get_context().request_context.request
         if request is not None:
@@ -467,21 +456,20 @@ def _register_retained_tools(
         description="Exact target name for a named job. Omit for a single metric.",
     )
 
-    @server.tool(annotations=read_only)
+    @server.tool(
+        description=(
+            "Get a download URL for one saved output.\n\n"
+            "Fetch the URL with your agent key. Lyra checks the stored "
+            "values before sending the Arrow IPC stream. Read the stream with "
+            "PyArrow or GeoPandas."
+        ),
+        annotations=read_only,
+    )
     async def lyra_download_table(
         job_id: JobId,
         output_name: Annotated[str, DownloadTableInput.model_fields["output_name"]],
         target: RetrievalName = optional_target,
     ) -> TableDownload:
-        """Get a download URL for one retained output.
-
-        Fetch the URL with your agent bearer credential, even after its queue record
-        expires. Lyra checks the stored values before sending the Arrow IPC
-        stream. Read the stream with PyArrow or GeoPandas.
-
-        Returns:
-            Validated job_id, output_name, and absolute download_url.
-        """
         del job_id, output_name, target
         arguments = _arguments(DownloadTableInput)
         await backend.validate_table(
@@ -501,7 +489,14 @@ def _register_retained_tools(
         server.retrieval_budget("lyra_download_table").require_fits(link)
         return link
 
-    @server.tool(annotations=read_only)
+    @server.tool(
+        description=(
+            "Get a download URL for an available location input.\n\n"
+            "Fetch the URL with your agent key. Lyra checks the stored "
+            "values before sending the Arrow stream."
+        ),
+        annotations=read_only,
+    )
     async def lyra_download_location_input(
         job_id: JobId,
         input_name: Annotated[
@@ -509,14 +504,6 @@ def _register_retained_tools(
         ],
         target: RetrievalName = optional_target,
     ) -> LocationInputDownload:
-        """Get a download URL for an available location input.
-
-        Fetch the URL with your agent bearer credential. Lyra checks the stored
-        values before sending the Arrow stream.
-
-        Returns:
-            Validated job_id, input_name, and absolute download_url.
-        """
         del job_id, input_name, target
         arguments = _arguments(DownloadLocationInputInput)
         await backend.validate_location_input(
@@ -536,20 +523,20 @@ def _register_retained_tools(
         server.retrieval_budget("lyra_download_location_input").require_fits(link)
         return link
 
-    @server.tool(annotations=read_only)
+    @server.tool(
+        description=(
+            "Inspect saved result metadata using a durable `job_id`, independently "
+            "of queue state.\n\n"
+            "A complete response includes every output and location-input schema, "
+            "plus effective parameters. A preview omits the whole description; follow "
+            "its authenticated `download_url` for complete JSON. Read the variant "
+            "from `structuredContent.result`."
+        ),
+        annotations=read_only,
+    )
     async def lyra_describe_result(
         job_id: JobId,
     ) -> ResultDescriptionInspection:
-        """Inspect retained metadata using a durable job_id, independently of jobs.
-
-        A complete response includes every output and location-input schema,
-        plus effective parameters.
-        A preview omits the whole description; follow its authenticated download_url
-        for complete JSON. Read the variant from structuredContent.result.
-
-        Returns:
-            A complete description or fixed preview within the MCP response limit.
-        """
         del job_id
         arguments = _arguments(DescribeResultInput)
         description = await backend.describe_result(arguments.job_id)
@@ -559,19 +546,18 @@ def _register_retained_tools(
             budget=server.retrieval_budget("lyra_describe_result"),
         )
 
-    @server.tool(annotations=read_only)
+    @server.tool(
+        description=(
+            "Inspect a saved execution report independently of the queue.\n\n"
+            "Read `structuredContent.result.kind`. A complete inspection includes the "
+            "whole report; a preview omits it as a unit and supplies an authenticated "
+            "`download_url` for complete JSON. Report reads never load output tables."
+        ),
+        annotations=read_only,
+    )
     async def lyra_inspect_report(
         job_id: JobId,
     ) -> ExecutionReportInspection:
-        """Inspect a retained execution report independently of the queue.
-
-        Read structuredContent.result.kind. A complete inspection includes the
-        whole report; a preview omits it as a unit and supplies an authenticated
-        download_url for complete JSON. Report reads never load output tables.
-
-        Returns:
-            A complete report or fixed preview within the MCP response limit.
-        """
         del job_id
         arguments = _arguments(InspectReportInput)
         report = await backend.read_report(arguments.job_id)

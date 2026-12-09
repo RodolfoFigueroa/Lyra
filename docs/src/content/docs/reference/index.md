@@ -2,46 +2,44 @@
 title: Find a contract
 description: Look up exact Python, HTTP, configuration, command-line, and MCP interfaces.
 contentType: Landing
-contentPlan: reference/index
-sidebar: { label: "Find A Contract" }
+sidebar: { label: "Find a contract" }
 ---
 
-Use reference pages when you know what you want to look up. For a first run, start with the [first local metric](../start/local/) or [first server job](../quickstart/) tutorial.
+Use these reference pages to look up exact Lyra interfaces, rules, and wire schemas. For a guided first run, start with [Run your first metric locally](../start/local/) or [Run your first server job](../quickstart/).
 
 ## Choose a reference
 
-Select the interface or contract you need to inspect:
+Select the contract or surface you need to inspect:
 
-| Reference | What it contains |
+| Reference | What it covers |
 | --- | --- |
-| [Python APIs](./python/) | Python modules, signatures, types, and docstrings for the Lyra distribution |
-| [HTTP API](./generated/http/) | Endpoints, authentication, operations, and the full OpenAPI download |
-| [Configuration](./generated/configuration/) | TOML fields, environment variables, defaults, and constraints |
-| [Command line](./generated/cli/) | Help for `lyra-plugin`, `lyra-admin`, and the worker launcher |
-| [MCP tools](./generated/mcp/) | Tool inputs, outputs, annotations, and schema downloads |
-| [Parameter and handler rules](./parameters/) | Supported models, value types, and signatures |
-| [Target selection](./target-selection/) | Ibis filter restrictions, callback examples, and correspondence rules |
-| [Output column units](./units/) | Python declarations, JSON unit names, and when to use `None` or `"dimensionless"` |
-| [Native location tables](./locations/) | Native records and execution metadata |
-| [Native tables](./location-artifacts/) | Standalone file inspection and GIS exports |
-| [MCP payload examples](./mcp-payloads/) | Complete representative requests and responses |
+| [Python API overview](./python/) | Public Python modules, entry points, types, and docstrings |
+| [HTTP API](./generated/http/) | Routes, authentication schemes, responses, and the OpenAPI download |
+| [Configuration](./generated/configuration/) | `lyra.toml` fields, environment variables, defaults, and constraints |
+| [Command line](./generated/cli/) | Full help for `lyra-plugin`, `lyra-admin`, and the server launchers |
+| [Model Context Protocol (MCP) tools](./generated/mcp/) | Tool inputs, output union variants, annotations, and schema downloads |
+| [Parameter and handler rules](./parameters/) | Supported parameter types, model settings, handler signatures, and naming rules |
+| [Target selection rules](./target-selection/) | Ibis filter restrictions, selector/mapper signatures, and correspondence rules |
+| [Output column units](./units/) | Pint unit declarations, JSON serialization, and `None` vs. `"dimensionless"` |
+| [Native tables and GeoParquet exports](./location-artifacts/) | GeoDataFrame location tables, standalone readers, and GeoParquet export metadata |
+| [MCP payload examples](./mcp-payloads/) | Canonical end-to-end MCP tool requests, responses, and errors |
 
-In the Python tree, `lyra.sdk` provides plugin authoring interfaces, `lyra.runtime.local` runs plugins locally, `lyra.api` is for server clients, and `lyra.utils` contains calculation helpers. Configuration constraints and defaults are also preserved in the dedicated configuration reference.
+Across the Python package, `lyra.sdk` defines plugin authoring interfaces, `lyra.runtime` executes plugins locally and reads SQLite stores, `lyra.api` provides synchronous and asynchronous server clients, and `lyra.utils` supplies date and Earth Engine helpers.
 
 ## Download machine-readable contracts
 
-Use these versioned exports when a tool needs the schemas or documentation text:
+Fetch these versioned exports when tools or code generators consume Lyra schemas directly:
 
-- [OpenAPI](../openapi.json) describes the HTTP API.
-- [Configuration schema](../config.schema.json) describes settings.
-- [MCP contracts](../mcp-tools.json) describe tools and serialization.
-- [Documentation index](../llms.txt) and [complete guide text](../llms-full.txt) provide portable documentation exports.
-- [Python API text](../api/lyra/llms.txt), [symbol index](../api/lyra/symbols.json), and [object inventory](../api/lyra/objects.inv) support API discovery.
+- [OpenAPI](../openapi.json): complete HTTP API contract
+- [Configuration schema](../config.schema.json): JSON Schema for `lyra.toml`
+- [MCP contracts](../mcp-tools.json): advertised MCP tool schemas and annotations
+- [Documentation index](../llms.txt) and [complete guide text](../llms-full.txt): portable Markdown exports of this site
+- [Python API text](../api/lyra/llms.txt), [symbol index](../api/lyra/symbols.json), and [object inventory](../api/lyra/objects.inv): machine-readable Python API indexes
 
-Each Python module also offers a Markdown download. Machine-readable exports complement the readable guides and use the same documentation version.
+Every generated Python API page also offers a Markdown download at the same documentation version.
 
 ## Where generated content comes from
 
-HTTP, configuration, CLI, and MCP references are generated from their source contracts. Python API pages are generated from package signatures, types, docstrings, and Pydantic fields.
+HTTP, configuration, CLI, and MCP reference pages build directly from their source Pydantic models, FastAPI routes, and argparse definitions. Python API pages build from public module signatures, types, docstrings, and model fields.
 
-To correct generated information, update the owning contract or metadata. Contributor setup and documentation build procedures belong in [Contributing](https://github.com/RodolfoFigueroa/lyra/blob/main/CONTRIBUTING.md).
+Update the owning source contract to change generated reference output. Contributor setup and documentation build steps live in [Set up and verify changes](../contribute/development/) and [Write and validate documentation](../contribute/documentation/).

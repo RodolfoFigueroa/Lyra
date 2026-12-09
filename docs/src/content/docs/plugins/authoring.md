@@ -1,187 +1,231 @@
 ---
-title: Define metric inputs
-description: Add typed parameters and spatial arguments to a synchronous calculation.
+title: Write and register metrics
+description: Declare parameters, spatial inputs, computation granularity, revisions, and clear catalog descriptions for Lyra metrics.
 contentType: How-to
-contentPlan: plugins/authoring
-sidebar: { label: "Define Metric Inputs" }
+sidebar: { label: "Write and register metrics" }
 ---
 
-Define a [metric’s](../../concepts/model/#a-metric-declares-a-calculation) ordinary parameters and spatial inputs so callers know what to supply. Put ordinary choices in a Pydantic parameter model and declare spatial arguments on the function. Lyra derives the request schema from those annotations.
+Define each [metric’s](../../concepts/how-lyra-works/#a-metric-declares-a-calculation) parameters, spatial inputs, output tables, and catalog description so Lyra can validate requests and advertise your calculation. Keep core calculation logic in standalone Python functions and use a `@metric` function to translate validated inputs and outputs. If you’re setting up a brand-new repository, start with the [plugin package template](../packaging/#start-a-new-plugin-from-scratch).
 
-Keep the underlying calculation in its own function or library when practical. The Lyra adapter can translate inputs and pass them to that code.
+## Combine parameters, spatial inputs, and granularity
 
-## Choose the input roles
+A metric function pairs a `MetricParameters` model for caller settings with `LocationDependency` entries for spatial records. First declare the parameter model and output schema:
 
-Use a parameter model for ordinary choices, such as a threshold. For spatial inputs, declare [provider dependencies](../location-providers/) and annotate the receiving arguments as `gpd.GeoDataFrame`. [The city tutorial](../tutorial/parameters/) builds and runs an adapter with both kinds of input.
+```python {7-13}
+from pydantic import Field, JsonValue
 
-## Add parameters and defaults
-
-Inherit from `MetricParameters` and use Pydantic `Field` declarations for descriptions, constraints, defaults, and examples. For example:
-
-```python {6-10}
-from pydantic import Field
 from lyra.sdk import MetricParameters
 
 
-class Parameters(MetricParameters):
-    value: int = Field(
-        default=7,
+class MaintenanceParameters(MetricParameters):
+    condition_threshold: int = Field(
+        default=50,
         ge=0,
-        description="Nonnegative value copied into each output row.",
-        examples=[7, 12],
+        le=100,
+        description="Maintain streets scoring below this value.",
+        examples=[50, 70],
     )
 ```
 
-Put defaults on model fields. Handler arguments themselves cannot have defaults. Omit the `parameters` argument entirely if the calculation has no ordinary inputs.
+Put defaults on `MetricParameters` fields rather than on handler arguments, and omit the `parameters` argument when a metric has no settings. Use `Field(default_factory=...)` for mutable containers and `JsonValue` (imported from `pydantic`) for nested JSON structures. See [Parameter and handler rules](../../reference/parameters/) for all supported field types, nullability distinctions, and validator rules.
 
-Include `parameters` when required fields need values. You may omit it when an empty object satisfies the parameter schema; preparation applies declared defaults.
+Next declare a strict Pandera output schema with `location_id` and `row_key` so output rows bind to the primary location input:
 
-## Distinguish an omitted field from null
+```python
+from typing import Annotated
 
-Whether a field may be omitted is independent of whether it accepts null. Use the declaration that matches the choices your calculation supports:
+import geopandas as gpd
+import pandas as pd
+import pandera.pandas as pa
 
-| Declaration | May be omitted? | Accepts null? | Default |
-| --- | --- | --- | --- |
-| `value: int` | No | No | No default |
-| `value: int = 1` | Yes | No | `1` |
-| `value: int \| None` | No | Yes | No default |
-| `value: int \| None = None` | Yes | Yes | null |
-| `value: int \| None = 1` | Yes | Yes | `1` |
+from lyra.sdk import LocationDependency, metric
 
-Use `Field(default_factory=...)` for containers and nested parameter models. Pydantic validates defaults and copies mutable literal defaults for each model instance. Use `JsonValue` for JSON values containing nested lists and objects.
+MAINTENANCE = pa.DataFrameSchema(
+    {
+        "location_id": pa.Column(
+            str, description="Street ID.", metadata={"unit": None}
+        ),
+        "row_key": pa.Column(
+            str, description="Row key.", metadata={"unit": None}
+        ),
+        "length_m": pa.Column(
+            float, description="Length to maintain.", metadata={"unit": "m"}
+        ),
+    },
+    unique=["location_id", "row_key"],
+    strict=True,
+)
+```
 
-Write factories and validators that follow these rules:
+Attach `@metric` directly to the metric function to bind parameters, the primary spatial input, outputs, and computation granularity:
 
-- Return the same values for the same inputs.
-- Do not perform external input/output (I/O), such as accessing files or services.
-- Keep normalized values unchanged when validators run again, including after JSON serialization and parsing.
+```python {6,8-9}
+@metric(
+    code_revision="1",
+    name="street_maintenance",
+    description="Length of selected streets scoring below the threshold.",
+    inputs={
+        "streets": LocationDependency(provider="city_streets", primary=True),
+    },
+    outputs={"maintenance": MAINTENANCE},
+    granularity="per_location",
+)
+def street_maintenance(
+    streets: Annotated[
+        gpd.GeoDataFrame,
+        Field(description="Streets in meters with condition_score."),
+    ],
+    parameters: MaintenanceParameters,
+) -> pd.DataFrame:
+    needs_work = streets["condition_score"] < parameters.condition_threshold
+    return pd.DataFrame(
+        {
+            "location_id": streets["location_id"],
+            "row_key": "maintenance",
+            "length_m": streets.geometry.length.where(needs_work, 0.0),
+        }
+    )
+```
 
-Lyra prepares parameters for every selected metric or operation invocation before acquiring data or queueing a job. Each invocation’s Pydantic model applies defaults and validators. Lyra retains every resulting value, including nulls, and uses JSON Schema to describe parameters for discovery.
-
-Pydantic converts compatible input types; for example, an ordinary integer field accepts the string `"7"`. Use strict Pydantic fields when inputs must match their declared types.
-
-Return fresh values from field validators and keep model-level cross-field checks read-only. Lyra rejects invalid parameters during preparation, before any handler runs. Request [provenance](../../concepts/provenance/) records the resulting parameter values used for execution and [cache identity](../../concepts/caching/).
+Lyra validates parameters and location selections before acquiring data or queuing a server job, and attaches an [execution report](../../concepts/provenance/) to every completed run. Because `LocalRunner` and workers can execute independent metric functions concurrently when `max_parallel_metrics > 1`, treat all shared inputs as read-only and avoid mutating module-level state.
 
 ## Declare spatial inputs
 
-Declare each provider input in `inputs` with `LocationDependency(provider="provider_id")` and annotate the corresponding argument as `gpd.GeoDataFrame`. Import GeoPandas as `gpd` and `LocationDependency` from `lyra.sdk`. Metrics may declare zero or more provider inputs alongside ordinary table dependencies.
+Declare each provider input in `inputs` with `LocationDependency(provider="provider_id")` and annotate the matching parameter as `gpd.GeoDataFrame`. Describe what geometry and attributes your calculation expects with `Annotated[gpd.GeoDataFrame, Field(description="...")]` so those requirements appear in request schemas and inspection output.
 
-Describe an argument with `Annotated[gpd.GeoDataFrame, Field(description="your_input_description_here")]`. Import `Annotated` from `typing` and `Field` from `pydantic`.
+Each spatial argument receives a `GeoDataFrame` in the provider’s CRS containing:
 
-Describe the geometry and attributes your calculation requires, using evidence from its implementation and documentation. Explain any scientific requirements callers must meet. Lyra includes these descriptions in request schemas and inspection results.
-
-The handler receives a frame in the provider’s CRS with every registered column:
-
-- `location_id`: the record ID
+- `location_id`: the unique record identifier
 - `geometry`: the active geometry column
-- All declared attribute columns
+- All attribute columns registered by the provider
 
-Spatial arguments cannot accept null or have defaults. Copy the frame before editing or reprojecting it, and preserve the calculation’s intended row identity and order.
+Spatial arguments cannot be `None` or carry Python defaults. Copy the frame before editing or reprojecting it. Callers submit selections as `{"provider": "provider_id", "ids": ["street-1"]}`; an empty list is valid, and every supplied ID must be a nonempty string.
 
-A provider’s [record scope](../location-providers/#define-revision-coverage) identifies the dataset and revision its records belong to. Changing `DataFrame.attrs` cannot change that scope. Matching columns or IDs do not make records from different providers interchangeable.
+To derive locations inside the graph instead of asking callers for them, bind a [location operation](../location-operations/) with `LocationDependency(operation="...").bind(...)`. For external data that a metric reads directly through a resource, declare `origins=(Origin(id="...", revision="..."),)` on `@metric` (importing `Origin` from `lyra.sdk`). Don’t repeat origins for data received through location providers or upstream metric dependencies.
 
-Requests supply `{"provider": "provider_id", "ids": ["record-a"]}`. An empty ID list is valid; every supplied ID must be a nonempty string. [Aggregate selected lots by block](../location-example/) demonstrates two provider inputs and an explicit dependency binding.
+## Choose computation granularity
 
-### Derive inputs with operations
+Computation granularity controls how Lyra partitions work and reuses saved outputs, separate from output [row granularity](../outputs/#declare-a-model):
 
-Use [location operations](../location-operations/) to derive inputs within the graph. An operation maps source IDs to existing target-provider IDs, using optional typed parameters. It cannot acquire data or consume table dependencies.
+- **`granularity="full"`** (default): evaluates the entire selection as one batch. Use this when results or schema checks depend on interactions across locations.
+- **`granularity="per_location"`**: requires one `LocationDependency(..., primary=True)` input and partitions outputs by `location_id`. Choose it only when each primary location produces identical rows whether evaluated alone or alongside other primary locations, with all other resolved inputs fixed.
 
-Declare the source in `inputs` and the target with `target_provider="target_provider_id"`. Lyra validates the mapping and resolves target records through the fixed target provider.
+Read [Revisions, interventions, and caching](../../concepts/caching-and-revisions/#choose-computation-granularity) for overlapping selection behavior and partition reuse rules.
 
-With a [target selector](../../reference/target-selection/), Lyra queries candidates before invoking your mapping handler. It then reuses the validated records for forwarding. Use `LocationDependency(operation="selector").bind(...)` to supply the operation’s result to a metric; callers supply only provider selections.
+## Register concrete metrics and factories
 
-### Declare direct data sources
-
-Declare `origins=(Origin(...),)` on `@metric` for external data the metric reads directly, including reads through resources. An [origin](../location-providers/#declare-a-provider) identifies an external dataset and its revision. Do not repeat origins for data received through provider inputs or upstream outputs. Lyra includes direct origins and provider scopes in cache identity before lookup.
-
-## Describe output meaning and granularity
-
-Use Pandera schema metadata to describe what the metric returns and what each row represents. Lyra preserves `meaning` and `granularity` alongside column definitions and units in generated node metadata.
-
-For example, pass this metadata to `pa.DataFrameSchema` for a metric that returns one population value per tract:
+Give every registered metric a unique name in `PluginDefinition`. When related metrics share logic with different fixed constants, build them with a Python factory so each concrete metric exposes its own name and schema:
 
 ```python
-metadata = {
-    "meaning": "Resident population",
-    "granularity": "One row per tract",
-}
+from collections.abc import Callable
+
+import pandas as pd
+import pandera.pandas as pa
+
+from lyra.sdk import PluginDefinition, metric
+
+SCORE = pa.DataFrameSchema(
+    {
+        "value": pa.Column(
+            float, description="Scaled score.", metadata={"unit": None}
+        ),
+    },
+    strict=True,
+)
 ```
 
-These declarations describe the calculation independently of source selection.
+Define the factory and pass each generated metric function to `PluginDefinition`:
 
-## Reuse an existing parameter model
+```python {4,16-17}
+def score_metric(name: str, factor: float) -> Callable[[], pd.DataFrame]:
+    @metric(
+        code_revision="1",
+        name=name,
+        description=f"Score with a fixed multiplier of {factor}.",
+        outputs={"score": SCORE},
+    )
+    def calculate() -> pd.DataFrame:
+        return pd.DataFrame({"value": [factor]})
 
-Reuse a concrete `MetricParameters` subclass across handlers that accept the same fields. For an existing library, define the public parameters and nested models as `MetricParameters` subclasses and pass their validated values to the library.
+    return calculate
 
-See [parameter and handler rules](../../reference/parameters/) for the supported types and signature constraints. Continue to [output tables](../outputs/) to describe the result and [testing](../testing/) to exercise the adapter.
 
-## Define concrete metrics
+plugin = PluginDefinition(
+    metrics=[
+        score_metric("score_standard", 1.0),
+        score_metric("score_double", 2.0),
+    ]
+)
+```
 
-Register separately selectable calculations with unique metric names. Follow [Register concrete metrics](../metrics/) for factories and dependency bindings.
+Run a concrete metric locally by passing its registered name to `LocalRunner.from_definitions()`, or pass the same name in a server job’s `metric` field:
 
-## Assign an implementation revision
+```python
+from lyra.runtime.local import LocalRunner
 
-Use optional `code_revision` to identify a metric, operation, or provider implementation. Lyra treats this value as an opaque token: it compares strings without interpreting version numbers. For metrics and operations, the registered name and revision identify the implementation. For providers, the ID and revision contribute to [provider scope](../location-providers/#define-revision-coverage).
+runner = LocalRunner.from_definitions({"example": plugin})
+tables = runner.run("score_double").tables
+assert tables["score"]["value"].tolist() == [2.0]
+```
 
-Omitting the revision is equivalent to `code_revision=None`. Supply a nonblank string; Lyra preserves it exactly, including whitespace. `"2"` and `"02"` are distinct, while integers and blank strings are invalid.
-
-Change the token or node ID whenever your implementation changes outputs. Include changes to declarations, helpers, and callbacks; an operation’s revision covers both its selector and mapper. Lyra doesn’t inspect code or package versions to detect these changes.
-
-The [computation key](../../concepts/caching/#reuse-tables-across-executions) also includes scopes and complete effective inputs. Defaults and nulls participate, so omitting a parameter matches supplying its default. Parameter list order matters; location and origin order don’t.
-
-Return the same logical values for the same identity and effective inputs. Represent configuration and external-data changes through parameters or declared identities. Writing a key again preserves its existing value.
+Connect metrics with explicit `Dependency("score", producer="score_standard")` declarations; matching output names never link metrics automatically.
 
 ## Make intermediate metrics private
 
-Metrics are public by default. Set `private=True` on `@metric` to exclude a metric from discovery and direct public execution, including `LocalRunner.run`. The `private` flag applies only to metrics.
+Metrics are public by default. Set `private=True` on `@metric` to hide an intermediate calculation from public discovery, HTTP submission, and `LocalRunner.run()`.
 
-Public metrics can depend on private metrics, and Lyra executes and caches those dependencies normally. Private metrics remain visible in dependency inspection; `PluginDefinition.describe` includes their `private` flag.
+Public metrics can depend on private metrics, and Lyra executes and reuses them normally. Private metrics still appear in `plugin.describe()` and dependency diagrams. To exercise a private metric directly during development, call `runner.run_development("metric_name", inputs=..., parameters=...)` or invoke the Python function directly in a unit test.
 
-To test a private metric through the graph, call `runner.run_development()` with its name, `inputs=`, and `parameters=`. Use the same [named ID selections](../../use/local-execution/#supply-id-selections) as public calls. You can also call decorated Python functions directly for tests.
+## Assign an implementation revision
 
-## Let managed execution capture reports
+Set `code_revision` to an opaque, nonblank string (such as `"1"` or `"2026-04"`) to version a metric’s calculation. Omitting `code_revision` is equivalent to `code_revision=None`, and Lyra compares tokens verbatim (`"2"` and `"02"` are distinct).
 
-Keep returning ordinary tables from metrics and mappings from operations. Lyra creates an [execution report](../../concepts/provenance/) and attaches it to each successful public or development result. You don’t need a reporting wrapper, extra output columns, or additional acquisition. Direct handler calls don’t create managed reports.
+Update `code_revision` whenever changes to the handler, helpers, or output schema alter results for the same resolved inputs. See the [revision table in Revisions, interventions, and caching](../../concepts/caching-and-revisions/#keep-cached-results-current) to decide whether to bump `code_revision` or an `Origin.revision`.
 
-Keep your declarations explicit and deterministic:
+## Write useful metric descriptions
 
-- Preserve normalized parameter values under repeated validation without I/O
-- Declare direct external origins on metrics and providers
-- Declare each operation’s source and target provider
-- Use resources to acquire data and manage cleanup
+Callers rely on catalog metadata to choose a metric, configure its inputs, and interpret returned tables. Write each description around the decision its reader needs to make:
 
-A declared source doesn’t prove that execution accessed it. Keep schema validation, location ownership, and [cache-policy requirements](../../concepts/caching/) accurate, including for empty and reused results. Don’t fetch metadata or retain extra intermediates solely to make reports more detailed.
-
-## Inspect node declarations
-
-Call `PluginDefinition.describe(name)` to inspect a node before publishing your plugin. The returned `NodeDescription` includes the function’s name and signature. Its `manifest` field contains an independent description of the node.
-
-Read `description.manifest.request_schema` for the complete generated input schema. The command-line interface (CLI) includes this schema in its JSON inspection output. See [Package a plugin](../publish-and-debug/) for inspection commands.
-
-Inspect these fields on `description.manifest`:
-
-| Field | What to inspect |
+| Field | Explain |
 | --- | --- |
-| `parameters_schema` | The ordinary parameter schema; `null` in JSON means the handler has no parameter argument |
-| `location_inputs[name].contract` | The named input’s native location contract |
-| `location_inputs[name].description` | The optional argument description |
-| `location_inputs[name].dependency` | The declared provider or operation dependency |
+| Metric `description` | What the calculation measures, its boundary assumptions, and how to interpret the result |
+| Parameter `Field(description=...)` | What the caller chooses and how that choice affects the result |
+| Output schema `metadata` | Row `meaning` and row `granularity` (what one row represents); see [output tables](../outputs/) |
+| Output column `description` | What each value means, including scale and missing-value rules |
+| Provider `description` | What one record represents and which dataset its provider ID selects |
+| `Origin(description=...)` | Which external source is read and what data vintage its revision covers |
 
-For a metric, read `manifest.outputs` for its table schemas. For a location operation, read `manifest.output_contract.structure` for the target record schema and `manifest.output_contract.provider_scope` for the dataset identity. The target provider validates the returned types and executes the declared checks when it resolves records.
+Put the most informative summary in the opening sentence. Model Context Protocol (MCP) catalog listings abbreviate long metric descriptions, while HTTP `GET /metrics`, individual metric inspection, and `lyra-plugin describe` return the complete text.
 
-## Inspect registered implementations
+Contrast vague metadata with concrete descriptions that state coverage boundaries, data vintage, and parameter meaning:
 
-Call `plugin.implementation(name)` to look up a metric or location operation. The returned `lyra.sdk.NodeImplementation` exposes these fields:
+```python
+# Vague: hides boundary coverage, data year, and parameter role
+vague_param = Field(default=2025, description="Year.")
+vague_metric = "Population."
 
-- `function`: the original handler
-- `parameters`: its parameter model, or `None`
-- `manifest`: the node declaration
-- `accepts_context`: whether the handler accepts a runtime context
+# Concrete: states boundary rule, vintage, and what the parameter selects
+clear_param = Field(
+    default=2025,
+    description="Census release year for resident counts (2020 to 2025).",
+)
+clear_metric = (
+    "Resident count across full census tracts intersecting the selection, "
+    "using 2020 tract boundaries and counts from the requested census year."
+)
+```
 
-Each entry in `manifest.resources` maps a handler argument to its registered resource name. An unknown node name raises `PluginDefinitionError` and lists the available nodes.
+Keep implementation mechanics such as routine reprojection, internal band names, and deployment credentials out of catalog descriptions unless they affect how callers choose inputs or interpret results. Run `uv run lyra-plugin describe` and verify that a caller can understand the metric without opening your repository README.
 
-For metrics, `schemas` maps output names to compiled Pandera schemas. Operation descriptions identify the fixed target provider and source declaration. Inspection returns independent descriptive metadata.
+## Inspect registered definitions
 
-You cannot reassign descriptor fields. Treat the shared callable, model class, and compiled Pandera schemas as read-only.
+Inspect registered metadata without opening resources or running handlers by calling `plugin.describe(name)` or `plugin.implementation(name)`:
 
-Use `plugin.resources` to look up registered resource classes by name. Registered `LocationProvider` subclasses expose their public IDs and native schemas before resource acquisition.
+- **`plugin.describe(name)`**: returns a `NodeDescription` whose `manifest` holds `request_schema`, `parameters_schema`, `location_inputs`, and metric `outputs` (or an operation’s `output_contract`).
+- **`plugin.implementation(name)`**: returns a `NodeImplementation` exposing `function`, `parameters`, `manifest`, `schemas`, and `accepts_context`.
+
+Unknown node names raise `PluginDefinitionError` (imported from `lyra.contracts.errors`). Use `plugin.resources` to inspect registered resource and `LocationProvider` classes by name.
+
+**Split-plugin caveat**: calling `plugin.describe(name)` or `plugin.implementation(name)` on a standalone `PluginDefinition` resolves only providers and operations registered in that same object. If a metric references a provider registered in a separate `PluginDefinition`, those single-plugin methods raise `ValueError: Unknown provider` (or `ValueError: Unknown location operation`). Inspect cross-plugin definitions through `lyra-plugin describe --include-project ...` in the CLI or compile all involved `PluginDefinition` objects together in a runner.
+
+Continue to [Declare output tables and units](../outputs/) for Pandera contracts and location ownership, or [Package and inspect a plugin](../packaging/) for CLI inspection commands.

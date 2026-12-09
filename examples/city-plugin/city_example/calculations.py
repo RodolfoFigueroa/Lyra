@@ -9,12 +9,14 @@ def calculate_lengths(streets: gpd.GeoDataFrame) -> pd.DataFrame:
     """Measure the fixture's projected street geometry.
 
     Returns:
-        Identified lengths in metres, preserving input order.
+        Identified lengths in meters, preserving input order.
     """
     streets = streets.drop_duplicates("location_id")
-    return pd.DataFrame(
-        {"street_id": streets["location_id"], "length_m": streets.geometry.length}
-    ).reset_index(drop=True)
+    values = {
+        "street_id": streets["location_id"],
+        "length_m": streets.geometry.length,
+    }
+    return pd.DataFrame(values).reset_index(drop=True)
 
 
 # docs:end lengths
@@ -27,10 +29,11 @@ def calculate_maintenance(
     """Mark full street lengths whose condition falls below the threshold.
 
     Returns:
-        One row per street, including zero workload for streets above the threshold.
+        One row per street, with zero workload at or above the threshold.
     """
     result = lengths.merge(conditions, on="street_id", validate="one_to_one")
-    result["needs_maintenance"] = (result["condition_score"] < threshold).astype(bool)
+    below = result["condition_score"] < threshold
+    result["needs_maintenance"] = below.astype(bool)
     result["maintenance_length_m"] = result["length_m"].where(
         result["needs_maintenance"], 0.0
     )

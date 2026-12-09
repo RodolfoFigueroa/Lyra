@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -24,6 +25,7 @@ from pydantic import BaseModel, TypeAdapter
 from lyra.api.admin_cli import build_parsers as build_admin_parsers
 from lyra.contracts.config import LyraConfig
 from lyra.sdk.plugin_cli import build_parsers as build_plugin_parsers
+from lyra.server.main import build_parser as build_server_parser
 from lyra.server.mcp.server import SERVER_INSTRUCTIONS
 from lyra.server.routes.registration import register_http_routes
 from lyra.server.worker_launcher import build_parser as build_worker_parser
@@ -32,6 +34,8 @@ from lyra.version import APP_VERSION
 from .mcp_tools import advertised_tools
 
 if TYPE_CHECKING:
+    import argparse
+
     from marko.element import Element
     from mcp.types import Tool
 
@@ -179,19 +183,16 @@ def write_json(path: Path, content: object) -> None:
     write_text(path, json.dumps(content, indent=2, sort_keys=True))
 
 
-def frontmatter(title: str, description: str, content_plan: str) -> str:
+def frontmatter(title: str, description: str) -> str:
     """Build the required frontmatter for a generated documentation page.
 
     Returns:
-        YAML metadata linking a reference page to its editorial plan.
+        YAML metadata declaring the title, description, content type, and label.
     """
-    label = re.sub(
-        r"\b(?:Api|Cli|Http|Mcp)\b", lambda match: match[0].upper(), title.title()
-    )
     return (
         f"---\ntitle: {title}\ndescription: {description}\n"
-        f"contentType: Reference\ncontentPlan: {content_plan}\n"
-        f"sidebar: {{ label: {json.dumps(label)} }}\n---\n"
+        f"contentType: Reference\n"
+        f"sidebar: {{ label: {json.dumps(title)} }}\n---\n"
     )
 
 
@@ -206,6 +207,41 @@ def create_openapi_app() -> FastAPI:
     return app
 
 
+def _http_response_table(responses: dict[str, Any]) -> list[str]:
+    """Render an OpenAPI responses map as a Markdown table.
+
+    Returns:
+        Markdown lines for the responses heading and table.
+    """
+    lines = [
+        "#### Responses",
+        "",
+        "| Status | Meaning | Content type | Schema |",
+        "| --- | --- | --- | --- |",
+    ]
+    for code, response in sorted(
+        responses.items(),
+        key=lambda item: (not item[0].isdigit(), item[0]),
+    ):
+        meaning = markdown_cell(response.get("description", ""))
+        content = response.get("content", {})
+        if not content:
+            lines.append(f"| {code} | {meaning} | — | — |")
+            continue
+        for media_type, details in content.items():
+            response_schema = details.get("schema")
+            schema_cell = (
+                f"`{markdown_code_cell(schema_type(response_schema))}`"
+                if response_schema
+                else "—"
+            )
+            lines.append(
+                f"| {code} | {meaning} | `{markdown_code_cell(media_type)}` "
+                f"| {schema_cell} |"
+            )
+    return [*lines, ""]
+
+
 def generate_http_reference(generated: Path) -> dict[str, Any]:
     """Generate HTTP operation details and the complete OpenAPI schema.
 
@@ -217,7 +253,6 @@ def generate_http_reference(generated: Path) -> dict[str, Any]:
         frontmatter(
             "HTTP API reference",
             "Generated routes, authentication boundaries, and OpenAPI operations.",
-            "reference/generated/http",
         ),
         (
             "Use this reference to look up a route, its inputs, "
@@ -300,26 +335,7 @@ def generate_http_reference(generated: Path) -> dict[str, Any]:
                         *schema_fields(body_schema, root=schema),
                     ]
                 )
-            lines.extend(
-                [
-                    "#### Responses",
-                    "",
-                    "| Status | Meaning | JSON schema |",
-                    "| --- | --- | --- |",
-                ]
-            )
-            for code, response in operation.get("responses", {}).items():
-                response_schema = (
-                    response.get("content", {})
-                    .get("application/json", {})
-                    .get("schema")
-                )
-                type_name = schema_type(response_schema) if response_schema else "—"
-                lines.append(
-                    f"| {code} | {markdown_cell(response.get('description', ''))} "
-                    f"| `{markdown_cell(type_name)}` |"
-                )
-            lines.append("")
+            lines.extend(_http_response_table(operation.get("responses", {})))
     write_text(generated / "http.md", "\n".join(lines))
     return schema
 
@@ -356,7 +372,17 @@ def schema_type(schema: dict[str, Any]) -> str:
     if "type" in schema:
         value = schema["type"]
         if value == "array":
-            return f"array of {schema_type(schema.get('items', {}))}"
+            if "items" in schema:
+                item_type = schema_type(schema["items"])
+            elif "prefixItems" in schema:
+                item_type = " | ".join(
+                    dict.fromkeys(schema_type(item) for item in schema["prefixItems"])
+                )
+            else:
+                item_type = "object"
+            return f"array of {item_type}"
+        if value == "object" and isinstance(schema.get("additionalProperties"), dict):
+            return f"object of {schema_type(schema['additionalProperties'])}"
         return " | ".join(value) if isinstance(value, list) else str(value)
     for keyword in ("anyOf", "oneOf"):
         if keyword in schema:
@@ -373,6 +399,8 @@ def schema_constraints(schema: dict[str, Any]) -> str:
         A comma-separated list of constraint assignments.
     """
     names = (
+        "const",
+        "enum",
         "minimum",
         "maximum",
         "exclusiveMinimum",
@@ -383,7 +411,13 @@ def schema_constraints(schema: dict[str, Any]) -> str:
         "maxItems",
         "pattern",
     )
-    return ", ".join(f"{name}={schema[name]}" for name in names if name in schema)
+    parts = []
+    for name in names:
+        if name not in schema:
+            continue
+        value = json.dumps(schema[name]) if name in {"const", "enum"} else schema[name]
+        parts.append(f"{name}={value}")
+    return ", ".join(parts)
 
 
 def markdown_cell(value: str) -> str:
@@ -400,28 +434,116 @@ def markdown_cell(value: str) -> str:
     )
 
 
-def schema_fields(schema: dict[str, Any], *, root: dict[str, Any]) -> list[str]:
-    """Describe top-level contract fields while preserving downloadable schemas.
+def markdown_code_cell(value: str) -> str:
+    """Escape table separators and newlines inside an inline-code table cell.
+
+    Returns:
+        A single-line value safe inside backticks in a Markdown table.
+    """
+    return " ".join(value.split()).replace("|", r"\|")
+
+
+def _union_branches(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return branches of a union schema, or an empty list for non-unions."""
+    for keyword in ("anyOf", "oneOf"):
+        if keyword in schema:
+            return list(schema[keyword])
+    return []
+
+
+def _nested_ref_unions(
+    field: dict[str, Any], root: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Return object `$ref` variants when a field is a multi-model union."""
+    branches = [
+        branch
+        for branch in _union_branches(field)
+        if "$ref" in branch and resolve_schema(branch, root).get("properties")
+    ]
+    return branches if len(branches) >= 2 else []
+
+
+def _mapped_target_ref(
+    field: dict[str, Any], root: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Return the referenced entry model for a `targets` object mapping field."""
+    candidates = _union_branches(field) or [field]
+    for candidate in candidates:
+        additional = candidate.get("additionalProperties")
+        if (
+            isinstance(additional, dict)
+            and "$ref" in additional
+            and resolve_schema(additional, root).get("properties")
+        ):
+            return additional
+    return None
+
+
+def _collect_nested_sections(
+    properties: dict[str, Any],
+    *,
+    root: dict[str, Any],
+    seen: set[str],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Collect nested union variants and target entry schemas to render after a table.
+
+    Returns:
+        Ordered ``(heading, schema)`` pairs for nested variant tables.
+    """
+    nested_sections: list[tuple[str, dict[str, Any]]] = []
+    for name, field in properties.items():
+        nested_sections.extend(
+            (f"**Variant for `{name}`: `{schema_type(variant)}`**", variant)
+            for variant in _nested_ref_unions(field, root)
+            if variant["$ref"] not in seen
+        )
+        if name == "targets":
+            target_ref = _mapped_target_ref(field, root)
+            if target_ref is not None and target_ref["$ref"] not in seen:
+                nested_sections.append(
+                    (f"**Target entry (`{schema_type(target_ref)}`)**", target_ref)
+                )
+    return nested_sections
+
+
+def schema_fields(
+    schema: dict[str, Any],
+    *,
+    root: dict[str, Any],
+    rendered_refs: set[str] | None = None,
+) -> list[str]:
+    """Describe contract fields while unwrapping top-level and `result` unions.
 
     Returns:
         Markdown field tables, including separate tables for union variants.
     """
+    seen = set() if rendered_refs is None else rendered_refs
+    if "$ref" in schema:
+        seen.add(schema["$ref"])
     resolved = resolve_schema(schema, root)
-    for keyword in ("anyOf", "oneOf"):
-        if keyword in resolved:
-            lines = []
-            for variant in resolved[keyword]:
-                lines.extend(
-                    [
-                        f"**Variant: `{schema_type(variant)}`**",
-                        "",
-                        *schema_fields(variant, root=root),
-                    ]
-                )
-            return lines
+    variants = _union_branches(resolved)
+    if variants:
+        lines: list[str] = []
+        for variant in variants:
+            lines.extend(
+                [
+                    f"**Variant: `{schema_type(variant)}`**",
+                    "",
+                    *schema_fields(variant, root=root, rendered_refs=seen),
+                ]
+            )
+        return lines
     properties = resolved.get("properties", {})
     if not properties:
         return ["No named fields. See the full schema for the accepted value.", ""]
+    if list(properties) == ["result"] and _union_branches(
+        resolve_schema(properties["result"], root)
+    ):
+        return [
+            "Wrapped inside `result`:",
+            "",
+            *schema_fields(properties["result"], root=root, rendered_refs=seen),
+        ]
     required = set(resolved.get("required", []))
     lines = [
         "| Field | Type | Required | Default | Description and constraints |",
@@ -431,21 +553,29 @@ def schema_fields(schema: dict[str, Any], *, root: dict[str, Any]) -> list[str]:
         effective = {**resolve_schema(field, root), **field}
         details = effective.get("description", "")
         constraints = schema_constraints(effective)
-        choices = effective.get("enum")
-        if choices is not None:
-            constraints = f"{constraints} Choices: {json.dumps(choices)}".strip()
-        if "const" in effective:
-            constraints = (
-                f"{constraints} Constant: {json.dumps(effective['const'])}"
-            ).strip()
         details = f"{details} {constraints}".strip() or "—"
         default = json.dumps(effective["default"]) if "default" in effective else "—"
+        field_name = markdown_code_cell(name)
+        field_type = markdown_code_cell(schema_type(field))
         lines.append(
-            f"| `{markdown_cell(name)}` | `{markdown_cell(schema_type(field))}` "
-            f"| {'yes' if name in required else 'no'} | `{markdown_cell(default)}` "
-            f"| {markdown_cell(details)} |"
+            f"| `{field_name}` | `{field_type}` "
+            f"| {'yes' if name in required else 'no'} "
+            f"| `{markdown_code_cell(default)}` | {markdown_cell(details)} |"
         )
-    return [*lines, ""]
+    result_lines = [*lines, ""]
+    for heading, nested_schema in _collect_nested_sections(
+        properties, root=root, seen=seen
+    ):
+        if nested_schema.get("$ref") in seen:
+            continue
+        result_lines.extend(
+            [
+                heading,
+                "",
+                *schema_fields(nested_schema, root=root, rendered_refs=seen),
+            ]
+        )
+    return result_lines
 
 
 def config_rows(
@@ -457,8 +587,9 @@ def config_rows(
 ) -> list[ConfigRow]:
     """Describe fields and section defaults from their owning configuration model.
 
-    Requiredness is relative to a supplied parent section. Model defaults apply
-    when the entire field is omitted, never as a merge into a supplied section.
+    Requiredness is relative to a supplied parent section. When a partial
+    section is supplied, optional fields within that section inherit their
+    model defaults.
 
     Returns:
         Section and field rows in declaration order.
@@ -530,6 +661,29 @@ def config_rows(
     return rows
 
 
+def _config_table(rows: list[ConfigRow]) -> list[str]:
+    """Render configuration field rows as a compact Markdown table.
+
+    Returns:
+        Markdown table lines followed by a blank line.
+    """
+    lines = [
+        "| Field | Type | Required | Default | Constraints | Description |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for row in rows:
+        default_cell = (
+            "—" if row.default == "—" else f"`{markdown_code_cell(row.default)}`"
+        )
+        lines.append(
+            f"| `{markdown_code_cell(row.path)}` "
+            f"| `{markdown_code_cell(row.type_name)}` "
+            f"| {'yes' if row.required else 'no'} | {default_cell} "
+            f"| {markdown_cell(row.constraints)} | {markdown_cell(row.description)} |"
+        )
+    return [*lines, ""]
+
+
 def generate_config_reference(generated: Path) -> dict[str, Any]:
     """Generate the TOML and environment configuration reference.
 
@@ -538,13 +692,11 @@ def generate_config_reference(generated: Path) -> dict[str, Any]:
 
     """
     schema = LyraConfig.model_json_schema()
-    rows = config_rows(schema, root=schema)
-    toml_rows = rows
+    toml_rows = config_rows(schema, root=schema)
     lines = [
         frontmatter(
             "Configuration reference",
             "Generated TOML fields, environment variables, defaults, and constraints.",
-            "reference/generated/configuration",
         ),
         (
             "The API and worker load `/lyra_data/config/lyra.toml` at startup. "
@@ -554,16 +706,17 @@ def generate_config_reference(generated: Path) -> dict[str, Any]:
         ),
         "",
         (
-            "When you include a section, supply every field marked required. "
-            "If you omit the entire section, Lyra uses its default values. "
-            "Lyra does not merge section defaults into a section you supply."
+            "Supply every required top-level field and required section. "
+            "When you supply a partial section, Lyra merges default values for "
+            "omitted optional fields from `LyraConfig`. "
+            "If you omit an entire optional section, Lyra applies all of its defaults."
         ),
         "",
         "In field paths, `[]` identifies an entry in an array of TOML tables.",
         "",
         (
-            "For setup and secret ownership, read "
-            "[Configure credentials and networking](../../../operate/configuration/). "
+            "For setup and secret ownership, read [Configure Lyra, resources, and "
+            "storage](../../../operate/configuration/). "
             "Download the [complete configuration schema](../../../config.schema.json) "
             "for nested types."
         ),
@@ -572,25 +725,29 @@ def generate_config_reference(generated: Path) -> dict[str, Any]:
     sections: dict[str, list[ConfigRow]] = {}
     for row in toml_rows:
         sections.setdefault(row.path.partition(".")[0], []).append(row)
+    top_level = [fields[0] for fields in sections.values() if len(fields) == 1]
+    if top_level:
+        lines.extend(["## Top-level settings", "", *_config_table(top_level)])
     for section, fields in sections.items():
-        lines.extend([f"## `{section}`", ""])
-        for row in fields:
-            lines.extend(
-                [
-                    f"### `{row.path}`",
-                    "",
-                    f"{row.description.rstrip('.')}:",
-                    "",
-                    f"- Type: `{markdown_cell(row.type_name)}`",
-                    f"- Required: {'yes' if row.required else 'no'}",
-                    f"- Default: `{markdown_cell(row.default)}`",
-                    f"- Constraints: {markdown_cell(row.constraints)}",
-                    "",
-                ]
-            )
+        if len(fields) == 1:
+            continue
+        header, *nested = fields
+        requirement = (
+            "Required section."
+            if header.required
+            else "Optional section; defaults apply when omitted."
+        )
+        lines.extend(
+            [
+                f"## `{section}`",
+                "",
+                f"{header.description.rstrip('.')}. {requirement}",
+                "",
+                *_config_table(nested),
+            ]
+        )
     lines.extend(
         [
-            "",
             "## Environment variables",
             "",
             "| Variable | Required by | Secret | Description |",
@@ -603,57 +760,80 @@ def generate_config_reference(generated: Path) -> dict[str, Any]:
     return schema
 
 
+def _cli_parser_section(
+    parser: argparse.ArgumentParser, heading_level: int
+) -> list[str]:
+    """Render one CLI parser heading, description, and help block.
+
+    Returns:
+        Markdown lines for the command section and formatted help output.
+
+    Raises:
+        DocumentationGenerationError: If the parser lacks a description.
+    """
+    if not parser.description:
+        message = f"CLI parser lacks a description: {parser.prog}"
+        raise DocumentationGenerationError(message)
+    help_text = parser.format_help().rstrip()
+    expandable = len(help_text.splitlines()) > 25
+    hashes = "#" * heading_level
+    return [
+        f"{hashes} `{parser.prog}`",
+        "",
+        inspect.cleandoc(parser.description),
+        "",
+        *(
+            ["<details>", "<summary>Complete command help</summary>", ""]
+            if expandable
+            else []
+        ),
+        "```text",
+        help_text,
+        "```",
+        "",
+        *(["</details>", ""] if expandable else []),
+    ]
+
+
 def generate_cli_reference(generated: Path) -> None:
     """Generate formatted help for every supported command-line interface."""
-    parsers = (
-        *((parser.prog, parser) for parser in build_plugin_parsers()),
-        *((parser.prog, parser) for parser in build_admin_parsers()),
-        ("worker launcher", build_worker_parser()),
-    )
+    plugin_root, *plugin_subcommands = build_plugin_parsers()
+    admin_root, *admin_subcommands = build_admin_parsers()
+    server_launchers = (build_server_parser(), build_worker_parser())
     lines = [
         frontmatter(
             "CLI reference",
             "Generated help for Lyra's supported command-line interfaces.",
-            "reference/generated/cli",
         ),
         (
             "Use `lyra-plugin` for authoring, `lyra-admin` for server inspection, and "
-            "the worker launcher to start processes on the deployment queue."
+            "the server launchers (`python -m lyra.server.main` and "
+            "`python -m lyra.server.worker_launcher`) to run the API server "
+            "and workers."
         ),
         "",
         (
             "For procedures, read [Test a plugin](../../../plugins/testing/) or "
-            "[Use the administrative CLI](../../../operate/admin-cli/). "
+            "[Monitor and administer a deployment](../../../operate/monitoring/). "
             "The help below comes from the command parsers."
         ),
         "",
     ]
-    for title, parser in parsers:
-        help_text = parser.format_help().rstrip()
-        expandable = len(help_text.splitlines()) > 25
-        lines.extend(
-            [
-                f"## `{title}`",
-                "",
-                parser.description or f"Inspect help for `{title}`.",
-                "",
-                *(
-                    ["<details>", "<summary>Complete command help</summary>", ""]
-                    if expandable
-                    else []
-                ),
-                "```text",
-                help_text,
-                "```",
-                "",
-                *(["</details>", ""] if expandable else []),
-            ]
-        )
+    for root_parser, subcommands in (
+        (plugin_root, plugin_subcommands),
+        (admin_root, admin_subcommands),
+    ):
+        lines.extend(_cli_parser_section(root_parser, 2))
+        for parser in subcommands:
+            lines.extend(_cli_parser_section(parser, 3))
+    lines.extend(["## Server launchers", ""])
+    for parser in server_launchers:
+        lines.extend(_cli_parser_section(parser, 3))
     write_text(generated / "cli.md", "\n".join(lines))
 
 
 def generate_mcp_reference(generated: Path, tools: list[Tool]) -> None:
-    """Generate readable MCP fields and expandable serialization schemas.
+    """Generate readable MCP tool input and output tables.
 
     Raises:
         DocumentationGenerationError: If a tool lacks schemas or annotations.
@@ -661,8 +841,7 @@ def generate_mcp_reference(generated: Path, tools: list[Tool]) -> None:
     lines = [
         frontmatter(
             "MCP tool reference",
-            "Generated tool inputs, outputs, and complete serialization schemas.",
-            "reference/generated/mcp",
+            "Generated tool inputs, outputs, and annotations.",
         ),
         (
             "The Model Context Protocol (MCP) endpoint uses Streamable HTTP with "
@@ -681,9 +860,9 @@ def generate_mcp_reference(generated: Path, tools: list[Tool]) -> None:
         ),
         "",
         (
-            "The tables summarize top-level fields. Expand a schema for all nested "
-            "definitions, or download "
-            "[the complete tool contracts](../../../mcp-tools.json)."
+            "The tables summarize tool input and output fields, including union "
+            "variants. Download [the complete tool contracts](../../../mcp-tools.json) "
+            "for full JSON Schemas and nested definitions."
         ),
     ]
     for contract in tools:
@@ -697,39 +876,22 @@ def generate_mcp_reference(generated: Path, tools: list[Tool]) -> None:
             annotations.append("idempotent")
         if contract.annotations.openWorldHint:
             annotations.append("open-world")
+        description = inspect.cleandoc(contract.description or "")
         lines.extend(
             [
                 "",
                 f"## `{contract.name}`",
                 "",
-                contract.description or "",
+                description,
                 "",
                 f"Annotations: {', '.join(annotations)}.",
                 "",
                 "### Input",
                 "",
                 *schema_fields(contract.inputSchema, root=contract.inputSchema),
-                "<details>",
-                "<summary>Complete input schema</summary>",
-                "",
-                "```json",
-                json.dumps(contract.inputSchema, indent=2, sort_keys=True),
-                "```",
-                "",
-                "</details>",
-                "",
                 "### Output",
                 "",
                 *schema_fields(contract.outputSchema, root=contract.outputSchema),
-                "<details>",
-                "<summary>Complete output schema</summary>",
-                "",
-                "```json",
-                json.dumps(contract.outputSchema, indent=2, sort_keys=True),
-                "```",
-                "",
-                "</details>",
-                "",
             ]
         )
     write_text(generated / "mcp.md", "\n".join(lines))
@@ -846,14 +1008,6 @@ def normalize_mdx(body: str) -> str:
     """
     body = re.sub(r"^import .*?;\n", "", body, flags=re.MULTILINE)
     body = re.sub(r"^\s*</?Steps>\s*$", "", body, flags=re.MULTILINE)
-    # The surrounding prose supplies the diagrams' meaning in text exports.
-    body = re.sub(
-        r"^[ \t]*<(?:MaintenanceDependenciesDiagram|BlockWorkloadDiagram)\s*/>[ \t]*$",
-        "",
-        body,
-        flags=re.MULTILINE,
-    )
-    body = re.sub(r'<span id="[^"]+"></span>', "", body)
 
     def expand_code(match: re.Match[str]) -> str:
         attributes = dict(re.findall(r'(\w+)="([^"]+)"', match.group(0)))

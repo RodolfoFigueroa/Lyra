@@ -4,10 +4,17 @@ import { createMarkdownProcessor } from '@astrojs/markdown-remark';
 import remarkApiLinks, { symbolLookup } from './remark-api-links.mjs';
 
 const registry = { version: 1, packages: [{ name: 'lyra', base: 'api/lyra', symbols: new Map([
-  ['lyra.a.Widget', { href: '/api/lyra/a/#lyra.a.Widget' }],
-  ['lyra.Widget', { href: '/api/lyra/a/#lyra.a.Widget' }],
-  ['lyra.a.Widget.run', { href: '/api/lyra/a/#lyra.a.Widget.run' }],
-  ['lyra.b.run', { href: '/api/lyra/b/#lyra.b.run' }],
+  ['lyra', { href: '/api/lyra/', kind: 'module' }],
+  ['lyra.a.Widget', { href: '/api/lyra/a/#lyra.a.Widget', kind: 'class' }],
+  ['lyra.Widget', { href: '/api/lyra/a/#lyra.a.Widget', kind: 'class' }],
+  ['lyra.a.Widget.run', { href: '/api/lyra/a/#lyra.a.Widget.run', kind: 'method' }],
+  ['lyra.b.run', { href: '/api/lyra/b/#lyra.b.run', kind: 'function' }],
+  ['lyra.sdk.context', { href: '/api/lyra/sdk/context/', kind: 'module' }],
+  ['lyra.sdk.parquet', { href: '/api/lyra/sdk/parquet/', kind: 'module' }],
+  ['lyra.runtime.GraphExecutor.execute', { href: '/api/lyra/runtime/#execute', kind: 'method' }],
+  ['lyra.contracts.RecordIdentity.location_id', { href: '/api/lyra/contracts/#location_id', kind: 'attribute' }],
+  ['lyra.contracts.DEFAULT_PORT', { href: '/api/lyra/contracts/#DEFAULT_PORT', kind: 'attribute' }],
+  ['lyra.sdk.BaseIO', { href: '/api/lyra/sdk/resources/#lyra.sdk.BaseIO', kind: 'class' }],
 ]) }] };
 
 test('qualified names, aliases, suffixes, ambiguity, and deployment bases', () => {
@@ -16,8 +23,30 @@ test('qualified names, aliases, suffixes, ambiguity, and deployment bases', () =
     for (const name of ['Widget', 'Widget()', 'lyra.Widget', 'a.Widget']) {
       assert.equal(resolve(name), `${base.replace(/\/$/, '')}/api/lyra/a/#lyra.a.Widget`);
     }
+    assert.equal(
+      resolve('BaseIO'),
+      `${base.replace(/\/$/, '')}/api/lyra/sdk/resources/#lyra.sdk.BaseIO`,
+    );
     assert.ok(resolve('Widget.run()'));
-    for (const name of ['run', 'widget', 'Unknown', 'Widget(x)', 'list[Widget]']) assert.equal(resolve(name), undefined);
+    assert.ok(resolve('lyra.sdk.context'));
+    assert.ok(resolve('GraphExecutor.execute()'));
+    assert.ok(resolve('RecordIdentity.location_id'));
+    for (const name of [
+      'lyra',
+      'run',
+      'widget',
+      'context',
+      'parquet',
+      'execute',
+      'execute()',
+      'location_id',
+      'DEFAULT_PORT',
+      'Unknown',
+      'Widget(x)',
+      'list[Widget]',
+    ]) {
+      assert.equal(resolve(name), undefined, `expected ${name} not to autolink`);
+    }
   }
   assert.throws(() => symbolLookup(undefined));
   assert.throws(() => symbolLookup({ version: 2 }));

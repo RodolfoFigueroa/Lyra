@@ -2,6 +2,7 @@ import path from 'node:path';
 
 const registryKey = Symbol.for('starlight-pydocs');
 const identifier = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\(\))?$/;
+const pascalCase = /^[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*$/;
 
 export function symbolLookup(registry, base = '') {
   if (registry?.version !== 1 || !Array.isArray(registry.packages)) {
@@ -14,6 +15,9 @@ export function symbolLookup(registry, base = '') {
     const parts = name.split('.');
     for (let i = 0; i < parts.length; i++) {
       const key = parts.slice(i).join('.');
+      if (!key.includes('.') && (!pascalCase.test(key) || symbol.kind === 'module')) {
+        continue;
+      }
       const targets = suffixes.get(key) ?? new Set();
       targets.add(symbol.href);
       suffixes.set(key, targets);
@@ -22,6 +26,7 @@ export function symbolLookup(registry, base = '') {
   return (text) => {
     if (!identifier.test(text)) return undefined;
     const name = text.replace(/\(\)$/, '');
+    if (!name.includes('.') && !pascalCase.test(name)) return undefined;
     const exact = pkg.symbols.get(name)?.href;
     const candidates = suffixes.get(name);
     const target = exact ?? (candidates?.size === 1 ? [...candidates][0] : undefined);

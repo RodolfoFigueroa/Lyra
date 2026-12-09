@@ -1,46 +1,65 @@
 ---
-title: Inspect MCP request and response payloads
-description: Inspect representative tool requests, job responses, and durable retrieval payloads.
+title: MCP payload examples
+description: Inspect canonical Model Context Protocol (MCP) tool requests, named-target submissions, job responses, and Arrow download payloads.
 contentType: Reference
-contentPlan: reference/mcp-payloads
-sidebar: { label: "MCP Payload Examples" }
+sidebar: { label: "MCP payload examples" }
 ---
 
-These Model Context Protocol (MCP) examples show JSON requests and the values tools return in `structuredContent`. For job, description, and report inspections, read `structuredContent.result`. If you read the text response instead, job inspections include the `result` wrapper. Description and report inspections contain the value inside that wrapper.
+Use these Model Context Protocol (MCP) payloads as canonical wire references for tool arguments and `structuredContent` responses. For job, description, and report inspections, read `structuredContent.result`. Argument-validation failures set `isError: true` with text details; see [Connect an AI assistant with MCP](../../use/mcp/) for the workflow and [MCP tools](../generated/mcp/) for complete schemas.
 
-Responses can include optional `null` fields. Argument validation errors set `isError` to `true` and describe the failure in text content.
+## Submit a metric or named targets
 
-For the procedure, read [the MCP workflow](../../use/mcp/). For exact schemas, use [the tool reference](../generated/mcp/).
+Pass a single metric request to `lyra_run_metric`, or pass a nonempty `targets` mapping to `lyra_run_targets` to evaluate multiple requests under one `job_id` (top-level `interventions` and `reuse` apply across all targets):
 
-## Submission input
-
-Pass the registered metric name in `metric`. Use `lyra_get_metric` to find the accepted selections for `inputs` and the schema for `parameters`. Include `interventions` when you want to change a catalog for this run.
-
-For the city metric, select `city_streets` with IDs known to that provider. For another metric, use its inspected accepted selections. This request selects one street for the city maintenance metric:
-
-```json {3-10}
+```json {3-4}
 {
   "metric": "city_street_maintenance",
-  "inputs": {
-    "streets": {
-      "provider": "city_streets",
-      "ids": ["street-1"]
-    }
-  },
+  "inputs": {"streets": {"provider": "city_streets", "ids": ["street-1"]}},
   "parameters": {"condition_threshold": 50}
+}
+```
+
+```json {2,4-19}
+{
+  "name": "lyra_run_targets",
+  "arguments": {
+    "targets": {
+      "threshold_50": {
+        "metric": "city_street_maintenance",
+        "inputs": {
+          "streets": {"provider": "city_streets", "ids": ["street-1"]}
+        },
+        "parameters": {"condition_threshold": 50}
+      },
+      "threshold_75": {
+        "metric": "city_street_maintenance",
+        "inputs": {
+          "streets": {"provider": "city_streets", "ids": ["street-1"]}
+        },
+        "parameters": {"condition_threshold": 75}
+      }
+    }
+  }
+}
+```
+
+Both submission tools return the same job handoff:
+
+```json
+{
+  "job_id": "12345678901234567890123456789012",
+  "next_tool": "lyra_get_job_result"
 }
 ```
 
 ## Submit an inline street proposal
 
-Pass this JSON to `lyra_run_metric` or send it as the body of `POST /jobs`. For this run, `remove` excludes `street-1` and `add` defines its proposed replacement. The `streets` input selects the new ID, so the metric measures the proposed 150 m street.
+Include `interventions` in `lyra_run_metric`, `lyra_run_targets`, or `POST /jobs` to add or remove provider records for one run. This request excludes `street-1` and measures a proposed 150&nbsp;m street:
 
-```json {4,6-16}
+```json {3-14}
 {
   "metric": "city_street_lengths",
-  "inputs": {
-    "streets": {"provider": "city_streets", "ids": ["proposed-1"]}
-  },
+  "inputs": {"streets": {"provider": "city_streets", "ids": ["proposed-1"]}},
   "interventions": [{
     "catalog": "city_streets",
     "id": "street-extension",
@@ -55,56 +74,20 @@ Pass this JSON to `lyra_run_metric` or send it as the body of `POST /jobs`. For 
 }
 ```
 
-Include every declared column in each addition. Use the provider’s schema to choose the JSON representation for each value.
+Include every declared column in each added record using these JSON encodings (see [intervention validation rules](../../use/spatial-inputs/#prepare-changes-for-a-catalog)):
 
-| Provider value | JSON representation |
+| Provider column type | JSON representation |
 | --- | --- |
-| String or location ID | String with the original spelling, including leading zeros |
+| String or `location_id` | String with exact spelling, including leading zeros |
 | Signed 64-bit integer | Decimal string, such as `"42"` |
 | Finite float | JSON number |
 | Boolean | `true` or `false` |
 | Geometry | Full-precision WKT in the provider’s CRS |
-| Missing value in a nullable column | `null` |
+| Missing nullable value | `null` |
 
-For additions alone, omit `remove` or send `[]`. For removals alone, omit `add` or send `[]`. Lyra rejects unknown request or intervention fields and explicit `null` for sections or actions. See [intervention validation rules](../../use/spatial-inputs/#prepare-changes-for-a-catalog).
+## Poll active and terminal jobs
 
-## Submission response
-
-Both `lyra_run_metric` and `lyra_run_targets` return this handoff. Keep the job ID to poll the whole job with `lyra_get_job_result`, inspect its description and report, or download the complete JSON. See the [two-target submission example](../../use/mcp/#2-submit-once).
-
-```json
-{
-  "job_id": "12345678901234567890123456789012",
-  "next_tool": "lyra_get_job_result"
-}
-```
-
-## Queued job
-
-Wait for `poll_after_seconds` before checking status again.
-
-```json
-{
-  "result": {
-    "job_id": "12345678901234567890123456789012",
-    "status": "queued",
-    "metric": "city_street_maintenance",
-    "created_at": "2026-09-24T12:00:00Z",
-    "updated_at": "2026-09-24T12:00:00Z",
-    "poll_after_seconds": 2,
-    "truncation": {
-      "omitted_rows": 0,
-      "omitted_columns": 0,
-      "shortened_strings": 0,
-      "omitted_sections": []
-    }
-  }
-}
-```
-
-## Running job
-
-A running job may report progress, but lifecycle status determines completion. This response includes both:
+Call `lyra_get_job_result` with `job_id` and wait `poll_after_seconds` (2s) while `status` is `"queued"` or `"running"` (`queued` omits `started_at` and `progress`):
 
 ```json
 {
@@ -132,19 +115,15 @@ A running job may report progress, but lifecycle status determines completion. T
 }
 ```
 
-## Successful table result
-
-A successful response groups output descriptions and sample rows by output name. Truncation fields report what the response omits. This excerpt shows the 100 m maintenance workload for `street-1`:
+When a job succeeds, `outputs` (or `targets[name].outputs` for named jobs) contains declarations, column summaries, and previews. This excerpt shows the 100&nbsp;m maintenance workload for `street-1`:
 
 ```json
 {"outputs": {"maintenance": {"preview": [{"maintenance_length_m": 100.0}]}}}
 ```
 
-Download the [complete table result response](../../examples/mcp/table-result.json) to inspect all fields.
+Inspect complete validated terminal JSON fixtures for [a single table result](../../examples/mcp/table-result.json), [multiple spatial and tabular outputs](../../examples/mcp/multiple-outputs.json), and [compact provenance](../../examples/mcp/compact-provenance.json).
 
-## Failed job
-
-The tool call succeeds (`isError: false`) even when it reports a failed job.
+For a failed job, `lyra_get_job_result` still succeeds at the tool layer (`isError: false`) and returns `status: "failed"`:
 
 ```json
 {
@@ -153,9 +132,7 @@ The tool call succeeds (`isError: false`) even when it reports a failed job.
     "status": "failed",
     "result_kind": "failed",
     "download": "/jobs/12345678901234567890123456789014/result/download",
-    "error": {
-      "message": "Execution failed"
-    },
+    "error": {"message": "Execution failed"},
     "truncation": {
       "omitted_rows": 0,
       "omitted_columns": 0,
@@ -166,27 +143,23 @@ The tool call succeeds (`isError: false`) even when it reports a failed job.
 }
 ```
 
-## Unknown or expired job
+## Unknown job
 
-A tool error reports `result_not_found` with `isError: true`.
+Looking up an unknown `job_id` sets `isError: true` with `code: "result_not_found"` (damaged stored metadata returns `result_observation_error`):
 
 ```json
 {
   "error": {
     "code": "result_not_found",
     "message": "This job is unknown.",
-    "details": {
-      "job_id": "12345678901234567890123456789015"
-    }
+    "details": {"job_id": "12345678901234567890123456789015"}
   }
 }
 ```
 
-If required stored data is missing, corrupt, or inconsistent, inspection returns `result_observation_error`. Repeating the lookup cannot repair that data.
+## Download JSON results, descriptions, and reports
 
-## Download handoff
-
-For a successful job, the download handoff returns a URL and authentication instructions. Send the agent Bearer credential when fetching that URL. For an active job, the tool returns `result_not_ready`; for a failed job, it returns `result_not_downloadable`.
+`lyra_download_result` returns an authenticated HTTP handoff for a succeeded job (fetch `lyra_api.url` with your agent key; active jobs return `result_not_ready`, and failed jobs return `result_not_downloadable`):
 
 ```json
 {
@@ -205,98 +178,18 @@ For a successful job, the download handoff returns a URL and authentication inst
 }
 ```
 
-## Multiple named outputs
-
-This example returns a summary table and a spatial parcel table. Each output has its own metadata and preview:
-
-```json
-{
-  "outputs": {
-    "summary": {"preview": [{"count": 1}]},
-    "parcels": {
-      "preview": {
-        "type": "FeatureCollection",
-        "features": [{
-          "type": "Feature",
-          "geometry": {"type": "Point", "coordinates": [-99, 20]},
-          "properties": {"count": 2}
-        }]
-      }
-    }
-  }
-}
-```
-
-Download the [complete multiple outputs response](../../examples/mcp/multiple-outputs.json) to inspect all fields.
-
-## Compact provenance
-
-[Provenance](../../concepts/provenance/) records the submitted inputs and plugin details. In this inspection excerpt, `count: 2` reports the number of fields in the submitted selection. It does not count selected locations. Download the full result to read those fields:
-
-- `provider`
-- `ids`
-
-The compact inspection represents the selection as follows:
-
-```json
-{
-  "provenance": {
-    "input": {
-      "location": {
-        "type": "object",
-        "count": 2
-      }
-    }
-  }
-}
-```
-
-Download the [complete compact provenance response](../../examples/mcp/compact-provenance.json) to inspect all fields.
-
-## Retained description preview
-
-To inspect saved metadata, pass your job ID to `lyra_describe_result` in a `tools/call` request.
-
-```json
-{
-  "name": "lyra_describe_result",
-  "arguments": {
-    "job_id": "12345678901234567890123456789012"
-  }
-}
-```
-
-When the complete description exceeds the inspection limit, the tool returns a preview:
+`lyra_describe_result` and `lyra_inspect_report` return `kind: "complete"` inline when the payload fits within 64&nbsp;KB, or a `kind: "preview"` handoff with an authenticated `download_url`:
 
 ```json
 {
   "result": {
     "kind": "preview",
     "job_id": "12345678901234567890123456789012",
-    "omitted": [
-      "description"
-    ],
+    "omitted": ["description"],
     "download_url": "https://lyra.example/api/results/12345678901234567890123456789012"
   }
 }
 ```
-
-Follow the link with your agent Bearer credential for the complete description, including every output schema and provider scope. When it fits inline, the inspection has `kind="complete"` and the complete `description`.
-
-## Retained report preview
-
-Use the same job ID with `lyra_inspect_report` to inspect the execution report.
-
-```json
-{
-  "name": "lyra_inspect_report",
-  "arguments": {
-    "job_id": "12345678901234567890123456789012"
-  }
-}
-```
-
-Large parameters and large graphs produce the same fixed preview:
 
 ```json
 {
@@ -305,45 +198,17 @@ Large parameters and large graphs produce the same fixed preview:
     "job_id": "12345678901234567890123456789012",
     "metric": "city_street_maintenance",
     "status": "succeeded",
-    "omitted": [
-      "report"
-    ],
+    "omitted": ["report"],
     "download_url": "https://lyra.example/api/executions/12345678901234567890123456789012/report/download"
   }
 }
 ```
 
-The authenticated download returns the complete report without an inspection wrapper. A fitting inspection has `kind="complete"` and the entire `report`.
+## Download Arrow tables and location inputs
 
-## Retained Arrow download
+Request an Arrow IPC (`application/vnd.apache.arrow.stream`) link with `lyra_download_table`. Include `target` for named-target jobs (even a single-entry mapping) and omit `target` for `lyra_run_metric` jobs:
 
-Choose a named output from the description:
-
-```json
-{
-  "name": "lyra_download_table",
-  "arguments": {
-    "job_id": "12345678901234567890123456789012",
-    "output_name": "maintenance"
-  }
-}
-```
-
-The tool returns a link, with no Arrow data in the MCP envelope:
-
-```json
-{
-  "job_id": "12345678901234567890123456789012",
-  "output_name": "maintenance",
-  "download_url": "https://lyra.example/api/results/12345678901234567890123456789012/tables/download?output_name=maintenance"
-}
-```
-
-Fetch it with your agent Bearer credential. The content type is `application/vnd.apache.arrow.stream`; use ordinary PyArrow or GeoPandas readers for the saved stream.
-
-For the named threshold comparison, pass the target and output together.
-
-```json
+```json {2,4-6}
 {
   "name": "lyra_download_table",
   "arguments": {
@@ -354,7 +219,7 @@ For the named threshold comparison, pass the target and output together.
 }
 ```
 
-Fetch the following URL with your agent Bearer credential.
+Fetch the returned `download_url` with your agent key:
 
 ```json
 {
@@ -365,9 +230,7 @@ Fetch the following URL with your agent Bearer credential.
 }
 ```
 
-## Retained location inputs
-
-Choose an available `input_name` from the result description and request its Arrow download link.
+Request a saved location input with `lyra_download_location_input` (adding `target` for named jobs; the response returns `job_id`, `input_name`, optional `target`, and `download_url` pointing to the [HTTP input-download route](../../use/rest-api/#download-arrow-tables-and-location-inputs)):
 
 ```json {2,4-5}
 {
@@ -379,18 +242,7 @@ Choose an available `input_name` from the result description and request its Arr
 }
 ```
 
-The response includes these fields in `structuredContent`.
-
-| Field | Value |
-| --- | --- |
-| `job_id` | The requested job ID |
-| `input_name` | The requested location-input name |
-| `target` | The exact target name for a named job. Include it in the request even for a one-entry mapping. |
-| `download_url` | An absolute Arrow download URL using the deployment’s public API base URL |
-
-Fetch `download_url` with your agent Bearer credential. The URL uses the [HTTP input-download route](../../use/rest-api/#read-retained-location-inputs), including any configured public path prefix.
-
-For an unavailable input, the tool sets `isError` to `true` and returns this payload in `structuredContent`:
+When a location input has `availability="not_materialized"`, the tool sets `isError: true` with `location_input_unavailable` (and for `result_not_found`, `invalid_target_selection`, or `result_integrity_error`, errors carry `job_id`, `output_name`, `input_name`, and `target` when supplied):
 
 ```json {3,5-6}
 {
@@ -402,5 +254,3 @@ For an unavailable input, the tool sets `isError` to `true` and returns this pay
   }
 }
 ```
-
-For `result_not_found` and `result_integrity_error`, the error includes the requested input name and `output_name=null`.

@@ -5,7 +5,7 @@
 
 schema_version = 8
 # Use one SQLite file for the API and all workers.
-# Defaults to LYRA_DATA_DIR/results.sqlite3.
+# Defaults to /lyra_data/results.sqlite3.
 # result_store_path = "/lyra_data/results.sqlite3"
 
 [api]
@@ -21,7 +21,7 @@ forwarded_allow_ips = ["127.0.0.1"]
 
 [valkey]
 readiness_timeout_seconds = 1.0
-url = "redis://lyra-valkey:6379/0"
+url = "redis://valkey:6379/0"
 
 [logging]
 level = "INFO"

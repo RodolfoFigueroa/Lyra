@@ -84,6 +84,23 @@ _SuccessResultT_co = TypeVar(
 )
 SuccessfulJobResult = TableJobResult | NamedJobResult
 
+__all__ = [
+    "AsyncAdminCatalogResource",
+    "AsyncAdminJobsResource",
+    "AsyncAdminPluginsResource",
+    "AsyncAdminQueueResource",
+    "AsyncAdminWorkersResource",
+    "AsyncCatalogResource",
+    "AsyncHealthResource",
+    "AsyncJobHandle",
+    "AsyncJobsResource",
+    "AsyncLyraAdminClient",
+    "AsyncLyraClient",
+    "AsyncReportsResource",
+    "AsyncResultsResource",
+    "SuccessfulJobResult",
+]
+
 
 class AsyncJobHandle(Generic[_SuccessResultT_co]):
     """Observe a submitted job and retrieve its successful result asynchronously.
@@ -223,37 +240,55 @@ class _ClientLifetime:
         await self.aclose()
 
 
-class _HealthResource:
+class AsyncHealthResource:
+    """Asynchronous liveness and readiness endpoints."""
+
     def __init__(self, transport: AsyncHTTPTransport) -> None:
+        """Bind health endpoints to an open asynchronous transport."""
         self._transport = transport
 
     async def liveness(self) -> LivenessResponse:
+        """Return API process liveness metadata."""
         return await self._transport.request(endpoints.get_liveness())
 
     async def readiness(self) -> ReadinessResponse:
+        """Return SQLite and Valkey readiness status."""
         return await self._transport.request(endpoints.get_readiness())
 
 
-class _CatalogResource:
+class AsyncCatalogResource:
+    """Asynchronous metric and data-type discovery endpoints."""
+
     def __init__(self, transport: AsyncHTTPTransport) -> None:
+        """Bind catalog endpoints to an open asynchronous transport."""
         self._transport = transport
 
     async def data_types(self) -> DataTypesResponse:
+        """Return the public location-selection JSON Schema."""
         return await self._transport.request(endpoints.get_data_types())
 
     async def metrics(
         self, *, query: str = "", offset: int = 0, limit: int = 50
     ) -> list[MetricSummary]:
+        """List or search public metric summaries.
+
+        Returns:
+            Matching public metric summaries for the requested page.
+        """
         return await self._transport.request(
             endpoints.get_metrics(query=query, offset=offset, limit=limit)
         )
 
     async def metric(self, name: str) -> MetricInspection:
+        """Return the full contract for one registered public metric."""
         return await self._transport.request(endpoints.get_metric(name))
 
 
-class _ReportsResource:
+class AsyncReportsResource:
+    """Asynchronous durable execution-report retrieval and downloads."""
+
     def __init__(self, transport: AsyncHTTPTransport) -> None:
+        """Bind report endpoints to an open asynchronous transport."""
         self._transport = transport
 
     async def get(self, job_id: str) -> ExecutionReport | NamedExecutionReport:
@@ -274,8 +309,11 @@ class _ReportsResource:
         )
 
 
-class _ResultsResource:
+class AsyncResultsResource:
+    """Asynchronous job result inspection, table retrieval, and exports."""
+
     def __init__(self, transport: AsyncHTTPTransport) -> None:
+        """Bind result endpoints to an open asynchronous transport."""
         self._transport = transport
 
     async def describe(self, job_id: str) -> ResultDescription | NamedJobDescription:
@@ -283,6 +321,7 @@ class _ResultsResource:
         return await self._transport.request(endpoints.get_result_description(job_id))
 
     async def get(self, job_id: str) -> TerminalJobResult:
+        """Return the complete terminal JSON result for a finished job."""
         return await self._transport.request(endpoints.get_job_result(job_id))
 
     async def table(
@@ -416,6 +455,7 @@ class _ResultsResource:
         return {name: await self.table(job_id, name, target=target) for name in names}
 
     async def inspect(self, job_id: str) -> ResultInspection:
+        """Return bounded output summaries and previews for a job."""
         return await self._transport.request(endpoints.get_result_inspection(job_id))
 
     async def download(
@@ -423,6 +463,7 @@ class _ResultsResource:
         job_id: str,
         path: str | os.PathLike[str],
     ) -> None:
+        """Download complete terminal JSON result bytes to a local file."""
         await self._transport.download(
             endpoints.result_download_path(job_id),
             path,
@@ -431,11 +472,15 @@ class _ResultsResource:
         )
 
 
-class _JobsResource:
+class AsyncJobsResource:
+    """Asynchronous job submission, execution, and status endpoints."""
+
     def __init__(self, transport: AsyncHTTPTransport) -> None:
+        """Bind job endpoints to an open asynchronous transport."""
         self._transport = transport
 
     async def get(self, job_id: str) -> JobStatusInfo:
+        """Return the latest observed lifecycle status for a job."""
         return await self._transport.request(endpoints.get_job(job_id))
 
     @overload
@@ -463,6 +508,11 @@ class _JobsResource:
         targets: JobTargets | None = None,
         **kwargs: Unpack[MetricOptions],
     ) -> JobCreateResponse | NamedJobCreateResponse:
+        """Submit a single-metric or named-targets job.
+
+        Returns:
+            Accepted job metadata including the assigned ``job_id``.
+        """
         return await self._create(metric, targets=targets, **kwargs)
 
     async def _create(
@@ -507,6 +557,11 @@ class _JobsResource:
         targets: JobTargets | None = None,
         **kwargs: Unpack[MetricOptions],
     ) -> AsyncJobHandle[SuccessfulJobResult]:
+        """Submit a job for asynchronous execution on the server.
+
+        Returns:
+            An async handle for observing job status and fetching results.
+        """
         return AsyncJobHandle(
             self._transport, await self._create(metric, targets=targets, **kwargs)
         )
@@ -561,6 +616,11 @@ class _JobsResource:
         targets: JobTargets | None = None,
         **kwargs: Unpack[MetricOptions],
     ) -> SuccessfulJobResult:
+        """Submit a job and wait for its successful terminal result.
+
+        Returns:
+            The validated table or named-target result for the completed job.
+        """
         state = await self._submit_and_wait(metric, kwargs, options, targets=targets)
         with state.final_transfer():
             result = await self._transport.request(
@@ -577,6 +637,7 @@ class _JobsResource:
         targets: JobTargets | None = None,
         **kwargs: Unpack[MetricOptions],
     ) -> None:
+        """Submit a job, wait for completion, and download its JSON result to disk."""
         state = await self._submit_and_wait(metric, kwargs, options, targets=targets)
         with state.final_transfer():
             await self._transport.download(
@@ -587,8 +648,11 @@ class _JobsResource:
             )
 
 
-class _AdminJobsResource:
+class AsyncAdminJobsResource:
+    """Asynchronous administrative job listing and diagnostics endpoints."""
+
     def __init__(self, transport: AsyncHTTPTransport) -> None:
+        """Bind administrative job endpoints to an open asynchronous transport."""
         self._transport = transport
 
     async def list(
@@ -598,46 +662,69 @@ class _AdminJobsResource:
         status: JobLifecycleStatus,
         offset: int = 0,
     ) -> JobListResponse:
+        """List live or completed jobs matching the requested lifecycle status.
+
+        Returns:
+            One page of matching job status summaries.
+        """
         return await self._transport.request(
             endpoints.list_admin_jobs(limit=limit, status=status, offset=offset)
         )
 
     async def get(self, job_id: str) -> AdminJobDetail:
+        """Return administrative diagnostics for one job."""
         return await self._transport.request(endpoints.get_admin_job(job_id))
 
 
-class _AdminPluginsResource:
+class AsyncAdminPluginsResource:
+    """Asynchronous installed plugin inspection endpoints."""
+
     def __init__(self, transport: AsyncHTTPTransport) -> None:
+        """Bind administrative plugin endpoints to an open asynchronous transport."""
         self._transport = transport
 
     async def list(self) -> InstalledPluginListResponse:
+        """Return configured installed plugins in configuration order."""
         return await self._transport.request(endpoints.list_plugins())
 
 
-class _AdminCatalogResource:
+class AsyncAdminCatalogResource:
+    """Asynchronous administrative catalog summary endpoints."""
+
     def __init__(self, transport: AsyncHTTPTransport) -> None:
+        """Bind administrative catalog endpoints to an open asynchronous transport."""
         self._transport = transport
 
     async def summary(self) -> CatalogSummaryResponse:
+        """Return the loaded catalog fingerprint, metric names, and plugins."""
         return await self._transport.request(endpoints.get_admin_catalog())
 
 
-class _AdminWorkersResource:
+class AsyncAdminWorkersResource:
+    """Asynchronous RQ worker inspection endpoints."""
+
     def __init__(self, transport: AsyncHTTPTransport) -> None:
+        """Bind administrative worker endpoints to an open asynchronous transport."""
         self._transport = transport
 
     async def list(self) -> WorkersResponse:
+        """Return workers registered on the deployment queue."""
         return await self._transport.request(endpoints.get_admin_workers())
 
     async def get(self, name: str) -> WorkerDetail:
+        """Return heartbeat and current-job metadata for one worker."""
         return await self._transport.request(endpoints.get_admin_worker(name))
 
 
-class _AdminQueueResource:
+class AsyncAdminQueueResource:
+    """Asynchronous deployment queue inspection endpoints."""
+
     def __init__(self, transport: AsyncHTTPTransport) -> None:
+        """Bind administrative queue endpoints to an open asynchronous transport."""
         self._transport = transport
 
     async def get(self) -> QueueSummary:
+        """Return queue depth and active worker names."""
         return await self._transport.request(endpoints.get_admin_queue())
 
 
@@ -694,15 +781,15 @@ class AsyncLyraClient(_ClientLifetime):
             secure=secure,
         )
         self._transport = transport
-        self.health = _HealthResource(transport)
+        self.health: AsyncHealthResource = AsyncHealthResource(transport)
         """Asynchronous liveness and readiness endpoints."""
-        self.catalog = _CatalogResource(transport)
+        self.catalog: AsyncCatalogResource = AsyncCatalogResource(transport)
         """Asynchronous metric and data-type discovery endpoints."""
-        self.jobs = _JobsResource(transport)
+        self.jobs: AsyncJobsResource = AsyncJobsResource(transport)
         """Asynchronous job submission, execution, and status endpoints."""
-        self.reports = _ReportsResource(transport)
+        self.reports: AsyncReportsResource = AsyncReportsResource(transport)
         """Durable execution-report retrieval and atomic JSON downloads."""
-        self.results = _ResultsResource(transport)
+        self.results: AsyncResultsResource = AsyncResultsResource(transport)
         """Asynchronous job result inspection and download endpoints."""
 
     async def result_tables(
@@ -775,17 +862,17 @@ class AsyncLyraAdminClient(_ClientLifetime):
             secure=secure,
         )
         self._transport = transport
-        self.health = _HealthResource(transport)
+        self.health: AsyncHealthResource = AsyncHealthResource(transport)
         """Asynchronous liveness and readiness endpoints."""
-        self.jobs = _AdminJobsResource(transport)
+        self.jobs: AsyncAdminJobsResource = AsyncAdminJobsResource(transport)
         """Asynchronous administrative job listing and diagnostics endpoints."""
-        self.plugins = _AdminPluginsResource(transport)
+        self.plugins: AsyncAdminPluginsResource = AsyncAdminPluginsResource(transport)
         """Asynchronous installed plugin inspection endpoints."""
-        self.catalog = _AdminCatalogResource(transport)
+        self.catalog: AsyncAdminCatalogResource = AsyncAdminCatalogResource(transport)
         """Asynchronous administrative catalog summary endpoints."""
-        self.workers = _AdminWorkersResource(transport)
+        self.workers: AsyncAdminWorkersResource = AsyncAdminWorkersResource(transport)
         """Asynchronous worker inspection endpoints."""
-        self.queue = _AdminQueueResource(transport)
+        self.queue: AsyncAdminQueueResource = AsyncAdminQueueResource(transport)
         """Asynchronous queue inspection endpoints."""
 
     async def status(self) -> AdminStatusResponse:

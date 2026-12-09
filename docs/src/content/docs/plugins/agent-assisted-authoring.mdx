@@ -1,22 +1,19 @@
 ---
 title: Use agent-assisted authoring
-description: Adapt an existing Python calculation with the portable lyra-metric agent skill.
+description: Adapt an existing Python calculation into a Lyra plugin with the portable lyra-metric agent skill.
 contentType: How-to
-contentPlan: plugins/agent-assisted-authoring
-sidebar: { label: "Use Agent-Assisted Authoring" }
+sidebar: { label: "Use agent-assisted authoring" }
 ---
 
 import { Steps } from '@astrojs/starlight/components';
 
-The `lyra-metric` skill guides a coding agent through adapting a Python workflow to Lyra. It can create a plugin or add a metric to an existing one.
-
-An agent skill is a folder of instructions and supporting files for your coding agent. A Lyra plugin is the Python package that exposes the calculation. You install the skill in the agent, then work on the plugin in your project.
+Use the portable `lyra-metric` agent skill to guide a coding agent through adapting an existing Python workflow into a new Lyra plugin or adding a metric to an existing plugin. The skill is a self-contained folder of instructions and checks that you install in your coding agent, separate from the Python plugin package you build in your project.
 
 <Steps>
 
-1. ## Install the complete skill <span id="1-install-the-complete-skill"></span>
+1. ## Install the complete skill
 
-   Obtain `skills/lyra-metric/` from a product release tag (`vX.Y.Z`) or a chosen repository commit. Keep the whole directory:
+   Obtain `skills/lyra-metric/` from a Lyra release tag (`vX.Y.Z`) or a chosen repository commit, keeping the entire directory intact:
 
    ```text
    lyra-metric/
@@ -29,51 +26,44 @@ An agent skill is a folder of instructions and supporting files for your coding 
        check_authoring.py
    ```
 
-   Install the folder in the skill directory your agent reads. For an agent configured to read project skills from `.agents/skills/`, copy the complete folder from your chosen checkout, replacing `/your_lyra_checkout_here` with its absolute path:
+   Copy the full folder into the skills directory your coding agent reads. For an agent that loads project skills from `.agents/skills/`, run:
 
    ```sh
    mkdir -p .agents/skills
    cp -R /your_lyra_checkout_here/skills/lyra-metric .agents/skills/
    ```
 
-   If your agent uses another location, copy the same complete folder there and follow its discovery instructions. Record the source revision because installed copies don’t update automatically; when updating, replace the whole folder so its instructions, bundled contract, and helper stay together.
+   Record the release tag or commit you copied because installed copies don’t update automatically; when upgrading, replace the entire folder so its instructions, contract references, and helper script stay aligned. The skill runs inside your plugin repository without requiring a Lyra checkout alongside it.
 
-   The skill works from another workflow or plugin repository. It does not require a Lyra checkout there.
+1. ## Prepare the workflow environment
 
-1. ## Prepare the workflow environment <span id="2-prepare-the-workflow-environment"></span>
+   Declare `lyra[sdk]` and your calculation’s direct dependencies in `pyproject.toml`, and add `lyra[runtime]` to your development dependencies so the agent can run authoring checks and local tests.
 
-   Declare `lyra[sdk]` and the calculation’s dependencies in your plugin project. Add `lyra[runtime]` to the development dependencies to run authoring checks and local execution tests.
+   Point the agent at your existing documentation, tests, and a small input with a known output. Identify every file, database, or external service your workflow reads so the agent replaces those reads with fixtures or `resource_overrides` fakes in local tests.
 
-   Give the agent your existing documentation and tests. Include a small input with a known result if you have one.
+   If your workflow uses Google Earth Engine, instruct the agent to follow [Use Earth Engine in metrics](../earth-engine/) so `ee.Initialize()` runs inside a resource’s `setup()` method and never during imports or plugin inspection.
 
-   Identify any files, databases, or external services the calculation reads. Tell the agent how to replace those reads with fixtures or fakes for local tests.
+1. ## Check the authoring environment
 
-   Initialize Earth Engine in a plugin resource’s `setup()` method. Keep imports, factories, and live inspection free of initialization and credential access. Follow [Use Earth Engine in metrics](../earth-engine/) for resource configuration and cleanup.
-
-1. ## Check the authoring environment <span id="3-check-the-sdk-contract"></span>
-
-   Run the native authoring checks from your plugin project. Replace the script path if you installed the skill elsewhere.
+   Run the bundled contract check from your plugin project (adjusting the path if you installed the skill elsewhere):
 
    ```sh
    uv run python .agents/skills/lyra-metric/scripts/check_authoring.py
    ```
 
-   The script reports the installed Lyra version and tests the authoring contract in your project environment. It uses in-process fixtures without service credentials to check:
-
-   - Provider acquisition and metric execution
-   - Native frame and parameter validation
-   - Resource cleanup
-   - Live declarations
+   The script reports the installed Lyra version and exercises provider resolution, `GeoDataFrame` and parameter validation, resource cleanup, and plugin registration using in-process fixtures without external credentials:
 
    | Exit code | Meaning |
    | --- | --- |
-   | 0 | The authoring environment passed the checks |
-   | 1 | The script found a contract mismatch |
+   | 0 | The authoring environment passed every contract check |
+   | 1 | The script detected a contract mismatch |
    | 2 | The script couldn’t complete the check |
 
-   Resolve any reported failure with the diagnostic and bundled authoring reference before writing the adapter. Once the check passes, compare your plugin’s results with the original calculation and inspect its definitions.
+   Fix any reported failure using the diagnostic output and `references/authoring.md` before asking the agent to write plugin code.
 
-1. ## Give the agent a concrete request <span id="4-give-the-agent-a-concrete-request"></span>
+1. ## Give the agent a concrete request
+
+   Ask the agent to preserve your calculation and pause for clarifying questions before assuming missing contract details.
 
    For a new plugin:
 
@@ -81,35 +71,25 @@ An agent skill is a folder of instructions and supporting files for your coding 
 
    For an existing plugin:
 
-   > Use the `lyra-metric` skill to add `calculate_flood_risk` from `flood_risk.py` to this plugin. Follow its conventions, retain the existing metrics, and ask about missing information needed to define the new metric.
+   > Use the `lyra-metric` skill to add `calculate_flood_risk` from `flood_risk.py` to this plugin. Follow its conventions, keep existing metrics unchanged, and ask about any missing contract details before implementing.
 
-   Review the adapter’s declarations and tests, then compare its results with the original calculation. Confirm that the factory registers the new metric alongside your existing metrics.
+1. ## Resolve questions that affect the calculation
 
-1. ## Resolve questions that affect the calculation <span id="5-resolve-questions-that-affect-the-calculation"></span>
+   Answer any ambiguity that changes the public schema, units, missing-value handling, spatial resolution, or interpretation of results. For example, if the original script returns variable columns depending on a flag, agree on a fixed Pandera output schema before implementation.
 
-   The agent should use code, tests, documentation, and your answers as evidence. It must ask when conflicting or missing information affects the calculation, public contract, or interpretation of results.
+   Metric functions receive named `GeoDataFrame` inputs in each provider’s CRS, supporting points, lines, polygons, and their multipart variants. Public execution requests supply location ID selections rather than inline geometries, and your plugin preserves any reprojection your calculation requires. Confirm coverage boundaries and limitations directly with the domain owner before stating them in catalog descriptions.
 
-   For example, if the calculation can return different columns for different parameter values, agree on a fixed output schema. Resolve unknown units, missing-data behavior, and spatial resolution before the agent writes code that depends on those choices. It can continue work independent of those decisions.
+1. ## Review the handoff
 
-   Handlers receive named feature collections with a CRS. These collections support points, lines, polygons, and their multipart variants. Public execution requests contain ID selections.
+   Review the generated plugin code, tests, and `uv run lyra-plugin describe` output against the original calculation. Check that [metric descriptions](../authoring/#write-useful-metric-descriptions) state what callers need to choose inputs and interpret outputs, while incomplete verification stays in the agent handoff rather than catalog metadata.
 
-   Preserve existing reprojection when the calculation needs it. Missing coverage documentation alone does not establish either a restriction or universal validity.
-
-1. ## Review the handoff <span id="6-review-the-handoff"></span>
-
-   Review the adapter and tests alongside the output from `lyra-plugin describe`. Check whether the descriptions explain the calculation’s spatial assumptions and results.
-
-   [Useful descriptions](../descriptions/) explain what consumers need to choose inputs and interpret results. Known scientific limitations belong in metadata; incomplete verification belongs in the handoff.
-
-   Check that the handoff includes:
+   Confirm the handoff reports:
 
    - Changed files
-   - Checks and their results
+   - Checks run and their results
    - Unresolved questions
-   - Checks that unavailable data or services prevented
+   - Checks skipped because live data or external services were unavailable
 
-   Review the adapter against the original calculation before publishing it.
-
-   When ready, [package the plugin](../publish-and-debug/). Publishing and deployment remain separate steps.
+   Once the results match your original workflow, follow [Package and inspect a plugin](../packaging/) to prepare the package for deployment.
 
 </Steps>

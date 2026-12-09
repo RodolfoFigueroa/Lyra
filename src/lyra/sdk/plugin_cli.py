@@ -251,18 +251,44 @@ def build_parsers() -> list[argparse.ArgumentParser]:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     parsers = [parser]
-    diagram_parser = subparsers.add_parser("diagram")
-    diagram_parser.add_argument("--project", type=Path, default=Path.cwd())
-    diagram_parser.add_argument(
-        "--include-project", type=Path, action="append", default=[]
+    diagram_parser = subparsers.add_parser(
+        "diagram",
+        help="Generate a Mermaid dependency diagram for plugin nodes.",
+        description=(
+            "Generate a Mermaid dependency diagram for one or more plugin projects."
+        ),
     )
-    diagram_parser.add_argument("--output", type=Path)
+    diagram_parser.add_argument(
+        "--project",
+        type=Path,
+        default=Path.cwd(),
+        help="Plugin project root (default: current directory).",
+    )
+    diagram_parser.add_argument(
+        "--include-project",
+        type=Path,
+        action="append",
+        default=[],
+        help="Additional plugin project root to include (repeatable).",
+    )
+    diagram_parser.add_argument(
+        "--output",
+        type=Path,
+        help="Write the Mermaid diagram to this file instead of standard output.",
+    )
     diagram_parser.add_argument(
         "--detailed",
         action="store_true",
         help="Include node inputs, bindings, resources, and output metadata.",
     )
-    describe_parser = subparsers.add_parser("describe")
+    describe_parser = subparsers.add_parser(
+        "describe",
+        help="Inspect registered metrics, location operations, and providers.",
+        description=(
+            "Inspect registered metrics, location operations, and location "
+            "providers in a plugin project."
+        ),
+    )
     describe_parser.add_argument(
         "node",
         nargs="?",
@@ -281,9 +307,23 @@ def build_parsers() -> list[argparse.ArgumentParser]:
         help="Emit structured JSON instead of a human-readable table.",
     )
     develop = subparsers.add_parser(
-        "dev", help="Run a local API and worker with editable plugins."
+        "dev",
+        help=(
+            "Run a local API and worker with editable plugins and a private "
+            "Valkey broker."
+        ),
+        description=(
+            "Run a local API and worker with editable plugins. Starts a private "
+            "valkey-server on a temporary Unix socket by default; pass "
+            "--valkey-url to connect to an external Valkey server."
+        ),
     )
-    develop.add_argument("--project", type=Path, default=Path.cwd())
+    develop.add_argument(
+        "--project",
+        type=Path,
+        default=Path.cwd(),
+        help="Primary plugin project root (default: current directory).",
+    )
     develop.add_argument(
         "--plugin",
         type=Path,
@@ -293,7 +333,10 @@ def build_parsers() -> list[argparse.ArgumentParser]:
     )
     develop.add_argument(
         "--valkey-url",
-        help="Use an external Valkey endpoint and clear this checkout's waiting queue.",
+        help=(
+            "External Valkey URL (redis://, rediss://, or unix:///); clears this "
+            "checkout's waiting queue instead of starting a private valkey-server."
+        ),
     )
     develop.add_argument(
         "--port",

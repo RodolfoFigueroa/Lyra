@@ -1,130 +1,86 @@
 ---
 title: Use the Python client
-description: Discover metrics and submit background jobs from synchronous or asynchronous Python code.
+description: Discover metrics, submit single-metric or named-target jobs, and load DataFrames from synchronous or asynchronous Python code.
 contentType: How-to
-contentPlan: use/python-client
-sidebar: { label: "Use The Python Client" }
+sidebar: { label: "Use the Python client" }
 ---
 
-Run calculations on a Lyra server with the Python client. Discover available metrics and submit jobs, then inspect or download their results.
+Connect to a Lyra server from Python with `LyraClient` or `AsyncLyraClient` to discover metrics, submit background jobs, wait for completion, and load output DataFrames.
 
-Get the server address and an agent key from your operator. Install `lyra[client]` to submit jobs and download results. Install `lyra[client,tables]` to read retained Arrow tables as pandas or GeoPandas frames. See the [installation commands](../../start/installation/#add-lyra-to-an-existing-project).
+Ask your operator for the server address and an agent key, then install the extra matching your task:
 
-## Connect and inspect a metric
+- **`lyra[client]`**: submit jobs, poll status, and download JSON or raw Arrow files
+- **`lyra[client,tables]`**: adds pandas, GeoPandas, and PyArrow to read tables directly as DataFrames
+- **`lyra[client,data]`**: adds `pyogrio` on top of `lyra[client,tables]` for GeoParquet exports and GeoDataFrame interventions
 
-Set `LYRA_AGENT_API_KEY` to the key from your operator. Create `run_remote.py` and replace `lyra.example.com` with your server’s hostname. The script reads the catalog and inspects the example metric:
+See [Install Lyra for Python](../../start/installation/#add-lyra-to-an-existing-project) for `uv add` commands.
 
-```python title="run_remote.py" {17,19}
+## Connect, discover, and run a job
+
+Export your agent key in `LYRA_AGENT_API_KEY`, save this script as `run_remote.py`, and replace `lyra.example.com` with your server’s hostname:
+
+```python title="run_remote.py" {7-11,16-24}
 import os
 
 import httpx
 
 from lyra.api import LyraClient
-from lyra.contracts.types import JsonObject
 
 with LyraClient(
     "lyra.example.com",
     agent_api_key=os.environ["LYRA_AGENT_API_KEY"],
     timeout=httpx.Timeout(30.0, connect=5.0, pool=5.0),
 ) as client:
-    catalog = client.catalog.metrics()
-    for metric in catalog:
-        print(metric.name, metric.description)
-
     metric = client.catalog.metric("city_street_maintenance")
-    print(metric.parameters)
     print(metric.metric.accepted_selections["streets"])
-    print(metric.outputs)
-```
 
-The example allows 5s to establish a connection or wait for an available connection from the pool. Each network read or write can wait up to 30s.
-
-Use a `with` block to close the client’s HTTP session after success or failure. Without a `with` block, call `client.close()` in a `finally` block. Keep the client open while you use its job handles. Save job IDs to inspect those jobs through another client later.
-
-Pass a hostname without a URL scheme. HTTPS is the default. For local HTTP, use `LyraClient("localhost:5219", secure=False, agent_api_key=...)`.
-
-The example requires `city_street_maintenance` on your server. The script prints the provider IDs you can use for its `streets` input.
-
-## Search and select metrics
-
-Use `client.catalog.metrics(query="maintenance", limit=20)` to find public metrics. Each summary lists accepted source provider IDs and describes what each output row represents.
-
-Inspect `client.catalog.metric(name)` to read the [metric’s request and output contracts](../rest-api/#read-the-live-contract). Submit the registered name with any of these methods:
-
-- `client.jobs.create()`
-- `client.jobs.submit()`
-- `client.jobs.run()`
-- `client.jobs.run_to_file()`
-
-For a different metric, use each input’s name to look up its provider IDs in the summary’s `accepted_selections`. See [spatial inputs](../spatial-inputs/) for the selection format.
-
-## Submit a job and wait
-
-Append this request to `run_remote.py`. It selects `street-1` from `city_streets` and sets the maintenance threshold to 50.
-
-```python title="run_remote.py" {11-16,18-19}
-inputs: JsonObject = {
-    "streets": {
-        "provider": "city_streets",
-        "ids": ["street-1"],
-    },
-}
-with LyraClient(
-    "lyra.example.com",
-    agent_api_key=os.environ["LYRA_AGENT_API_KEY"],
-) as client:
+    inputs = {"streets": {"provider": "city_streets", "ids": ["street-1"]}}
     handle = client.jobs.submit(
         "city_street_maintenance",
         inputs=inputs,
         parameters={"condition_threshold": 50},
     )
-    print(handle.job_id)
-
     handle.wait(timeout=300)
+    tables = client.results.tables(handle.job_id)
+    print(tables["maintenance"])
     client.results.download(handle.job_id, "result.json")
 ```
 
-Run `uv run python run_remote.py` and open `result.json`. In `outputs.maintenance`, the row for `street-1` has `length_m` and `maintenance_length_m` both equal to 100. The JSON file also contains the output declarations and execution provenance.
+Run `uv run python run_remote.py`. The script checks which providers `streets` accepts, submits `city_street_maintenance` for `street-1`, polls until completion, loads the `maintenance` DataFrame (where `length_m` and `maintenance_length_m` both equal `100.0`), and saves the full JSON result to `result.json`.
 
-`submit()` waits for the server to validate and accept the request, then returns a job handle. Workers resolve locations during execution. Save `handle.job_id` so you can inspect the job later.
+Pass a hostname without a URL scheme; `LyraClient` uses HTTPS by default. For local HTTP, pass `secure=False`, such as `LyraClient("localhost:5219", secure=False, agent_api_key=...)`. Always use a `with` block (or call `client.close()` in a `finally` block) to release HTTP connections.
 
-Call `handle.wait()` to poll until the job succeeds, fails, or reaches your deadline. On success it returns a `JobStatusInfo` with the same job ID. To read the result in memory, call `handle.result()`. To write the JSON to disk, call `client.results.download()`.
+## Discover metrics and choose a job method
 
-Omit `inputs` or `parameters`, or pass `None`, to use an empty mapping. You can also unpack a mapping with these keys using `**request`.
-
-Before enqueueing, the server validates your parameters and fills in declared defaults. Omit `parameters` only when an empty object satisfies the selected metric’s parameter schema. See [spatial inputs](../spatial-inputs/) for named ID selections and validation rules.
-
-To submit a [street proposal](../local-execution/#run-with-a-street-proposal) with either Python client, pass `interventions=[proposal]` to any job submission method. Use `lyra[client,data]` for GeoDataFrame additions. For populated additions, the client fetches metric discovery, checks the provider’s declared column types and CRS, and sends the records inline. A request containing only removals goes directly to job submission.
-
-For a run against the base datasets, omit `interventions`, pass `None`, or pass an empty list.
-
-## Choose whether to submit, wait, or save
-
-Pick the method that matches how your application manages background work:
+Search the public catalog with `client.catalog.metrics(query="maintenance", limit=20)` and inspect one metric’s inputs, parameters, and outputs with `client.catalog.metric(name)`. Choose the client method that matches how your application manages background jobs:
 
 | Task | Method |
 | --- | --- |
-| Submit and return the acceptance response | `client.jobs.create(name, inputs=inputs, parameters=parameters)` |
-| Submit now and check later | `client.jobs.submit(name, inputs=inputs, parameters=parameters)` |
-| Submit and wait in one call | `client.jobs.run(name, inputs=inputs, parameters=parameters, options=RunOptions(timeout=300))` |
-| Submit, wait, and save JSON | `client.jobs.run_to_file(name, inputs=inputs, parameters=parameters, path="result.json", options=RunOptions(timeout=300))` |
-| Inspect a saved job ID | `client.jobs.get(job_id)` |
-| Fetch a terminal result | `client.results.get(job_id)` |
-| Inspect output metadata and lifetime | `client.results.inspect(job_id)` |
+| Submit and return acceptance metadata | `client.jobs.create(name, inputs=inputs, parameters=parameters)` |
+| Submit and get a handle to poll later | `client.jobs.submit(name, inputs=inputs, parameters=parameters)` |
+| Submit, wait, and return JSON result | `client.jobs.run(name, inputs=inputs, parameters=parameters, options=RunOptions(timeout=300))` |
+| Submit, wait, and save JSON to disk | `client.jobs.run_to_file(name, path="result.json", inputs=inputs, parameters=parameters, options=RunOptions(timeout=300))` |
+| Check a job’s current status | `client.jobs.get(job_id)` |
+| Load all output tables as DataFrames | `client.results.tables(job_id)` |
+| Fetch complete terminal JSON result | `client.results.get(job_id)` |
+| Inspect output summaries and previews | `client.results.inspect(job_id)` |
 
-Each submission helper creates a new, independent job. Status lookup and handle `wait()` only observe existing jobs; `wait()` does not download results.
+Import `RunOptions` from `lyra.api`. Omit `inputs` or `parameters` (or pass `None`) to send empty mappings before server validation applies defaults. Every submission creates a new independent job; status lookups and `handle.wait()` observe existing jobs without downloading tables.
 
-Import `RunOptions` from `lyra.api`. The job submission methods accept JSON objects; the server validates them against the selected metric’s contract.
+To run with a [street proposal](../local-execution/#run-with-a-street-proposal), pass `interventions=[proposal]` to any submission method. Install `lyra[client,data]` when submitting GeoDataFrame additions: the client fetches the metric contract, validates column types and CRS locally, and sends records inline. Removal-only interventions submit directly without discovery.
 
-To retrieve every output as a DataFrame or GeoDataFrame, use `client.result_tables(job_id)` while the successful job is still visible. The [results guide](../results/) explains output names, geometry, and what survives reconstruction.
+## Submit named targets
 
-### Submit named targets and reopen one table
+Pass `targets={...}` to any submission method to evaluate multiple selections, metrics, or parameter sets under one `job_id`. Request-wide `interventions` and `reuse` (default `True`; pass `reuse=False` to compute fresh values) apply across all targets:
 
-Use `targets=` with any submission helper to run several selections or parameter sets as one job. This example uses the street selection from `run_remote.py` and compares two maintenance thresholds. The whole request shares its interventions and `reuse` setting. Pass `reuse=False` to compute fresh values and publish the result.
+```python {9-19,22-25}
+import os
+from lyra.api import LyraClient
 
-```python
+inputs = {"streets": {"provider": "city_streets", "ids": ["street-1"]}}
 with LyraClient(
-    "lyra.example.com", agent_api_key=os.environ["LYRA_AGENT_API_KEY"]
+    "lyra.example.com",
+    agent_api_key=os.environ["LYRA_AGENT_API_KEY"],
 ) as client:
     handle = client.jobs.submit(
         targets={
@@ -134,40 +90,22 @@ with LyraClient(
                 "parameters": {"condition_threshold": limit},
             }
             for limit in (50, 70)
-        }
+        },
+        reuse=False,
     )
-    job_id = handle.job_id
     handle.wait(timeout=300)
-
-with LyraClient(
-    "lyra.example.com", agent_api_key=os.environ["LYRA_AGENT_API_KEY"]
-) as client:
-    print(client.jobs.get(job_id).targets)
-    tables = client.results.tables(job_id, target="threshold_50")
-    print(tables["maintenance"])
-    streets = client.results.location_input(job_id, "streets", target="threshold_50")
+    print(client.jobs.get(handle.job_id).targets)
+    tables = client.results.tables(handle.job_id, target="threshold_50")
+    streets = client.results.location_input(
+        handle.job_id, "streets", target="threshold_50"
+    )
 ```
 
-Supply the exact target name for table reads, Arrow downloads and spatial exports, including when you submit a single named entry. To read all targets together, use `client.results.get(job_id)`. The successful result groups outputs under `result.targets[name].outputs`. With `AsyncLyraClient`, use `async with` and await each method.
+Pass `target="exact_name"` for table reads, location-input reads, Arrow downloads, and GeoParquet exports, even when you submit only one named target. Call `client.results.get(job_id)` to read every target’s JSON outputs under `result.targets[name].outputs`.
 
-## Read retained metadata
+## Reconnect with a saved job ID
 
-Call `client.results.describe(job_id)` to read the [result description](../results/#read-a-retained-description) without loading tables or the execution report. Use the ID you saved at submission.
-
-With `AsyncLyraClient`, await the same method. Both clients fetch the complete description even when it exceeds the inspection limit.
-
-### Reconnect with the job ID
-
-To read a saved run after queue expiry, connect to the original deployment with the same job ID. Install `lyra[client,tables]` and set the following environment variables.
-
-| Variable | Value |
-| --- | --- |
-| `LYRA_SERVER` | Original hostname and public path prefix, such as `lyra.example.com/api` |
-| `LYRA_AGENT_API_KEY` | Your agent credential |
-| `LYRA_JOB_ID` | Saved `job_id` |
-| `LYRA_OUTPUT_NAME` | Declared output name, such as `maintenance` |
-
-Save this script as `read_retained.py`. It retrieves complete metadata and a native table, then saves the table and report:
+Any process with the server address, agent key, and saved `job_id` can read a completed job’s description, report, and tables later. Set `LYRA_SERVER`, `LYRA_AGENT_API_KEY`, `LYRA_JOB_ID`, and `LYRA_OUTPUT_NAME`, then save this script as `read_retained.py`:
 
 ```python title="read_retained.py" {11-16}
 import os
@@ -191,120 +129,21 @@ print(description.outputs[output_name].owner_scope)
 print(table)
 ```
 
-Run `uv run python read_retained.py`. Both lookups return complete models, even when an inspection would return a preview. You can use the models and frame after the client closes.
-
-With `AsyncLyraClient`, use `async with` and await each method. Direct report and table reads work after queue expiry. The job-result method `client.results.get(job_id)` reads completed outcomes from SQLite.
-
-## Read and save retained tables
-
-Use `job_id` and an output name from `description.outputs` to read a native table:
-
-```python
-maintenance = client.results.table(job_id, "maintenance")
-client.results.download_table(job_id, "maintenance", "maintenance.arrow")
-```
-
-With `AsyncLyraClient`, await each call. `table()` requires `lyra[client,tables]` and returns an independent DataFrame or GeoDataFrame with declared nullable types and native geometry/CRS. Returned frames remain usable after client closure. Provider ownership stays in the separate result description.
-
-`download_table()` requires only `lyra[client]`. It streams unchanged Arrow IPC bytes regardless of the filename extension, replaces the destination after successful completion, and returns `None`. Create the parent directory first. Failure or cancellation preserves any original file and cleans up the temporary file.
-
-Both operations work after queue expiry while the retained store is available. See the [results guide](../results/#read-a-retained-table) for ordinary PyArrow/GeoPandas file readers and lookup errors.
-
-Use `client.results.inspect(job_id)` for a bounded sample of metric outputs. For a subset of a complete table, filter the downloaded frame locally, for example `maintenance.loc[maintenance["length_m"] > 50]`.
-
-## Read retained location inputs
-
-Read a result’s [location inputs](../spatial-inputs/) to inspect the records used in its calculation. Each available input contains the complete selection, including reused records. Choose its name from `description.location_inputs`; inspecting the description doesn’t load input tables.
-
-For the street maintenance example, install `lyra[client,tables]` to read `streets` as a GeoDataFrame. Inside your client context, read the input and save a copy as an Arrow IPC stream.
-
-```python {1-2}
-streets = client.results.location_input(job_id, "streets")
-client.results.download_location_input(job_id, "streets", "streets.arrow")
-
-print(streets.geometry)
-```
-
-You can edit the returned GeoDataFrame without changing retained records or later reads, even after closing the client. Its active geometry retains the declared CRS, and nullable columns preserve their types. Known empty inputs return empty frames with their declared schema.
-
-Direct inputs contain unique provider records. Operation-derived inputs contain source-to-target correspondences: `source_location_id`/`location_id` pairs with the target’s attributes and geometry. A target appears once for each source that selects it. Read the source and target provider scopes from `description.location_inputs[input_name]`.
-
-### Download an input
-
-Use `download_location_input(job_id, input_name, destination)` to save an input without loading a GeoDataFrame. Install `lyra[client]` and pass a string or `Path` destination. The method returns `None`.
-
-Create the destination’s parent directory before downloading. The client replaces an existing file only after the download completes successfully. Failure or cancellation preserves your original file and removes the temporary file; filesystem errors propagate to your code.
-
-Use the same arguments with `await` on `AsyncLyraClient`. Both clients return complete descriptions, fetching metadata in one GET at every size.
-
-### Handle unavailable inputs
-
-Check `availability` before reading an input. A value of `not_materialized` means the run skipped the input and didn’t save its complete selection. Reading it raises `LocationInputUnavailableError` with the job ID and input name. Other input lookup errors also include `output_name=None`.
-
-## Retrieve execution reports
-
-Save `job_id` from submission to [retrieve its report](../results/#read-an-execution-report), including after queue expiry. Choose the method for the response you need:
-
-| Task | Method |
-| --- | --- |
-| Get the complete validated report | `client.reports.get(job_id)` |
-| Inspect a complete report or bounded preview | `client.reports.inspect(job_id)` |
-| Stream report JSON to a file | `client.reports.download(job_id, "report.json")` |
-
-Use `await` with each method on `AsyncLyraClient`. Report retrieval doesn’t load output tables and requires the retained store to remain available.
-
-Call `get()` whenever you need the complete report, including when `inspect()` returns a preview. You can use the returned model after closing the client; editing it doesn’t affect later reads.
-
-Create the destination’s parent directory before calling `download()`. The method returns `None` and replaces an existing file only after the download finishes and its resources close successfully. If the download fails or you cancel it, the client removes the temporary file and preserves your original destination.
-
-Read [report inspection responses](../results/#choose-an-inspection-or-complete-download) to handle previews. For failures, use the [report lookup errors](../results/#handle-report-lookup-failures).
-
-## Preview and retrieve results
-
-Call `client.results.inspect(handle.job_id)` to inspect a job before downloading its complete result. For a successful job, the response includes:
-
-- Output metadata and numeric summaries
-- At most five preview rows across all outputs
-- Truncation fields describing omitted data
-
-Call `client.results.get(handle.job_id)` to fetch the complete result. To save it, call `client.results.download(handle.job_id, "result.json")`. Both methods authenticate with your agent key and accept job IDs.
-
-To read the saved report, call `client.reports.get(job_id)` or [open the store locally](../results/#reopen-a-local-result). To compare the accepted request with observations from this run, inspect the result’s [provenance](../../concepts/provenance/).
-
-Check the inspection’s `status` to determine whether the job is active, successful, or failed. Inspecting a failed job returns its state without raising an execution error.
-
-Result retrieval depends on the job’s state:
-
-- While queued or running, `client.results.get()` and `client.results.download()` raise `JobNotReadyError`.
-- For failed jobs, `client.results.get()` returns the failure result and `client.results.download()` saves it.
-- For failed jobs, `handle.result()` and table helpers raise `MetricRunError`.
-
-Both clients validate that the job ID contains exactly 32 lowercase hexadecimal characters before sending a request.
-
-Unknown jobs return HTTP `404`. If required stored data is missing, corrupt, or inconsistent, Lyra returns HTTP `500` with code `invalid_job_result`. The client raises `DownloadError` for either response. Repeating a lookup does not rerun the calculation or recover missing data.
+Run `uv run python read_retained.py`. Returned DataFrames, descriptions, and reports remain usable after closing the client. Read [Read, download, and export results](../results/) for location-input reads, GeoParquet exports, Arrow decoding, and full format guidance.
 
 ## Use the asynchronous client
 
-Create `run_remote_async.py` to submit the same request asynchronously. Start with its imports and request dictionary:
+Use `AsyncLyraClient` with `async with` and `await` inside async applications or notebooks. Save this script as `run_remote_async.py`:
 
-```python title="run_remote_async.py"
+```python title="run_remote_async.py" {14-20}
 import asyncio
 import os
 
 from lyra.api import AsyncLyraClient
-from lyra.contracts.types import JsonObject
 
-inputs: JsonObject = {
-    "streets": {
-        "provider": "city_streets",
-        "ids": ["street-1"],
-    },
-}
-```
+inputs = {"streets": {"provider": "city_streets", "ids": ["street-1"]}}
 
-This example uses `lyra[client,tables]` to reconstruct the result tables. Append an async function that submits the job and waits for it to finish. Use the same hostname and `secure` setting as in the synchronous example:
 
-```python title="run_remote_async.py" {6-12}
 async def main() -> None:
     async with AsyncLyraClient(
         "lyra.example.com",
@@ -316,7 +155,7 @@ async def main() -> None:
             parameters={"condition_threshold": 50},
         )
         await handle.wait(timeout=300)
-        tables = await client.result_tables(handle.job_id)
+        tables = await client.results.tables(handle.job_id)
         print(tables["maintenance"])
 
 
@@ -324,37 +163,21 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-Run `uv run python run_remote_async.py`. It returns the same street row as the synchronous example. In a notebook with an active event loop, use `await main()` instead of `asyncio.run(main())`.
-
-Use `async with` to close the session when the block ends. Without an `async with` block, call `await client.aclose()` in a `finally` block.
-
-Keep the client within one async application lifecycle. Concurrent requests share its connection pool.
-
-With `AsyncLyraClient`, await catalog queries and job operations, including previews and full-result downloads. Await the asynchronous handle’s `status()`, `result()`, and `wait()` methods to perform the same operations.
+Run `uv run python run_remote_async.py` (in a notebook with an active event loop, call `await main()` directly). Keep one `AsyncLyraClient` per async application lifecycle so concurrent requests share its connection pool; without `async with`, call `await client.aclose()` in a `finally` block.
 
 ## Manage timeouts and cleanup
 
-Set `timeout` when you create a consumer or administrator client in either mode. Choose how HTTPX, the client’s HTTP library, limits waiting:
+Pass `timeout` when constructing `LyraClient`, `AsyncLyraClient`, or either administrator client to control HTTPX timeouts:
 
-- Pass a number of seconds to set all HTTP timeouts; the default is `30.0`
-- Pass an `httpx.Timeout` to configure connection, read, write, and pool timeouts separately
+- Pass a float in seconds to set all HTTP timeouts (default `30.0`)
+- Pass an `httpx.Timeout` to configure connect, read, write, and pool limits separately
 - Pass `None` to disable HTTP timeouts
 
-A read timeout limits how long each network read can wait. A download can exceed this timeout if data keeps arriving.
+A read timeout limits each individual network read rather than total stream duration. Separately, `wait(timeout=...)` limits polling duration, and `RunOptions(timeout=...)` on `run()` or `run_to_file()` covers polling plus the final result transfer. The client checks wait deadlines before and after each operation; in-flight network requests and cleanup still run to completion under their HTTP timeouts, and a local timeout or cancellation leaves the server job running.
 
-Use `wait(timeout=...)` to limit status polling. For `run()` and `run_to_file()`, set `RunOptions(timeout=...)` for polling and the final result transfer. This deadline starts after submission and is checked before and after operations. Requests and cleanup already in progress may finish after the deadline; their HTTP timeouts remain independent.
+Finish or cancel all active tasks before exiting the client context. You can call `close()` or `aclose()` more than once, but you can’t reuse a closed client:
 
-`run_to_file()` downloads once after completion. HTTP timeout settings apply to each request and download.
-
-A wait deadline does not interrupt an in-flight request, callback, or cleanup. Local timeout or cancellation leaves the server job running. A later standalone `handle.result()` uses the client’s HTTP timeout.
-
-Synchronous operations run in your calling thread, including progress callbacks and file writes. Finish operations before calling `close()` to release the client’s connections.
-
-Asynchronous operations run in the caller’s task. Finish outstanding operations, or cancel and await them, before calling `aclose()` to release connections. Cancellation propagates through cleanup, which finishes before the operation settles. You can call `close()` or `aclose()` more than once, but you can’t reuse a closed client.
-
-When an application stops concurrent work, settle its task inside the client context:
-
-```python
+```python {12-18}
 import asyncio
 from contextlib import suppress
 
@@ -375,25 +198,13 @@ async def run_until_stopped(stop: asyncio.Event) -> None:
                 await task
 ```
 
-## Handle errors
+## Handle client errors
 
-A successful `handle.status()` call can report a failed job. For that job, `handle.result()` and `handle.wait()` raise `MetricRunError`.
+Both clients validate that `job_id` contains 32 lowercase hexadecimal characters before sending a request. Handle job lifecycle, transport, and lookup errors by exception type:
 
-Catch `MetricRunError` when execution fails and `JobWaitTimeoutError` when your wait deadline expires. A wait timeout leaves the server job running. Save its ID and resume observation instead of submitting it again.
+- **Active jobs**: `client.results.get()`, `download()`, `tables()`, and `handle.result()` raise `JobNotReadyError` (import from `lyra.api`); `client.results.inspect()` returns the active status without raising
+- **Failed jobs**: `handle.wait()`, `handle.result()`, and `client.results.tables()` raise `MetricRunError` (`lyra.api`), whereas `client.results.get()` returns the `FailedJobResult` and `client.results.table()` / `download_table()` raise `ResultNotFoundError` (HTTP 404) or `TargetSelectionError` (HTTP 422)
+- **Unknown jobs and service errors**: HTTP 404 on `/jobs/*` endpoints and plain-string HTTP 503 responses raise `DownloadError` (`lyra.api`); structured service-error responses such as HTTP 500 `invalid_job_result` raise `ServiceUnavailableError` (`retryable=False`, from `lyra.api`)
+- **Result and report lookup errors**: `ResultNotFoundError`, `TargetSelectionError`, `ResultIntegrityError`, `LocationInputUnavailableError`, `ReportNotFoundError`, and `ReportIntegrityError` all come from **`lyra.contracts.errors`** (not `lyra.api`)
 
-[Monitor jobs and handle failures](../jobs/) explains polling, progress callbacks, and retry behavior. Operators should use the separate [administrator client](../../operate/admin-cli/#use-an-administrator-client). Exact signatures and exception attributes are in the [Python reference](../../api/lyra/).
-
-## Run the same calculation locally
-
-The [city tutorial](../../plugins/tutorial/) runs the same calculation through `LocalRunner` using bundled data. Use it to explore selection, dependencies, aggregation, and provenance before connecting to a server.
-
-## Export spatial tables to GeoParquet
-
-Install `lyra[client,data]` to export retained spatial tables to your local filesystem. Choose the method for your selection:
-
-- `client.results.export_geoparquet(job_id, output_name, path)` for a named spatial output
-- `client.results.export_location_input_geoparquet(job_id, input_name, path)` for a retained location input
-
-Both methods accept `str` or `Path` destinations and return `None`. Await them with `AsyncLyraClient`. They read retained originals and complete descriptions independently of your edits to previously returned values.
-
-See [export spatial tables to GIS files](../location-exports/) for examples and metadata details. The guide also explains destination replacement and cleanup after failure or cancellation.
+Read [Monitor jobs and handle failures](../jobs/) for polling retries and progress callbacks, [Read, download, and export results](../results/) for result formats and GeoParquet exports, and [Monitor and administer a deployment](../../operate/monitoring/#use-an-administrator-client) for `LyraAdminClient`.

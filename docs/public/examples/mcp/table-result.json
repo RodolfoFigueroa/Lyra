@@ -3,17 +3,50 @@
     "job_id": "12345678901234567890123456789012",
     "status": "succeeded",
     "result_kind": "table",
+    "metric": "city_street_maintenance",
     "completed_at": "2026-09-24T12:00:10Z",
-    "truncation": {
-      "omitted_rows": 0,
-      "omitted_columns": 0,
-      "shortened_strings": 0,
-      "omitted_sections": []
-    },
+    "download": "/jobs/12345678901234567890123456789012/result/download",
+    "provenance": null,
     "outputs": {
       "maintenance": {
         "metadata": {
           "row_count": 1,
+          "spatial": false,
+          "crs": null,
+          "geometry_types": [],
+          "column_count": 5,
+          "summary": {
+            "street_id": {
+              "null_count": 0,
+              "non_null_count": 1,
+              "minimum": null,
+              "maximum": null
+            },
+            "length_m": {
+              "null_count": 0,
+              "non_null_count": 1,
+              "minimum": 100.0,
+              "maximum": 100.0
+            },
+            "condition_score": {
+              "null_count": 0,
+              "non_null_count": 1,
+              "minimum": 20.0,
+              "maximum": 20.0
+            },
+            "needs_maintenance": {
+              "null_count": 0,
+              "non_null_count": 1,
+              "minimum": null,
+              "maximum": null
+            },
+            "maintenance_length_m": {
+              "null_count": 0,
+              "non_null_count": 1,
+              "minimum": 100.0,
+              "maximum": 100.0
+            }
+          },
           "declaration": {
             "kind": "table",
             "meaning": "Maintenance workload",
@@ -76,42 +109,6 @@
             "checks": [],
             "ordered": false,
             "unique": null
-          },
-          "spatial": false,
-          "crs": null,
-          "geometry_types": [],
-          "column_count": 5,
-          "summary": {
-            "street_id": {
-              "null_count": 0,
-              "non_null_count": 1,
-              "minimum": null,
-              "maximum": null
-            },
-            "length_m": {
-              "null_count": 0,
-              "non_null_count": 1,
-              "minimum": 100.0,
-              "maximum": 100.0
-            },
-            "condition_score": {
-              "null_count": 0,
-              "non_null_count": 1,
-              "minimum": 20.0,
-              "maximum": 20.0
-            },
-            "needs_maintenance": {
-              "null_count": 0,
-              "non_null_count": 1,
-              "minimum": null,
-              "maximum": null
-            },
-            "maintenance_length_m": {
-              "null_count": 0,
-              "non_null_count": 1,
-              "minimum": 100.0,
-              "maximum": 100.0
-            }
           }
         },
         "preview": [
@@ -131,7 +128,12 @@
         }
       }
     },
-    "metric": "city_street_maintenance",
-    "download": "/jobs/12345678901234567890123456789012/result/download"
+    "error": null,
+    "truncation": {
+      "omitted_rows": 0,
+      "omitted_columns": 0,
+      "shortened_strings": 0,
+      "omitted_sections": []
+    }
   }
 }

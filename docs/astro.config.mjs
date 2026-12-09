@@ -1,5 +1,6 @@
 import { unified } from '@astrojs/markdown-remark';
 import remarkApiLinks, { refreshApiLinks } from './scripts/remark-api-links.mjs';
+import remarkMermaid from './scripts/remark-mermaid.mjs';
 import starlight from '@astrojs/starlight';
 import starlightPydocs, { pydocsSidebarGroup } from 'starlight-pydocs';
 import { defineConfig } from 'astro/config';
@@ -16,7 +17,7 @@ function sidebarItem(item) {
   if (typeof item !== 'string') {
     return {
       label: item.label,
-      collapsed: item.label !== 'Start Here',
+      collapsed: item.label !== 'Start here',
       items: item.items.map(sidebarItem),
     };
   }
@@ -86,36 +87,99 @@ async function findHtmlFiles(directory) {
 export default defineConfig({
   site: 'https://rodolfofigueroa.github.io',
   base: docsBase,
-  markdown: { processor: unified({ remarkPlugins: [[remarkApiLinks, {
-    root: fileURLToPath(new URL('./src/content/docs/', import.meta.url)), base: docsBase,
-  }]] }) },
+  markdown: {
+    processor: unified({
+      remarkPlugins: [
+        remarkMermaid,
+        [remarkApiLinks, {
+          root: fileURLToPath(new URL('./src/content/docs/', import.meta.url)), base: docsBase,
+        }],
+      ],
+    }),
+  },
   integrations: [
     refreshApiLinks(),
     starlight({
       title: 'Lyra',
+      customCss: ['./src/styles/mermaid.css'],
       disable404Route: true,
       plugins: [starlightPydocs({
         runner: {
           command: ['uv', 'run', '--frozen', '--group', 'dev', 'python', '-m', 'griffe'],
         },
-        packages: [
-          ...["sync", "async_"].map((mode) => ({
-            name: "lyra",
-            base: `api/client-exports/${mode === "sync" ? "sync" : "async"}`,
-            label: mode === "sync" ? "Synchronous result exports" : "Asynchronous result exports",
-            search: ["../src"],
-            docstringStyle: "google",
-            filters: { private: true, imported: false },
-            members: { include: ["export_geoparquet", "export_location_input_geoparquet"].map(
-              (method) => `lyra.api.client.${mode}._ResultsResource.${method}`
-            ) },
-          })),
-          {
+        packages: [{
           name: 'lyra',
           base: 'api/lyra',
           search: ['../src'],
           docstringStyle: 'google',
           filters: { imported: false },
+          members: {
+            include: [
+              'lyra.sdk.**',
+              'lyra.api.client.sync',
+              'lyra.api.client.sync.**',
+              'lyra.api.client.async_',
+              'lyra.api.client.async_.**',
+              'lyra.api.exceptions',
+              'lyra.api.exceptions.**',
+              'lyra.api.options',
+              'lyra.api.options.**',
+              'lyra.runtime.local',
+              'lyra.runtime.local.**',
+              'lyra.runtime.results',
+              'lyra.runtime.results.**',
+              'lyra.runtime.result_store',
+              'lyra.runtime.result_store.**',
+              'lyra.runtime.graph_errors',
+              'lyra.runtime.graph_errors.**',
+              'lyra.runtime.invocation',
+              'lyra.runtime.invocation.**',
+              'lyra.data.interventions',
+              'lyra.data.interventions.**',
+              'lyra.contracts.errors',
+              'lyra.contracts.errors.**',
+              'lyra.contracts.jobs',
+              'lyra.contracts.jobs.**',
+              'lyra.contracts.inspection',
+              'lyra.contracts.inspection.**',
+              'lyra.contracts.metric_scope',
+              'lyra.contracts.metric_scope.**',
+              'lyra.contracts.origins',
+              'lyra.contracts.origins.**',
+              'lyra.contracts.outputs',
+              'lyra.contracts.outputs.**',
+              'lyra.contracts.provider_scope',
+              'lyra.contracts.provider_scope.**',
+              'lyra.contracts.reports',
+              'lyra.contracts.reports.**',
+              'lyra.contracts.resources',
+              'lyra.contracts.resources.**',
+              'lyra.contracts.results',
+              'lyra.contracts.results.**',
+              'lyra.contracts.config',
+              'lyra.contracts.config.**',
+              'lyra.utils.date',
+              'lyra.utils.date.**',
+              'lyra.utils.ee',
+              'lyra.utils.ee.**',
+            ],
+            exclude: [
+              'lyra.sdk.dev',
+              'lyra.sdk.diagrams',
+              'lyra.sdk.handler',
+              'lyra.sdk.interventions',
+              'lyra.sdk.loading',
+              'lyra.sdk.managed_provider',
+              'lyra.sdk.output_schema',
+              'lyra.sdk.plugin_cli',
+              'lyra.sdk.provider_schema',
+              'lyra.sdk.query_schema',
+              'lyra.sdk.resource_lifecycle',
+              'lyra.sdk.results',
+              'lyra.sdk.storage_schema',
+              'lyra.runtime.results.ResultStore',
+            ],
+          },
           extensions: ['griffe_pydantic'],
           sourceLink: {
             host: 'github',

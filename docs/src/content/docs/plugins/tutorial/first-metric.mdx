@@ -1,75 +1,90 @@
 ---
-title: Register and run your first metric
+title: Register and run a metric
 description: Make a street-length calculation available through Lyra and check its results.
 contentType: Tutorial
-contentPlan: plugins/tutorial/first-metric
-sidebar: { label: "1. Register A Metric" }
+sidebar: { label: "1. Register and run a metric" }
 ---
 
 import { Steps } from '@astrojs/starlight/components';
 import CodeExample from '../../../../components/CodeExample.astro';
 
-Street length is the starting point for the maintenance report: it tells you how much road may need work. In this chapter, you’ll make the existing length calculation available through Lyra and check its three result rows. Start in the [prepared city project](../); you’ll measure all three streets before adding street selection in the next chapter.
+Wrap an existing street-length calculation as a Lyra metric and verify its three output rows. In this chapter, you’ll create `city_example/tutorial.py`, register your first metric function inside a `create_plugin()` factory, run it with `LocalRunner`, and write your first pytest check in `tests/test_tutorial.py`.
 
 <Steps>
 
-1. ## Start with the calculation
+1. ## Review the existing calculation
 
-   The supplied calculation measures each street’s projected centreline and keeps its ID beside the length. Later, you’ll use those IDs to match lengths with condition scores:
+   The bundled `calculate_lengths()` function measures each street’s projected centerline and pairs its length with its `location_id`:
 
-   <CodeExample path="examples/city-plugin/city_example/calculations.py" region="lengths" lang="python" meta="{7-9}" />
+   <CodeExample path="examples/city-plugin/city_example/calculations.py" region="lengths" lang="python" meta="{7-12}" />
 
-   The data uses metre coordinates in EPSG:32614. The function measures those coordinates directly. Your own calculation must use a coordinate system appropriate for its measurements.
+   Because the bundled city uses EPSG:32614, geometry lengths are already in meters. When you adapt your own code, project geometries into a CRS suitable for length or area measurements before computing them.
 
-1. ## Declare the output
+1. ## Declare the output schema
 
-   Other calculations need to know which columns they can expect from your result. The supplied `LENGTHS` declaration describes the `lengths` table: a string street ID and a length in metres. Lyra uses this Pandera schema to check the returned columns:
+   Downstream metrics and callers need a strict column contract. The supplied `LENGTHS` Pandera schema declares a string `street_id` column and a `length_m` column in meters:
 
-   <CodeExample path="examples/city-plugin/city_example/schemas.py" region="lengths" lang="python" meta="{2-6}" />
+   <CodeExample path="examples/city-plugin/city_example/schemas.py" region="lengths" lang="python" meta="{3-4,7-10}" />
 
-   Pass `None` to the `column` helper for `street_id` because an ID has no unit. Pass `"m"` for `length_m` because the calculation returns metres. You can also [declare these columns directly in Pandera](../../outputs/#declare-a-model).
+   Here `column(...)` is a small helper defined in `city_example/schemas.py` rather than a Lyra built-in. It wraps `pa.Column` with a description and a unit: `None` for unitless identifiers like `street_id`, and `"m"` for lengths in meters. You can also [declare Pandera columns directly](../../outputs/#declare-a-model).
 
-1. ## Register the adapter
+1. ## Register the metric function
 
-   Create `first_metric.py` in the example project. Import the existing calculation, data loader, and output declaration:
+   Create `city_example/tutorial.py` in `examples/city-plugin/` and import the calculation, bundled loader, origin, and schema:
 
-   ```python title="first_metric.py"
+   ```python title="city_example/tutorial.py"
    import pandas as pd
-   from lyra.runtime.local import LocalRunner
    from lyra.sdk import PluginDefinition, metric
 
    from city_example.calculations import calculate_lengths
    from city_example.data import load_city, street_frame
-   from city_example.schemas import LENGTHS
    from city_example.provider import CITY_ORIGIN
+   from city_example.schemas import LENGTHS
    ```
 
-   Add the wrapper below to `first_metric.py`. This adapter calls your existing calculation, while `@metric` gives it a name and declares the table it returns. Those declarations form its contract: the inputs and outputs Lyra checks when running it.
+   Add `fixture_lengths` below those imports. The `@metric` decorator registers the metric name and output schema that Lyra validates on every run, while `code_revision` and `origins` tag your implementation and bundled dataset version for [caching and provenance](../../../concepts/caching-and-revisions/):
 
-   The `first_plugin()` function is a factory, a function that returns a plugin definition listing the calculations to register:
+   <CodeExample path="examples/city-plugin/city_example/checkpoints.py" region="first" lang="python" title="city_example/tutorial.py" meta="{3,6,14}" />
 
-   <CodeExample path="examples/city-plugin/city_example/checkpoints.py" region="first" lang="python" title="first_metric.py" meta="{3,5-6,14,19}" />
+   Notice the three naming layers: `city_street_lengths` names the metric, `lengths` names the output table, and `length_m` names one column inside that table.
 
-   `city_street_lengths` names the metric, `lengths` names its whole output table, and `length_m` names a column. Listing the function in the factory makes it available to the runner.
+   Add a `create_plugin()` factory at the bottom of `city_example/tutorial.py`. You’ll keep this same factory name throughout the tutorial and export it in Chapter 7:
 
-1. ## Run and inspect the table
-
-   Add this call to `first_metric.py` to create a runner, request the length calculation, and print its result rows:
-
-   ```python title="first_metric.py" {2-3}
-   runner = LocalRunner.from_definitions({"city": first_plugin()})
-   tables = runner.run("city_street_lengths").tables
-   print(tables["lengths"].to_dict("records"))
+   ```python title="city_example/tutorial.py" {2}
+   def create_plugin() -> PluginDefinition:
+       return PluginDefinition(metrics=[fixture_lengths])
    ```
 
-   Run the script, or the equivalent supplied checkpoint:
+1. ## Run the metric and read the table
+
+   Create `run_tutorial.py` in `examples/city-plugin/`. Guard execution with `if __name__ == "__main__":` so importing the file never runs calculations or writes to `.lyra/results.sqlite3`:
+
+   ```python title="run_tutorial.py" {6-8}
+   from city_example.tutorial import create_plugin
+   from lyra.runtime.local import LocalRunner
+
+
+   def main():
+       runner = LocalRunner.from_definitions({"city": create_plugin()})
+       result = runner.run("city_street_lengths")
+       print(result.tables["lengths"].to_dict("records"))
+       return result
+
+
+   if __name__ == "__main__":
+       main()
+   ```
+
+   The `"city"` key in `LocalRunner.from_definitions({"city": create_plugin()})` labels your plugin namespace inside the runner, which lets you combine definitions from multiple plugins in one runner. Calling `runner.run("city_street_lengths")` validates the request and output, then returns a `RunResult` whose `.tables` mapping holds named pandas DataFrames.
+
+   Run your script from `examples/city-plugin/`, or run Checkpoint 1 for comparison:
 
    ```sh
-   uv run python first_metric.py
+   uv run python run_tutorial.py
    uv run python -m city_example 1
    ```
 
-   The named table contains these values:
+   The `lengths` table contains all three bundled streets:
 
    | street_id | length_m |
    | --- | --- |
@@ -77,19 +92,20 @@ Street length is the starting point for the maintenance report: it tells you how
    | street-2 | 200.0 |
    | street-3 | 300.0 |
 
-   Each row pairs a street with its measured length, ready for the maintenance calculation to use later. `LocalRunner` checks the request and result, then returns a dictionary of pandas tables. The empty input dictionary is valid because this version always loads all three streets.
-
 1. ## Test the first result
 
-   Create `tests/test_first_metric.py`. Run the factory through Lyra and check both the known lengths and the street IDs they belong to:
+   Create `tests/test_tutorial.py` and verify the street IDs and measured lengths against known values. Passing `result_store_path=tmp_path / "results.sqlite3"` gives each test an isolated SQLite store so tests never write to your working directory:
 
-   ```python title="tests/test_first_metric.py" {8-13}
+   ```python title="tests/test_tutorial.py" {10-16}
+   from city_example.tutorial import create_plugin
    from lyra.runtime.local import LocalRunner
-   from first_metric import first_plugin
 
 
-   def test_lengths_match_the_fixture():
-       runner = LocalRunner.from_definitions({"city": first_plugin()})
+   def test_lengths_match_the_fixture(tmp_path):
+       runner = LocalRunner.from_definitions(
+           {"city": create_plugin()},
+           result_store_path=tmp_path / "results.sqlite3",
+       )
        table = runner.run("city_street_lengths").tables["lengths"]
        assert table.street_id.tolist() == [
            "street-1",
@@ -99,7 +115,7 @@ Street length is the starting point for the maintenance report: it tells you how
        assert table.length_m.tolist() == [100.0, 200.0, 300.0]
    ```
 
-   Run `uv run pytest tests/test_first_metric.py`. Keep this test when extending the plugin; it establishes the values the later reports reuse.
+   Run `uv run pytest tests/test_tutorial.py`. Your test suite starts green and will grow with every chapter.
 
 </Steps>
 

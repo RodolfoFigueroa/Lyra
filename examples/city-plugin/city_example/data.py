@@ -10,7 +10,7 @@ from shapely.geometry import LineString, box
 
 
 class Street(BaseModel):
-    """One synthetic street observation in projected metres."""
+    """One synthetic street observation in projected meters."""
 
     id: str
     coordinates: list[tuple[float, float]]

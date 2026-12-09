@@ -1,10 +1,6 @@
 import geopandas as gpd
 import pandas as pd
-import pytest
-from jsonschema import Draft202012Validator
-from pydantic import ValidationError
 
-from lyra.contracts.geometry import GeoJSON, PointGeometry, SingleGeoJSON
 from lyra.runtime.local import LocalRunner
 from lyra.sdk.dependencies import LocationDependency
 from lyra.sdk.plugin import PluginDefinition, metric
@@ -17,38 +13,6 @@ from test_support.location_helpers import (
 )
 from test_support.table_fixtures import value_frame, value_schema
 from tests.geometry_fixtures import projected_collection
-
-
-@pytest.mark.parametrize(
-    ("model", "types", "valid"),
-    [
-        (GeoJSON, ("Polygon",), True),
-        (GeoJSON, ("MultiPolygon",), True),
-        (GeoJSON, ("Polygon", "MultiPolygon"), True),
-        (GeoJSON, ("Point",), True),
-        (GeoJSON, ("Polygon", "Point"), True),
-        (GeoJSON, (), False),
-        (SingleGeoJSON, ("Polygon",), True),
-        (SingleGeoJSON, ("Point",), False),
-        (SingleGeoJSON, ("MultiPolygon",), False),
-        (SingleGeoJSON, ("Polygon", "Polygon"), False),
-        (SingleGeoJSON, (), False),
-    ],
-)
-def test_spatial_model_and_schema_agree(
-    model: type[GeoJSON] | type[SingleGeoJSON], types: tuple[str, ...], *, valid: bool
-) -> None:
-    payload = projected_collection(*types)
-    assert Draft202012Validator(model.model_json_schema()).is_valid(payload) is valid
-    if valid:
-        assert model.model_validate(payload).model_dump() == payload
-    else:
-        with pytest.raises(ValidationError):
-            model.model_validate(payload)
-
-
-def test_standalone_point_geometry_remains_importable() -> None:
-    assert PointGeometry(type="Point", coordinates=[0, 0]).type == "Point"
 
 
 def test_sdk_passes_resolved_points_to_location_handler() -> None:

@@ -2,7 +2,7 @@
 name = "lyra-deployment"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["lyra[server]", "lyra-city-example"]
+dependencies = ["lyra[server,client]", "lyra-city-example"]
 
 [tool.uv]
 package = false

@@ -1,10 +1,8 @@
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 from pyproj.exceptions import CRSError
 
-from lyra.contracts.geometry import Feature
 from lyra.contracts.locations import LocationSelection
 from test_support.location_helpers import stored_locations
 from tests.geometry_fixtures import VALUE_GEOMETRIES as GEOMETRIES
@@ -72,47 +70,6 @@ def test_unknown_crs(name: str) -> None:
     original["crs"]["properties"]["name"] = name
     with pytest.raises((ValueError, CRSError), match=r"CRS|projection"):
         stored_locations(original)
-
-
-@pytest.mark.parametrize("kind", GEOMETRIES)
-@pytest.mark.parametrize(
-    "coordinate", [float("nan"), float("inf"), -float("inf"), True, "1"]
-)
-def test_invalid_coordinates_at_every_depth(kind: str, coordinate: object) -> None:
-    original = payload()
-    feature = next(f for f in original["features"] if f["geometry"]["type"] == kind)
-    # Copy via model serialization so shared test coordinates remain untouched.
-    feature = Feature.model_validate(feature).model_dump()
-    coordinates = feature["geometry"]["coordinates"]
-    while isinstance(coordinates[0], list):
-        coordinates = coordinates[0]
-    coordinates[0] = coordinate
-    original["features"] = [feature]
-    with pytest.raises(ValidationError, match="coordinates"):
-        Feature.model_validate(original["features"][0])
-
-
-@pytest.mark.parametrize(
-    ("kind", "coordinates"),
-    [
-        ("Point", [1]),
-        ("Point", [[1, 2]]),
-        ("LineString", [[1, 2]]),
-        ("MultiLineString", [[[1, 2]]]),
-        ("Polygon", []),
-        ("Polygon", [[[0, 0]] * 3]),
-        ("Polygon", [[[0, 0], [1, 0], [1, 1], [0, 1]]]),
-        ("Polygon", [[[0], [1], [1], [0]]]),
-        ("MultiPolygon", [[]]),
-        ("MultiPoint", [[1]]),
-        ("GeometryCollection", []),
-    ],
-)
-def test_malformed_geometries(kind: str, coordinates: list) -> None:
-    original = payload()
-    original["features"][0]["geometry"] = {"type": kind, "coordinates": coordinates}
-    with pytest.raises(ValidationError):
-        Feature.model_validate(original["features"][0])
 
 
 @pytest.mark.parametrize("value", [[], {}, b"bytes", float("inf")])

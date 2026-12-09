@@ -2,53 +2,52 @@
 title: Update a deployment safely
 description: Pause submissions, empty the deployment queue, and restart the API and workers after a package or configuration change.
 contentType: How-to
-contentPlan: operate/updates
-sidebar: { label: "Update a Deployment Safely" }
+sidebar: { label: "Update a deployment safely" }
 ---
 
 import { Steps } from '@astrojs/starlight/components';
 
-Schedule downtime when you change production packages or configuration. Let active jobs finish, then discard waiting jobs on the deployment’s queue before starting the updated services. Keep the SQLite data volume so callers can retrieve completed results.
+Schedule downtime whenever you change production plugin packages or `lyra.toml`. Stop the API and workers so active jobs finish cleanly, discard waiting jobs on the deployment’s Redis Queue (RQ) queue, start the updated image on both services, and preserve the SQLite volume so completed results remain readable.
 
 ## Choose the required update
 
-Prepare the changes for both the API and workers.
+Prepare matching changes for both the API and workers:
 
 | Change | What to prepare |
 | --- | --- |
-| Plugin implementation, metric declarations, or application source | Rebuild the application image. Update affected code revisions when the change affects results. |
-| Package dependency or version | Update the deployment lockfile and rebuild the image. |
-| Plugin selection or queue name | Validate the updated `lyra.toml`. |
+| Plugin code, schemas, or Lyra source | Rebuild the shared image; bump affected revisions when outputs change |
+| Package dependency or version | Update `uv.lock` and rebuild the shared image |
+| Plugin selection, queue name, or worker settings | Edit and validate `lyra.toml` offline |
 
-For a local plugin checkout, follow [Run a local plugin server](../../plugins/development/).
+For editable local plugin development without Docker, follow [Run a local plugin server](../../plugins/development/).
 
-## Decide whether cached computations remain valid
+## Check cached revision compatibility
 
-Lyra uses [computation identities](../../concepts/caching/#keep-cached-results-current) to decide which stored values it can reuse. Update the affected node’s `code_revision` when the same inputs produce different results. When external data changes, work with the plugin author to update the [origin or provider revision](../../plugins/location-providers/#define-revision-coverage).
+Lyra reuses cached computations strictly by declared revisions and resolved inputs, never by container image tags or package versions. Coordinate `code_revision` and `Origin.revision` bumps with plugin authors before deploying using the two-row revision table in [Keep cached results current](../../concepts/caching-and-revisions/#keep-cached-results-current).
 
-## Stop services and empty the queue <span id="drain-and-restart"></span>
+## Stop services and empty the queue
 
-Use the current deployment settings to select the queue, including when the update changes its name. The Compose commands below use the example in `examples/lyra-deployment`. Run them from that directory.
+Select the queue from the current `lyra.toml` before applying a rename. Run the Compose commands below from `examples/lyra-deployment`:
 
 <Steps>
 
-1. Pause new submissions at the proxy. Stop the API and all workers for this queue, allowing active jobs to finish during shutdown. Keep Valkey running so you can clear the queue.
+1. Pause new submissions at your proxy, then stop `api` and `worker` so running jobs finish within `stop_grace_period` while keeping Valkey up:
 
    ```sh
    docker compose stop api worker
    docker compose up -d valkey
    ```
 
-2. Read `valkey.url` and `jobs.queue` from the current `lyra.toml`. The queue defaults to `lyra` if you omit `jobs.queue`. Check both values before continuing. **Emptying the queue discards all jobs still waiting on it.**
+2. Read `valkey.url` and `jobs.queue` from your current `lyra.toml` (`jobs.queue` defaults to `"lyra"`). **Emptying the queue discards every job still waiting on it.**
 
-3. Run `rq empty` against the selected queue. For the Compose example, use a one-off worker container.
+3. Empty the queue using a one-off worker container in Compose:
 
    ```sh
    docker compose run --rm --no-deps worker \
      rq empty --url redis://valkey:6379/0 --serializer json lyra
    ```
 
-   For another deployment, set the shell variables `valkey_url` and `queue_name` to the values you checked. Run this command in the Lyra server environment.
+   For a non-Compose deployment, export `valkey_url` and `queue_name` from `lyra.toml` and run `rq empty` in the Lyra server environment:
 
    ```sh
    rq empty --url "$valkey_url" --serializer json "$queue_name"
@@ -56,23 +55,25 @@ Use the current deployment settings to select the queue, including when the upda
 
 </Steps>
 
-## Restart the API and workers <span id="recreate-the-example"></span>
+## Restart the API and workers
 
-Apply the updated configuration and deploy the same image to both services. Mount the existing data volume at its usual path and preserve the SQLite file at `result_store_path`. Ordinary service restarts preserve queued work.
+Deploy the updated image and validated `lyra.toml` to both the API and workers while keeping `/lyra_data/results.sqlite3` on its persistent volume. Routine container restarts without code or configuration changes keep waiting jobs intact.
 
-For the Compose example, rebuild the image and start both services.
+In `examples/lyra-deployment`, rebuild and start both services with `--wait`:
 
 ```sh
 docker compose up -d --build --wait api worker
 ```
 
+The Compose API healthcheck parses `GET /ready` and succeeds only when `status` is `"ready"`, so `--wait` blocks until both SQLite and Valkey pass readiness checks.
+
 ## Verify before reopening traffic
 
-Reopen submissions once all checks pass.
+Confirm all four checks before routing consumer submissions again:
 
-- `GET /ready` returns HTTP 200 with `status` set to `ready`.
-- The API and workers use the intended plugin versions.
-- The worker startup logs show no errors.
-- `lyra-admin queue show` lists an active worker on the configured queue.
+- `GET /ready` returns HTTP 200 with `status` set to `"ready"` (`sqlite.status` and `valkey.status` both `"ok"`)
+- `docker compose exec api lyra-admin --json plugins list` (or `uv run lyra-admin --json plugins list` from the host) reports the expected distributions and versions
+- Worker startup logs show no import or catalog-validation errors
+- `docker compose exec api lyra-admin --json queue show` lists at least one active worker on the configured queue
 
-If startup fails, use the [deployment troubleshooting guide](../troubleshooting/). After correcting a catalog error, restart the API and workers to load the corrected definitions.
+If startup fails, diagnose the error in [Troubleshoot a deployment](../troubleshooting/), fix the configuration or plugin issue, and restart both services.

@@ -1,94 +1,93 @@
 ---
 title: Monitor jobs and handle failures
-description: Follow server jobs, respond to errors, and distinguish waiting from resubmission.
+description: Poll server jobs, handle progress updates and retries, and diagnose submission or worker failures.
 contentType: How-to
-contentPlan: use/jobs
-sidebar: { label: "Monitor Jobs And Handle Failures" }
+sidebar: { label: "Monitor jobs and handle failures" }
 ---
 
-A server job continues independently after submission. Keep its ID to check status and retrieve the result, including after a local interruption.
+A server job runs independently after submission. Save its `job_id` to check status, stream progress updates, retry transient polling errors, and diagnose failures for single-metric and named-target runs.
 
 ## Follow job status
 
-Check status through `GET /jobs/{job_id}`, `client.jobs.get(job_id)`, or a job handle’s `status()` method. Use the returned status to choose your next action:
+Check a job’s status through `GET /jobs/{job_id}`, `client.jobs.get(job_id)`, or `handle.status()`. Act on the returned `status` value:
 
-| Status | What to do |
+| Status | Next step |
 | --- | --- |
-| `queued` | Wait for a worker to pick up the job |
-| `running` | Continue checking; progress may be available |
-| `succeeded` | Inspect and download the result |
-| `failed` | Read the error before deciding whether to run again |
+| `queued` | Wait for a worker to claim the job |
+| `running` | Keep polling; check optional `progress` updates |
+| `succeeded` | Read or download results using the same `job_id` |
+| `failed` | Inspect `error` before deciding whether to resubmit |
 
-Read the status for timestamps and the metric name, plus any available progress or error. Progress reflects the latest reported estimate; a plugin can continue running without publishing an update.
+Each status snapshot includes timestamps, optional `progress` or `error`, and either `metric` (for single-metric jobs) or `targets` mapping each target name to its registered metric (for named-target jobs). `JobHandle.targets` exposes the same mapping. Passing `reuse=False` at submission forces fresh execution without changing the job lifecycle.
 
-Save the job ID and deployment address. You’ll need both to [read saved outputs after queue expiry](../python-client/#reconnect-with-the-job-id).
+Result endpoints report job state through their HTTP status:
 
-You can still check a completed job’s status if the server retains the job but its result is missing or invalid. Each response reflects the status when the server reads it; check again to see later changes.
-
-For result requests, use the HTTP response to choose your next action:
-
-| Job and result state | Response | What to do |
+| Job and result state | Response | Next step |
 | --- | --- | --- |
-| Queued or running | `202` with current status; inspections also include the job ID and polling guidance | Wait, then check again |
-| Succeeded with a valid result | `200` with the result or inspection | Use the result |
-| Failed | `200` with failure details or an inspection | Read the error before deciding whether to run again |
-| Succeeded, but required result data is missing or corrupt | `500` with a generic error message and `retryable: false` | Report a stored-result integrity failure; you can still check job status |
-| Job absent | `404` | Stop checking; status is also unavailable |
+| Queued or running | HTTP 202 with current status (inspections add `job_id` and polling guidance) | Wait and poll again |
+| Succeeded with valid data | HTTP 200 with result or inspection | Read or download outputs |
+| Failed | HTTP 200 with failure details or inspection | Inspect `error` before retrying |
+| Succeeded, but stored data is missing or corrupt | HTTP 500 with `detail.code: "invalid_job_result"` and `retryable: false` | Report a storage integrity error; `GET /jobs/{job_id}` may still succeed if only outputs are damaged |
+| Unknown job ID | HTTP 404 | Stop polling and verify the `job_id` |
 
-Downloads include `Content-Disposition: attachment` only after the job succeeds or fails. Pending responses contain status information without an attachment header.
-
-For HTTP, check roughly every five seconds. Model Context Protocol (MCP) observations include two-second polling guidance.
+`/jobs/{job_id}/result/download` adds `Content-Disposition: attachment` only once the job reaches `succeeded` or `failed`. Poll every 5s over HTTP, or follow the 2s interval reported by Model Context Protocol (MCP) inspections.
 
 ## Wait with the Python client
 
-`handle.wait(timeout=300)` checks immediately and then polls every five seconds, with small random timing variation. Change the cadence with a positive, finite `poll_interval`. `RunOptions` supports the same setting.
+Call `handle.wait(timeout=300)` to check status immediately and then poll every 5s with ±10% random jitter. Pass a positive, finite `poll_interval` to `wait()` or `RunOptions` to change the interval.
 
-While a job is active, `client.results.inspect()` returns its status and polling guidance. Full-result methods and `handle.result()` raise `JobNotReadyError` until the job completes. Import it from `lyra.api` and inspect `job_id` and `snapshot` for the job’s identity and current status. A pending download leaves your existing destination file untouched.
+While a job is active (`queued` or `running`), `client.results.inspect(job_id)` returns its status snapshot without raising. Full-result methods (`handle.result()`, `client.results.get()`, `client.results.download()`, and `client.results.tables()`) raise `JobNotReadyError` (imported from `lyra.api`); inspect `.job_id` and `.snapshot` for current state. A pending download leaves any existing destination file untouched.
 
-Both synchronous and asynchronous `wait()` methods handle pending responses automatically. They report changed progress, reset the count of consecutive transient failures, and continue at your configured polling interval.
+Both synchronous and asynchronous `wait()` methods report progress changes, reset the consecutive retry counter after each successful status read, and sleep until the next poll. A finite `timeout` sets a monotonic deadline that `wait()` checks before and after requests; `timeout=None` waits indefinitely, and `timeout=0` expires immediately.
 
-A finite `wait()` timeout sets a deadline checked between polling operations; `wait()` returns status without fetching the result. `timeout=None` waits indefinitely, while zero expires immediately. Each request also has its own timeout.
-
-For `run()` and `run_to_file()`, the [run deadline](../python-client/#manage-timeouts-and-cleanup) also covers the final result transfer. Deadlines do not shorten HTTP timeouts or interrupt in-flight requests, callbacks, or cleanup. An operation may finish after the deadline, which is checked before further requests or sleeps.
-
-When waiting ends because of a timeout, interruption, or async cancellation, the remote job continues. There is no remote cancellation operation.
+For `client.jobs.run()` and `client.jobs.run_to_file()`, `RunOptions(timeout=...)` covers polling plus the final result transfer. Deadlines never shorten per-request HTTP timeouts or interrupt in-flight network I/O or cleanup. If a local timeout, interrupt, or async cancellation ends your wait, the server job keeps running; Lyra exposes no remote cancellation endpoint.
 
 ## Handle a failed job
 
-A request can pass JSON Schema validation at submission and fail Python validation in the worker. For example, a cross-field validator may reject a combination that the JSON Schema permits. Such a job fails with `invalid_input` before its handler runs.
+Lyra validates requests at two distinct stages: synchronous API submission and asynchronous worker execution.
 
-Other failures can come from source access, calculation errors, or invalid results. Graph execution stops at the failing node and publishes no partial outputs. Operators can inspect fuller diagnostics in [worker logs and administrator job details](../../operate/troubleshooting/).
+**Submission errors** fail immediately on `POST /jobs` without creating a job:
 
-The Python handle’s `wait()` and `result()` methods raise `MetricRunError` for failed jobs. The exception includes the job ID and structured error. `client.results.get(job_id)` lets you inspect a terminal result directly.
+- **HTTP 404**: the catalog doesn’t register the requested metric name
+- **HTTP 422**: parameters (including cross-field Pydantic validators), location selections, or inline interventions fail validation
 
-## Distinguish observation retries from new jobs
+**Worker execution failures** mark an accepted job `status="failed"`, roll back the evaluation so nothing commits to SQLite, and record a structured `error` object:
 
-Every submission creates a new job. A submission timeout may happen after the server accepted it. Clients do not retry submissions automatically.
+| `error.type` | Meaning |
+| --- | --- |
+| `location_resolution` | Unknown location IDs, base-dataset intervention conflicts, provider acquisition errors, or provider contract violations |
+| `invalid_result` | A metric output violated its declared Pandera schema |
+| `resource_configuration` | A plugin resource failed to initialize |
+| `bound_plan` | The worker’s loaded catalog produced a different computation plan than the API accepted at submission |
+| `concurrent_metric_failures` | Multiple independent branches failed under `max_parallel_metrics > 1`; inspect each failure in `error.entries` |
+| `worker` | Unexpected error inside a metric function or dependency |
 
-While waiting, the Python client retries these transient failures:
+For named-target jobs, a failed invocation includes `error.target_paths`, mapping each affected target name to its root-to-node dependency path.
 
-- Connection failures
-- Request timeouts
-- HTTP `429`, `500`, `502`, `503`, and `504` responses
+In Python, `handle.wait()`, `handle.result()`, and `client.results.tables()` raise `MetricRunError` (carrying `.job_id` and `.error`) when a job fails. Call `client.results.get(job_id)` to read the `FailedJobResult` object directly. Operators can inspect full tracebacks through [troubleshooting and administrator diagnostics](../../operate/troubleshooting/).
 
-It permits five consecutive transient failures and resets the count after a successful observation. Delays start at 1s and grow to 30s, with random variation to avoid synchronized retries. Valid `Retry-After` guidance takes precedence.
+## Distinguish polling retries from new jobs
 
-Authentication errors, invalid payloads, certificate/configuration errors, and explicitly non-retryable service errors fail immediately. Exhausted observation retries raise `JobPollingError`; an expired deadline raises `JobWaitTimeoutError`. Neither submits another job.
+Each submission creates a new independent job, and Python clients never retry `POST /jobs` automatically. If a submission times out in transit, verify whether the server accepted it before submitting again.
+
+During `wait()`, the Python client retries up to five consecutive transient polling failures and resets the count after any successful status check:
+
+- Connection failures and request timeouts
+- Retryable HTTP 429, HTTP 500, HTTP 502, HTTP 503, and HTTP 504 responses
+
+Retry delays double from 1s across the five attempts (~1s, 2s, 4s, 8s, and 16s) with ±10% random jitter, and a valid `Retry-After` header overrides the computed delay. Authentication errors, invalid payloads, Transport Layer Security (TLS) configuration errors, and non-retryable service errors fail immediately. Exhausting five retries raises `JobPollingError`, and exceeding the wait deadline raises `JobWaitTimeoutError`; neither submits a new job.
 
 ## Handle connection and service errors
 
-Client operations raise `DownloadError` for transport failures, unexpected statuses, malformed JSON, or invalid response models. You can inspect the chained cause to investigate the original failure.
+Import client transport exceptions from `lyra.api`:
 
-A structured HTTP `503` raises `ServiceUnavailableError` with error details:
+- **`DownloadError`**: raised for transport errors, unexpected HTTP statuses (including HTTP 404 on `/jobs/*` endpoints and plain-text HTTP 503 responses), malformed JSON, or invalid response models; inspect `__cause__` for the underlying failure
+- **`ServiceUnavailableError`**: raised for structured service-error JSON responses (`detail: {code, message, retryable}`), such as HTTP 500 `invalid_job_result` (`retryable=False`) or structured HTTP 503 responses
 
-- `code`: the service error identifier
-- `retryable`: whether to retry the operation
-- `retry_after_seconds`: how long to wait before retrying
-
-Valid `Retry-After` values can be nonnegative seconds or an HTTP date. Missing or invalid guidance produces `None`. An unstructured `503` raises `DownloadError`. The readiness client accepts both `200` and `503` as valid health observations.
+Inspect `.code`, `.retryable`, and `.retry_after_seconds` on `ServiceUnavailableError`. Lyra parses `Retry-After` from nonnegative seconds or an HTTP date and sets `retry_after_seconds=None` when missing or invalid. Readiness checks (`client.health.readiness()`) accept both HTTP 200 and HTTP 503 as valid health observations.
 
 ## Receive progress callbacks
 
-Pass `on_progress` to `wait()` to receive the first available progress snapshot and subsequent content changes. The client ignores changes to timestamps alone. Async handles await callbacks that return awaitables; callback exceptions propagate to the caller.
+Pass `on_progress` to `handle.wait()` to receive the first reported `JobProgress` snapshot and each subsequent content change (the client ignores timestamp-only updates). On `AsyncJobHandle`, `wait()` awaits callbacks that return awaitables; any exception raised by your callback propagates to the caller.
 
-For server timeouts, retention, and worker interruption, read [the job lifecycle](../../concepts/lifecycle/). For completed data, continue to [results](../results/).
+Read [Jobs, timeouts, and terminal history](../../concepts/lifecycle/) for server timeouts and worker recovery, or continue to [Read, download, and export results](../results/) to retrieve outputs from completed jobs.

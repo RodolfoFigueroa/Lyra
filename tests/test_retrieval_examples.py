@@ -136,24 +136,50 @@ def test_geoparquet_examples(
         config, Mock(spec=[]), Mock(), Mock(), service.jobs, api_credentials(), service
     )
     public = Starlette(routes=[Mount("/public/api", app)])
-    mode = "remote" if native_api.mode == "sync" else native_api.mode
-    filename = f"export_{mode}.py"
-    path = tmp_path / filename
-    path.write_text(published_python("use/location-exports.md", filename))
     monkeypatch.chdir(tmp_path)
-    examples = runpy.run_path(str(path))
     with native_api.serve(public, monkeypatch):
-        arguments = (
-            (config.result_store_path,)
-            if mode == "local"
-            else (BASE.removeprefix("https://"), "agent-secret")
-        )
-        assert (
-            native_api.resolve(
-                examples[f"export_{mode}"](*arguments, reference, "a", "places")
-            )
-            is None
-        )
+        if native_api.mode == "sync":
+            for name, value in {
+                "LYRA_SERVER": BASE.removeprefix("https://"),
+                "LYRA_AGENT_API_KEY": "agent-secret",
+                "LYRA_JOB_ID": reference,
+            }.items():
+                monkeypatch.setenv(name, value)
+            path = tmp_path / "export_geoparquet.py"
+            path.write_text(published_python("use/results.md", path.name))
+            runpy.run_path(str(path))
+        elif native_api.mode == "local":
+            with ResultStore.open(config.result_store_path) as store:
+                assert (
+                    store.export_geoparquet(
+                        reference, "inspection_points", tmp_path / "output.parquet"
+                    )
+                    is None
+                )
+                assert (
+                    store.export_location_input_geoparquet(
+                        reference, "streets", tmp_path / "input.parquet"
+                    )
+                    is None
+                )
+        else:
+            with native_api.connect() as client:
+                assert (
+                    native_api.resolve(
+                        client.results.export_geoparquet(
+                            reference, "inspection_points", tmp_path / "output.parquet"
+                        )
+                    )
+                    is None
+                )
+                assert (
+                    native_api.resolve(
+                        client.results.export_location_input_geoparquet(
+                            reference, "streets", tmp_path / "input.parquet"
+                        )
+                    )
+                    is None
+                )
     assert_export_examples(config.result_store_path, reference, tmp_path)
 
 
@@ -164,11 +190,16 @@ def publish_export_example(path: Path, input_kind: str, *, empty: bool) -> str:
     if empty:
         selection = selection.model_copy(update={"records": (), "operations": ()})
     input_ref = LocationInputs(storage).publish(selection)
-    values = publish_values(storage, () if empty else ("one", "two"), spatial=True)
+    values = publish_values(
+        storage,
+        () if empty else ("one", "two"),
+        spatial=True,
+        output_name="inspection_points",
+    )
     values = values.model_copy(
         update={
             "location_inputs": InputBindings(
-                names=("places",), selections={"places": (input_ref,)}
+                names=("streets",), selections={"streets": (input_ref,)}
             )
         }
     )
@@ -180,28 +211,28 @@ def publish_export_example(path: Path, input_kind: str, *, empty: bool) -> str:
 def assert_export_examples(store_path: Path, reference: str, tmp_path: Path) -> None:
     with ResultStore.open(store_path) as store:
         description = store.describe(reference)
-        expected_output = store.read_table(reference, "a")
-        expected_input = store.read_location_input(reference, "places")
+        expected_output = store.read_table(reference, "inspection_points")
+        expected_input = store.read_location_input(reference, "streets")
         expected_report = store.read_report(description.job_id)
     read_path = tmp_path / "read_export.py"
-    read_path.write_text(published_python("use/location-exports.md", read_path.name))
+    read_path.write_text(published_python("use/results.md", read_path.name))
     restored = runpy.run_path(str(read_path))
     for name, expected, selected, kind, name_field, selected_name in (
         (
             "output",
             expected_output,
-            description.outputs["a"],
+            description.outputs["inspection_points"],
             "metric_output",
             "output_name",
-            "a",
+            "inspection_points",
         ),
         (
             "locations",
             expected_input,
-            description.location_inputs["places"],
+            description.location_inputs["streets"],
             "location_input",
             "input_name",
-            "places",
+            "streets",
         ),
     ):
         actual = restored[name]
@@ -215,13 +246,9 @@ def assert_export_examples(store_path: Path, reference: str, tmp_path: Path) -> 
             name_field: selected_name,
             "description": selected.model_dump(mode="json"),
         }
-    follow_path = tmp_path / "follow_export.py"
-    follow_path.write_text(
-        published_python("use/location-exports.md", follow_path.name)
-    )
-    assert runpy.run_path(str(follow_path))["follow_export"](
-        store_path, restored["metadata"]
-    ) == (description, expected_report)
+    with ResultStore.open(store_path) as store:
+        assert store.describe(restored["metadata"]["job_id"]) == description
+        assert store.read_report(restored["metadata"]["job_id"]) == expected_report
 
 
 def ordered_export(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:

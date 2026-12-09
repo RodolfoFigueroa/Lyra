@@ -1,0 +1,135 @@
+---
+title: Accept block selections
+description: Let callers select blocks and receive maintenance results for their streets.
+contentType: Tutorial
+sidebar: { label: "5. Accept block selections" }
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import CodeExample from '../../../../components/CodeExample.astro';
+
+Let callers request `city_street_maintenance` using block IDs instead of looking up every individual street ID first. You’ll inspect `CityBlockProvider`’s schema, register a canonical `@location_operation` that maps each block to its member street IDs, and verify both multi-block deduplication and typed empty results.
+
+<Steps>
+
+1. ## Inspect the block provider schema
+
+   The bundled `CityBlockProvider` exposes rectangular block geometries under provider ID `"city_blocks"` (`BLOCKS`). Alongside `location_id` and `geometry`, its `BLOCK_SCHEMA` supplies two JSON-encoded string columns:
+
+   <CodeExample path="examples/city-plugin/city_example/schemas.py" region="block_schema" lang="python" meta="{3-4}" />
+
+   Each block’s `street_records` column lists its member streets (including each street’s `"id"`), while `allocations` stores the block-level weights you’ll use in Chapter 6. `block-empty` carries empty JSON arrays in both columns.
+
+1. ## Map each block to its street IDs
+
+   Add the JSON, operation, and block-provider imports to `city_example/tutorial.py`:
+
+   ```python title="city_example/tutorial.py"
+   import json
+   from lyra.sdk import location_operation
+
+   from city_example.provider import CityBlockProvider
+   from city_example.schemas import BLOCKS
+   ```
+
+   Append `streets_for_blocks` below those imports. Setting `canonical=True` registers this location operation as an automatic route from `BLOCKS` (`"city_blocks"`) to `STREETS` (`"city_streets"`):
+
+   <CodeExample path="examples/city-plugin/city_example/plugin.py" region="selector" lang="python" title="city_example/tutorial.py" meta="{4,6-7,11-16}" />
+
+   The callback returns `dict[str, tuple[str, ...]]`, mapping each block’s `location_id` to the street IDs inside that block. Lyra then resolves those street IDs through `CityStreetProvider`, deduplicating shared streets so Lyra measures each street once.
+
+1. ## Register the operation and run with block IDs
+
+   Update `create_plugin()` in `city_example/tutorial.py` to register `streets_for_blocks` and `CityBlockProvider`:
+
+   ```python title="city_example/tutorial.py" {4-8}
+   def create_plugin() -> PluginDefinition:
+       return PluginDefinition(
+           metrics=[street_lengths, street_conditions, street_maintenance],
+           location_operations=[streets_for_blocks],
+           resources={
+               "city_streets": CityStreetProvider,
+               "city_blocks": CityBlockProvider,
+           },
+       )
+   ```
+
+   Update `run_tutorial.py` to request `city_street_maintenance` using `city_blocks` IDs instead of street IDs:
+
+   ```python title="run_tutorial.py" {9-14}
+   from city_example.tutorial import create_plugin
+   from lyra.runtime.local import LocalRunner
+
+
+   def main():
+       runner = LocalRunner.from_definitions({"city": create_plugin()})
+       result = runner.run(
+           "city_street_maintenance",
+           inputs={
+               "streets": {
+                   "provider": "city_blocks",
+                   "ids": ["block-1", "block-2"],
+               }
+           },
+       )
+       print(result.tables["maintenance"].to_dict("records"))
+       return result
+
+
+   if __name__ == "__main__":
+       main()
+   ```
+
+   Run `uv run python run_tutorial.py` or `uv run python -m city_example 5`. The `maintenance` table returns `street-1` (100&nbsp;m), `street-2` (0&nbsp;m), and `street-3` (300&nbsp;m). Even though `street-2` belongs to both blocks, it appears once because canonical routing changes how Lyra locates streets without changing the street metric’s row granularity.
+
+1. ## Test block selections and empty results
+
+   Append a test to `tests/test_tutorial.py` confirming that selecting two blocks returns their combined unique streets:
+
+   ```python title="tests/test_tutorial.py" {15-16}
+   def test_block_selection_returns_street_rows(tmp_path):
+       runner = LocalRunner.from_definitions(
+           {"city": create_plugin()},
+           result_store_path=tmp_path / "results.sqlite3",
+       )
+       table = runner.run(
+           "city_street_maintenance",
+           inputs={
+               "streets": {
+                   "provider": "city_blocks",
+                   "ids": ["block-1", "block-2"],
+               }
+           },
+       ).tables["maintenance"]
+       assert table.street_id.tolist() == ["street-1", "street-2", "street-3"]
+       assert table.maintenance_length_m.tolist() == [100.0, 0.0, 300.0]
+   ```
+
+   Append a second test for `block-empty`. Selecting a block with no streets resolves zero street records and returns an empty `maintenance` DataFrame with the exact declared columns and dtypes:
+
+   ```python title="tests/test_tutorial.py" {16-18}
+   def test_empty_block_returns_typed_empty_streets(tmp_path):
+       runner = LocalRunner.from_definitions(
+           {"city": create_plugin()},
+           result_store_path=tmp_path / "results.sqlite3",
+       )
+       nonempty = runner.run(
+           "city_street_maintenance",
+           inputs={"streets": {"provider": "city_blocks", "ids": ["block-1"]}},
+       ).tables["maintenance"]
+       empty = runner.run(
+           "city_street_maintenance",
+           inputs={
+               "streets": {"provider": "city_blocks", "ids": ["block-empty"]}
+           },
+       ).tables["maintenance"]
+       assert empty.empty
+       assert empty.columns.tolist() == nonempty.columns.tolist()
+       assert empty.dtypes.equals(nonempty.dtypes)
+   ```
+
+   Run `uv run pytest tests/test_tutorial.py`. All six tests pass.
+
+</Steps>
+
+Continue to [calculate workload by block](../blocks/) to aggregate street maintenance into weighted per-block totals, or read [offer canonical public selection](../../location-operations/#offer-canonical-public-selection) for eligibility and tie-breaking rules.

@@ -1,192 +1,387 @@
 ---
-title: Define a location provider
-description: Declare a native record schema and resolve exact IDs through a named resource.
-contentType: Reference
-contentPlan: plugins/location-providers
-sidebar: { label: "Define A Location Provider" }
+title: Define location providers
+description: Declare a location provider schema, resolve exact IDs, use managed Parquet or PostGIS sources, and version provider origins.
+contentType: How-to
+sidebar: { label: "Define location providers" }
 ---
 
-A location provider exposes one collection of records under a public provider ID. Choose a managed provider below or implement `LocationProvider`, and register it as a named resource. The [blocks and lots tutorial](../location-example/) demonstrates the complete contract without services.
+A location provider exposes one spatial collection under a public provider ID so callers can select records by ID and metrics receive validated `GeoDataFrame` inputs. Subclass `LocationProvider` for custom sources or use `ParquetLocationProvider` or `PostGISLocationProvider` for managed queryable collections, then register the class in `PluginDefinition.resources`.
 
 ## Declare a provider
 
-Define these class attributes:
+Import `LocationProvider` and `Origin` from `lyra.sdk` and declare these class attributes on your subclass:
 
-| Attribute | Contract |
+| Attribute | Purpose |
 | --- | --- |
-| `id` | Stable public identifier, such as `transport_stations` |
-| `schema` | One executable Pandera `DataFrameSchema` or `DataFrameModel` |
-| `code_revision` | Optional opaque revision for retrieval, transformation, schema, and membership logic |
-| `origins` | Direct external dependencies as a sequence of `Origin` values; defaults to empty |
-| `description` | Optional plain-text description |
+| `id` | Stable public provider identifier, such as `"city_streets"` |
+| `schema` | Executable Pandera `DataFrameSchema` or `DataFrameModel` with `strict=True` |
+| `code_revision` | Optional opaque string revision for retrieval, schema, and membership logic |
+| `origins` | Tuple of `Origin` declarations naming direct external data sources (defaults to `()`) |
+| `description` | Optional plain-text description shown in discovery catalogs |
 
-Import `LocationProvider` and `Origin` from `lyra.sdk`. An origin identifies an external data source through a stable `id` and an optional `revision`. Add an optional `description` to explain that source.
+Each `Origin(id="...", revision="...", description="...")` identifies one external data source by `(id, revision)`; descriptions, order, and duplicates don’t affect identity. Declare one provider per collection (for example, separate providers for `city_blocks` and `city_streets`), and keep class definitions free of client construction or secret reads so Lyra can inspect plugins offline.
 
-Origin identity is `(id, revision)`. Descriptions, declaration order, and repeated equivalent declarations do not affect that identity. Declare `origins=()` only when the provider reads no external data directly.
+### Declare the record schema
 
-Each provider defines one collection. Use separate providers for blocks and streets, even when both share an origin. Providers can share a schema without sharing record identity. Fixed releases exposed simultaneously need distinct provider IDs.
+Set `schema` to a Pandera schema with `strict=True` and two required structural columns:
 
-Declare metadata without creating clients or reading secrets. Registration and catalog compilation validate declarations without acquiring resources.
+- **`location_id`**: `str` or `string`, `unique=True`, `nullable=False`, and at least one nonempty check (such as `pa.Check.str_length(min_value=1)`)
+- **`geometry`**: `Geometry(crs=...)`, `nullable=False`, with an explicit CRS and at least one named geometry check (such as validity and non-emptiness)
 
-### Reuse records by ID
+Declare a nonblank `description` and `metadata={"unit": ...}` (`None` when unitless) on every column, including all attribute columns. Lyra rejects `coerce=True`, column `default=`, unnamed checks, schema-level `dtype`, optional or regex columns, `parsers`, `drop_invalid_rows=True`, and the reserved attribute names `source_location_id` and `row_key`.
 
-Lyra automatically reuses complete, validated records when the provider identity, location ID, effective inputs and origin revisions match. An exact-ID request fetches only the missing records.
+This custom provider declares a strict schema, a versioned origin, exact-ID resolution, and base membership lookup for [interventions](../../use/spatial-inputs/#prepare-changes-for-a-catalog):
 
-Cross-evaluation reuse requires an immutable revision for every contributing origin. A predicate query needs its complete matching selection, which can be empty. See [computation granularity](../../concepts/caching/#choose-computation-granularity) for the relationship between provider and operation reuse.
+```python {10-13,17-20}
+import geopandas as gpd
+import pandera.pandas as pa
+from pandera.engines.geopandas_engine import Geometry
+from lyra.sdk import LocationProvider, Origin
 
-## Declare the native schema
-
-Set `schema` to a Pandera schema with `strict=True` and these required columns:
-
-- `location_id`: unique, non-null, nonempty strings
-- `geometry`: the active geometry column, with the expected CRS and geometry validity checks
-- Every attribute the provider returns
-
-Include descriptions and unit metadata for all columns; use `None` when no unit applies. Attributes may contain nulls when their declarations allow them, but every declared column must be present. Reserve `location_id`, `source_location_id`, `row_key`, and `geometry` for structural fields.
-
-Schemas cannot use these features:
-
-- Optional columns or regex column names
-- Filtering or row dropping
-- Automatic insertion of missing columns
-
-Lyra validates returned frames against the registered schema, including frames from fake resource overrides. Validation rejects incorrect columns, invalid geometry, and incorrect CRS. Convert source columns to their declared types before returning records. Provider records and intervention additions accept either pandas string storage backend, and a nullable `bool` declaration accepts pandas `boolean`. Rename external columns and reproject coordinates before returning them.
-
-Empty selections and operation results retain the declared columns, dtypes, active geometry, and CRS. Location IDs are opaque strings; expose numeric or composite source IDs as stable, unambiguous strings.
-
-## Resolve a batch
-
-For a custom `LocationProvider`, implement synchronous `resolve(self, ids: list[str]) -> gpd.GeoDataFrame`. Lyra passes nonempty, deduplicated IDs without guaranteeing their order. Return exactly one complete record for each requested ID, preserving its spelling. Keep each record’s contents independent of the other requested IDs.
-
-Lyra validates the frame and rejects missing, duplicate, or extra records. Align records by `location_id` because selection and retrieval don’t guarantee row order. Lyra skips the resolver for empty selections.
-
-Calling `resolve()` directly skips the runtime’s validation. Test that validation through the runner with an in-process provider.
-
-Raise `UnresolvedLocationIDsError(self.id, "location", missing_ids)` for unknown IDs, including when none resolve. Raise `LocationAcquisitionError` for service failures, chaining the cause without including credentials. The shared runtime adds node and input context. Invalid returned frames raise `LocationProviderContractError`.
-
-## Look up base membership
-
-To support [interventions](../../use/spatial-inputs/#prepare-changes-for-a-catalog), implement the synchronous method `existing_ids(self, ids: list[str]) -> set[str]`. Return the requested IDs that exist in the base dataset as a set of strings. Omit missing IDs and propagate resource or query errors.
-
-Check the entire dataset under the same [provider scope](#define-revision-coverage) as `resolve()`, regardless of the current selection. Ordinary requests can use providers without this method. For an intervention request, Lyra checks each target for an implementation before acquiring resources.
-
-Lyra requests all added and removed IDs in one lookup, passing each ID once. Each added ID must be absent from the base dataset, and each removal ID must exist there. Lyra checks even catalogs the metric never reads. Later runs can reuse a successful check for the same versioned provider scope and validated intervention contents.
-
-If you use [Parquet or PostGIS providers](#use-managed-parquet-and-postgis-providers), you inherit this method. These lookups read base IDs without creating temporary tables or requiring temporary-table privileges.
-
-## Register and configure the resource
-
-Register each provider class in the ordinary resource mapping:
-
-```python
-plugin = PluginDefinition(
-    resources={"places": Places},
+STREET_SCHEMA = pa.DataFrameSchema(
+    {
+        "location_id": pa.Column(
+            str,
+            unique=True,
+            nullable=False,
+            checks=pa.Check.str_length(min_value=1),
+            description="Street identifier.",
+            metadata={"unit": None},
+        ),
+        "geometry": pa.Column(
+            Geometry(crs="EPSG:32614"),
+            nullable=False,
+            checks=pa.Check(lambda s: s.is_valid & ~s.is_empty, name="valid"),
+            description="Street centerline in UTM meters.",
+            metadata={"unit": None},
+        ),
+    },
+    strict=True,
 )
 ```
 
-Import `PluginDefinition` from `lyra.sdk`; `Places` is your provider class. A provider-only plugin may omit metrics and operations. Every provider ID must identify exactly one registration across enabled plugins. The resource key selects configuration and lifecycle; requests and node declarations use the provider’s public `id`.
+Implement `resolve()` and `existing_ids()` on your subclass:
 
-Configure the named resource’s settings and secret references through [resource configuration](../../operate/configuration/#configure-plugin-resources). Plain `LocationProvider` uses the empty `IOConfig`.
+```python {2-5,7-10,12-14}
+class CustomStreetProvider(LocationProvider):
+    id = "city_streets"
+    code_revision = "1"
+    origins = (Origin(id="city-inventory", revision="2026-01"),)
+    schema = STREET_SCHEMA
 
-Custom configuration requires two declarations:
+    def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
+        with self.operation("resolve"):
+            rows = self.load_base_streets()
+            return rows.loc[rows["location_id"].isin(ids)].copy()
 
-- `LocationProvider[CustomConfig]` sets the type of `self.config`
-- `config_model = CustomConfig` selects runtime validation
+    def existing_ids(self, ids: list[str]) -> set[str]:
+        rows = self.load_base_streets()
+        return set(rows.loc[rows["location_id"].isin(ids), "location_id"])
+```
 
-Subclasses inherit both declarations unless you override them. The generic argument alone doesn’t select runtime validation. For local execution, pass settings through `resource_config` and fake subclasses through `resource_overrides`.
+## Resolve a batch
 
-A metric declares a provider input with `inputs={"places": LocationDependency(provider=Places.id)}` and receives a native `GeoDataFrame`. Public requests supply `{"provider": Places.id, "ids": ["place-a"]}` for that input. An empty ID list is valid; each supplied ID must be a nonempty string.
+Implement synchronous `resolve(self, ids: list[str]) -> gpd.GeoDataFrame` to return one complete row for each requested ID that exists in the dataset, reprojected to the declared CRS with exact column names and types. Lyra passes nonempty, deduplicated IDs, skips `resolve()` for empty selections, and validates every returned frame (including frames from test overrides).
 
-## Manage acquisition and cleanup
+Return **only the rows that exist** when some or all requested IDs are unknown. Lyra compares the returned `location_id` values against the requested IDs and raises `LocationProviderContractError` (from `lyra.contracts.errors`) listing the exact missing or extra IDs.
 
-Create clients in `setup()` and release them in `close()`, including clients created before setup fails. Declare `secret_names` and read resolved credentials from `self.secrets`. Wrap synchronous acquisition in `with self.operation("resolve"):` for resource logging.
+For real backend or service failures, let the underlying error propagate or raise `LocationAcquisitionError` (from `lyra.contracts.errors`) without embedding credentials. Lyra catches any exception raised inside `resolve()` (other than `ResourceConfigurationError`, also from `lyra.contracts.errors`) and wraps it in `LocationAcquisitionError` carrying all requested IDs and the node input name.
 
-Declare [resource dependencies](../resources/#compose-resources) as annotated attributes, such as `database: Annotated[DatabaseIO, Resource("city_db")]`. Register each dependency in `PluginDefinition.resources`. Subclasses inherit these attributes and may override their bindings.
+## Look up base membership
 
-Lyra initializes dependencies before the provider and shares one instance per registration within a session. During cleanup, Lyra closes the provider before its dependencies. Don’t close injected resources in the provider’s `close()` method.
+Implement synchronous `existing_ids(self, ids: list[str]) -> set[str]` on a custom provider when callers need to submit [interventions](../../use/spatial-inputs/#prepare-changes-for-a-catalog) (temporary record additions or removals for one run). Check the entire base dataset under the same provider scope as `resolve()`, return the subset of requested IDs that exist, and let acquisition errors propagate.
 
-Keep acquisition in managed resources and provider resolution. Location operations map source IDs to existing IDs under a fixed target provider. Their handlers don’t acquire data or consume table dependencies. Provider preparation must not invoke a graph. Metrics may acquire supporting tables through ordinary metric dependencies.
+Lyra requests all added and removed IDs in one call and verifies that every addition is absent and every removal exists before running calculations. `ParquetLocationProvider` and `PostGISLocationProvider` inherit `existing_ids()` automatically without creating temporary tables.
 
-Use the location records Lyra passes to your metric to calculate results for an intervention. If your metric reads the source file or database directly, it sees the original data.
+## Register, configure, and share resources
+
+Register each provider class in `PluginDefinition.resources` under a resource key. The resource key selects configuration and overrides; public requests and `LocationDependency(provider=...)` declarations use the provider’s public `id`:
+
+```python
+from lyra.sdk import PluginDefinition
+
+plugin = PluginDefinition(resources={"city_streets": CustomStreetProvider})
+```
+
+A provider-only plugin can omit `metrics` and `location_operations`. Across all enabled plugins, each public `provider` ID must resolve to one registered provider class.
+
+For custom configuration, declare both `LocationProvider[CustomConfig]` (for static typing of `self.config`) and `config_model = CustomConfig` (for runtime validation). Create clients in `setup()`, declare required secrets in `secret_names`, wrap reads in `with self.operation("resolve"):`, and release clients in `close()`.
+
+Declare shared [resource dependencies](../resources/#compose-resources) as annotated class attributes such as `database: Annotated[PostgresIO, Resource("city_db")]`. Within a session, Lyra initializes dependencies first, shares one instance per resource registration across providers and metrics, and closes providers before closing their dependencies. Don’t close injected dependencies inside your provider’s `close()` method.
+
+Always read spatial data inside metrics from the `GeoDataFrame` arguments Lyra passes in so scenario interventions take effect automatically.
 
 ## Define revision coverage
 
-A provider scope identifies a dataset and its revision through these values:
+A **provider scope** combines three values to identify a dataset, its schema, and its complete membership:
 
-- Public provider ID
-- Provider code revision
-- Origin identities
+- Public provider `id`
+- Provider `code_revision`
+- Declared `origins` (`(id, revision)` pairs)
 
-Together with `location_id`, the scope identifies a record’s geometry, attributes, and relationships. It also fixes the dataset’s complete membership. Equal IDs from different providers do not imply correspondence, and changing `DataFrame.attrs` cannot change scope.
+Lyra automatically reuses saved, validated provider records by `(provider_scope, location_id)` whenever every contributing `Origin` declares an immutable `revision` string, fetching only cache-missed IDs. Setting `Origin(id="...", revision=None)` disables cross-evaluation reuse so every evaluation repeats affected membership checks, reads, and downstream computations.
 
-Update an origin identity when its external contents change. Update the provider code revision or ID when changes affect its returned records or dataset membership. This includes changes to retrieval logic, transformations, or schemas.
-
-Resource settings and acquisition batches do not independently change record identity. If configuration affects output, represent that difference in the provider or origin identity.
-
-Declare an immutable revision for every origin to enable reuse across evaluations. With an omitted origin revision, each evaluation repeats affected membership checks, reads and computations. An omitted provider code revision gives the implementation a stable identity. Lyra validates structure without detecting undeclared reads or auditing content changes.
-
-Metrics declare `origins=(...)` for data they acquire directly. Sources consumed only through provider inputs or upstream outputs need no repeated direct declaration. Operations use their source and target provider scopes. These declarations participate in computation identity before cache lookup.
-
-Lyra captures the declared scope before acquisition or remote acceptance and rejects declarations that conflict with that scope. It retains written provider records indefinitely. Your provider must honor the captured scope even when no retained record exists; see [cache identity and reuse](../../concepts/graphs/#reuse-tables-across-executions).
-
-The [capability example](https://github.com/RodolfoFigueroa/lyra/blob/main/examples/location-plugin/location_plugin/capabilities.py) declares block and street providers with explicit implementation and origin revisions.
+Update `Origin.revision` when external source data changes, and update `code_revision` (or `id`) when retrieval logic, transformations, or schema rules change returned records or membership. See the [revision table in Revisions, interventions, and caching](../../concepts/caching-and-revisions/#keep-cached-results-current) for the full rule set, and [capabilities.py](https://github.com/RodolfoFigueroa/Lyra/blob/main/examples/location-plugin/location_plugin/capabilities.py) for an example with explicit revisions.
 
 ## Use managed Parquet and PostGIS providers
 
-Managed providers resolve exact IDs and execute Ibis filters against the same registered collection. Import `ParquetLocationProvider` and `PostGISLocationProvider` from `lyra.sdk`; neither requires a custom resolver. Registration exposes their query capability and schema without accessing external sources.
-
-The [managed provider declarations](https://github.com/RodolfoFigueroa/lyra/blob/main/examples/location-plugin/location_plugin/managed.py) include complete schemas for PostGIS blocks and Parquet trees. Use those declarations alongside the configuration rules below and the [target selection reference](../../reference/target-selection/).
+Import `ParquetLocationProvider` or `PostGISLocationProvider` from `lyra.sdk` when you want built-in exact-ID resolution, `existing_ids()`, and Ibis [target-selector queries](../../reference/target-selection/) without writing a custom `resolve()` method. See [managed.py](https://github.com/RodolfoFigueroa/Lyra/blob/main/examples/location-plugin/location_plugin/managed.py) for complete schemas alongside `target_selector` operations.
 
 ### Parquet file configuration
 
-Configure `ParquetLocationProvider` with a string `path` naming one local file. For a provider registered as `tree_source`, supply:
+Subclass `ParquetLocationProvider` with its `id`, `code_revision`, `origins`, and `schema`:
 
-```python {4}
-from lyra.sdk import ResourceConfig
+```python {4-8}
+from lyra.sdk import Origin, ParquetLocationProvider, ResourceConfig
 
+
+class Trees(ParquetLocationProvider):
+    id = "managed_trees"
+    code_revision = "1"
+    origins = (Origin(id="city-inventory", revision="2026"),)
+    schema = TREE_SCHEMA
+```
+
+Pass one local file path in `ResourceConfig` (or `[resources.tree_source.config]` in `lyra.toml`):
+
+```python {2}
 resource_config = {
     "tree_source": ResourceConfig(config={"path": "/data/trees.parquet"}),
 }
 ```
 
-Relative paths resolve from the executing process’s working directory. Lyra checks file availability when acquisition starts. The provider owns its embedded DuckDB backend and spatial support, including cleanup after failures.
+Relative paths resolve from the executing process’s working directory; directories, globs, multi-file collections, and remote URLs are rejected. GeoParquet files must match the schema’s CRS, while plain Parquet files with WKB geometry adopt the schema’s CRS.
 
-The path cannot identify:
-
-- A directory
-- A glob pattern
-- A collection of files
-- A remote URL
-
-Geometry decoding depends on the file format:
-
-| Format | CRS source |
-| --- | --- |
-| GeoParquet | File geometry metadata, which must agree with the registered schema |
-| Plain Parquet with WKB geometry | Registered schema |
-
-Acquisition fails for conflicting CRS metadata, incompatible encodings, or invalid record types. Empty and all-null columns retain their registered types. Prepare column names and computed attributes upstream, and reproject geometry before writing the file.
+`ParquetLocationProvider` keeps one embedded DuckDB backend with spatial support across evaluations in a session and disconnects it on session close. When a target selector runs against a catalog with interventions, the provider registers temporary Arrow views for additions and removals and unregisters them when that evaluation finishes, including after failures.
 
 ### PostGIS relation configuration
 
-A `PostGISLocationProvider` reads one existing PostgreSQL table, view, or materialized view. Declare the following fields alongside its identity, origins, and record schema:
+Subclass `PostGISLocationProvider` to read one existing PostgreSQL table, view, or materialized view through a shared [`PostgresIO` resource](../resources/#share-a-postgresql-backend):
 
-| Declaration | Purpose |
-| --- | --- |
-| `db_schema = "public"` | PostgreSQL namespace |
-| `table = "blocks"` | Existing relation name |
-| `database: Annotated[PostgresIO, Resource("city_db")]` | Dependency on the registered database resource |
+```python {6-13}
+from typing import Annotated
 
-Import `Annotated` from `typing`; import `PostgresIO` and `Resource` from `lyra.sdk`. Configure connections and credentials on the [shared database resource](../resources/#share-a-native-postgresql-backend).
+from lyra.sdk import Origin, PostGISLocationProvider, PostgresIO, Resource
 
-Expose every registered column through the relation. Use unique strings for location IDs and the declared CRS for geometry. For custom queries or transformations, define a view and use its name as `table`.
 
-Read access to the relation covers exact-ID lookups and base membership checks. It also covers selectors when the request leaves this catalog unchanged.
+class CityBlocks(PostGISLocationProvider):
+    database: Annotated[PostgresIO, Resource("city_db")]
+    id = "managed_blocks"
+    code_revision = "1"
+    origins = (Origin(id="city-inventory", revision="2026"),)
+    schema = BLOCK_SCHEMA
+    db_schema = "public"
+    table = "blocks"
+```
 
-If a selector queries a catalog with additions or removals, also grant the provider’s role `TEMPORARY` on the database. On the first such query, the provider loads added records and removal IDs into temporary tables. It reuses those tables for that catalog during the run. Evaluation cleanup drops each temporary table on the connection that created it, including after a partial load.
+Expose every declared column through the relation with unique string `location_id` values and geometry in the declared CRS (create a view when you need computed columns). Read privilege on the relation covers exact-ID resolution, membership checks, and target selectors without interventions.
 
-### Collection identity
+When a target selector queries a catalog with additions or removals, grant the database role `TEMPORARY` privilege on the database. On the first predicate query for that catalog, the provider loads additions and removals into `pg_temp` temporary tables using the borrowed connection, reuses them throughout the evaluation, and drops every temporary table on that same connection when the evaluation ends, including after partial loads or errors.
 
-Configuration locates the collection fixed by the [provider scope](#define-revision-coverage). That scope combines provider ID, code revision, and origin identities. Update origin identities when external contents change; update the provider revision or ID when acquisition changes affect output.
+## Example: separate provider and metric plugins
 
-Credentials and resource aliases do not define provider scope. Neither do query expressions or candidate IDs. Your acquisition code must honor the declared provider and origin identities.
+This standalone example (`location_example.py`) registers two in-memory `LocationProvider` classes in a provider plugin and consumes them from a separate metrics plugin using `city_blocks` and `city_streets` in `EPSG:32614`. Save these blocks as `location_example.py` and run `uv run python location_example.py`.
+
+First import the SDK and geometry libraries:
+
+```python title="location_example.py"
+from typing import Annotated
+
+import geopandas as gpd
+import pandas as pd
+import pandera.pandas as pa
+from pandera.engines.geopandas_engine import Geometry
+from pydantic import Field
+from shapely.geometry import LineString, box
+
+from lyra.runtime.local import LocalRunner
+from lyra.sdk import (
+    Dependency,
+    Input,
+    LocationDependency,
+    LocationProvider,
+    PluginDefinition,
+    metric,
+)
+```
+
+Define the in-memory records and a lookup helper that returns only the rows matching requested IDs:
+
+```python title="location_example.py" {18-24}
+RECORDS = {
+    "block": {"block-1": {"geometry": box(0, 0, 100, 100)}},
+    "street": {
+        "street-1": {
+            "parent_block_id": "block-1",
+            "length_m": 100.0,
+            "geometry": LineString([(0, 0), (100, 0)]),
+        },
+        "street-2": {
+            "parent_block_id": "block-1",
+            "length_m": 200.0,
+            "geometry": LineString([(0, 50), (200, 50)]),
+        },
+    },
+}
+
+
+def resolve_records(kind: str, ids: list[str]) -> gpd.GeoDataFrame:
+    rows = [
+        {"location_id": item_id, **RECORDS[kind][item_id]}
+        for item_id in ids
+        if item_id in RECORDS[kind]
+    ]
+    return gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:32614")
+```
+
+Declare the shared structural columns and strict provider schemas:
+
+```python title="location_example.py" {3-6,10-13}
+STRUCTURAL = {
+    "location_id": pa.Column(
+        str,
+        unique=True,
+        nullable=False,
+        checks=pa.Check.str_length(min_value=1),
+        description="Record identifier.",
+        metadata={"unit": None},
+    ),
+    "geometry": pa.Column(
+        Geometry(crs="EPSG:32614"),
+        nullable=False,
+        checks=pa.Check(lambda s: s.is_valid & ~s.is_empty, name="valid_geom"),
+        description="Projected geometry.",
+        metadata={"unit": None},
+    ),
+}
+```
+
+Extend `STRUCTURAL` for the street attributes and implement the two `LocationProvider` subclasses:
+
+```python title="location_example.py" {1-2}
+BLOCK_SCHEMA = pa.DataFrameSchema(STRUCTURAL, strict=True)
+STREET_SCHEMA = pa.DataFrameSchema(
+    STRUCTURAL
+    | {
+        "parent_block_id": pa.Column(
+            str, description="Parent block ID.", metadata={"unit": None}
+        ),
+        "length_m": pa.Column(
+            float, description="Street length.", metadata={"unit": "m"}
+        ),
+    },
+    strict=True,
+)
+```
+
+Implement `Blocks` and `Streets` wrapping `resolve_records()` inside `self.operation("resolve")`:
+
+```python title="location_example.py" {2-4,12-14}
+class Blocks(LocationProvider):
+    id = "city_blocks"
+    code_revision = "1"
+    schema = BLOCK_SCHEMA
+
+    def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
+        with self.operation("resolve"):
+            return resolve_records("block", ids)
+
+
+class Streets(LocationProvider):
+    id = "city_streets"
+    code_revision = "1"
+    schema = STREET_SCHEMA
+
+    def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
+        with self.operation("resolve"):
+            return resolve_records("street", ids)
+```
+
+Define the shared output schema for both metrics:
+
+```python title="location_example.py"
+LENGTH_OUTPUT = pa.DataFrameSchema(
+    {
+        "block_id": pa.Column(
+            "str",
+            description="Parent block identifier.",
+            metadata={"unit": None},
+        ),
+        "length_m": pa.Column(
+            "float64", description="Street length.", metadata={"unit": "m"}
+        ),
+    },
+    strict=True,
+)
+```
+
+Define the `street_lengths` producer metric:
+
+```python title="location_example.py" {5-6}
+@metric(
+    code_revision="1",
+    name="street_lengths",
+    description="Read lengths from selected streets.",
+    inputs={"location": LocationDependency(provider=Streets.id)},
+    outputs={"street_records": LENGTH_OUTPUT},
+)
+def street_lengths(
+    location: Annotated[
+        gpd.GeoDataFrame,
+        Field(description="Streets with parent_block_id and length_m."),
+    ],
+) -> pd.DataFrame:
+    return pd.DataFrame(location[["parent_block_id", "length_m"]]).rename(
+        columns={"parent_block_id": "block_id"}
+    )
+```
+
+Define `block_length_totals` consuming `street_lengths` with an explicit `.bind()` mapping:
+
+```python title="location_example.py" {8-10}
+@metric(
+    code_revision="1",
+    name="block_length_totals",
+    description="Sum street lengths for each selected block.",
+    inputs={
+        "blocks": LocationDependency(provider=Blocks.id),
+        "streets": LocationDependency(provider=Streets.id),
+        "records": Dependency(
+            "street_records", producer="street_lengths"
+        ).bind(location=Input("streets")),
+    },
+    outputs={"block_totals": LENGTH_OUTPUT},
+)
+def block_length_totals(
+    blocks: gpd.GeoDataFrame,
+    streets: gpd.GeoDataFrame,
+    records: pd.DataFrame,
+) -> pd.DataFrame:
+    del streets
+    totals = records.groupby("block_id")["length_m"].sum()
+    rows = [
+        {"block_id": key, "length_m": float(totals.get(key, 0.0))}
+        for key in blocks["location_id"]
+    ]
+    return pd.DataFrame(rows)
+```
+
+Register the providers and metrics in separate `PluginDefinition` objects and run them together in `LocalRunner`:
+
+```python title="location_example.py" {1-2,7-13}
+plugin = PluginDefinition(metrics=[street_lengths, block_length_totals])
+provider = PluginDefinition(resources={"blocks": Blocks, "streets": Streets})
+request = {
+    "blocks": {"provider": "city_blocks", "ids": ["block-1"]},
+    "streets": {"provider": "city_streets", "ids": ["street-1", "street-2"]},
+}
+runner = LocalRunner.from_definitions(
+    {"metrics": plugin, "geography": provider}
+)
+tables = runner.run("block_length_totals", inputs=request).tables
+assert tables["block_totals"].to_dict("records") == [
+    {"block_id": "block-1", "length_m": 300.0},
+]
+```
+
+To test a service-backed provider without external connections, pass a fake subclass in `resource_overrides={"streets": FakeStreets}`; see [Test a plugin](../testing/).

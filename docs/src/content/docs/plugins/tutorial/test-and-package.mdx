@@ -1,0 +1,217 @@
+---
+title: Test and package the plugin
+description: Inspect and test your graph without services, then export and hand off the completed plugin package.
+contentType: Tutorial
+sidebar: { label: "7. Test and package the plugin" }
+next: false
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import CodeExample from '../../../../components/CodeExample.astro';
+
+Audit what Lyra ran using `result.report`, test how your graph reports a provider failure using `resource_overrides`, export `create_plugin()` through the package entry point, and verify your plugin with the `lyra-plugin` CLI.
+
+<Steps>
+
+1. ## Inspect a run’s execution report
+
+   Update `run_tutorial.py` to print the saved [execution report](../../../concepts/provenance/) and declared dependencies for a block-to-street maintenance request:
+
+   ```python title="run_tutorial.py" {11-19}
+   from city_example.tutorial import create_plugin
+   from lyra.runtime.local import LocalRunner
+
+
+   def main():
+       plugin = create_plugin()
+       runner = LocalRunner.from_definitions({"city": plugin})
+       metric = "city_street_maintenance"
+       selection = {"provider": "city_blocks", "ids": ["block-1", "block-2"]}
+       result = runner.run(metric, inputs={"streets": selection})
+       report = result.report
+       print("job_id:", result.metadata.job_id)
+       print("input:", report.request.inputs["streets"])
+       for node in report.nodes:
+           print(node.use_id, node.node_id, node.outcome)
+           if node.operation is not None:
+               target = node.operation.target_scope.provider_id
+               print("  target:", target, node.operation.mapping)
+       print("inputs:", plugin.describe(metric).manifest.inputs)
+       return result
+
+
+   if __name__ == "__main__":
+       main()
+   ```
+
+   Run `uv run python run_tutorial.py` (or `uv run python -m city_example 7`, which prints the full report JSON to standard error). On a fresh store, output looks like this (your `job_id` and `use_id` values will differ):
+
+   ```text
+   job_id: 8322c8cc419d4c36a583baa669300ae7
+   input: provider='city_blocks' ids=['block-1', 'block-2']
+   4e2a4cbc75dd48de9e5aefd20e003588 city_blocks executed
+   80c64a5f790f4b0ab5db9c98c6222ea3 city_streets executed
+   5857b07d2e724bbd9e0825fee9dc553b city_streets_for_blocks executed
+     target: city_streets executed
+   4f28740843e547eea8ce2cbd84c8a936 city_street_lengths executed
+   56a67273616644bbaba74dc61e5447b8 city_street_conditions executed
+   91a72d6e3343428790d5f49bc4935f30 city_street_maintenance executed
+   inputs: {'lengths': Dependency(...), 'conditions': Dependency(...)}
+   ```
+
+   Each line lists a node’s `use_id`, registered name, and outcome (`executed` on a fresh store, or `reused` / `skipped` on a repeated run). `node.operation.mapping` prints `executed` because the callback ran to map blocks to street IDs; on a repeated run it prints `skipped` when Lyra reuses the saved correspondence. `plugin.describe(...)` inspects the static graph without loading data, showing `lengths` and `conditions` as table dependencies.
+
+   By default, `LocalRunner` saves completed tables, descriptions, and reports in `.lyra/results.sqlite3` inside your current working directory. Save `result.metadata.store_path` and `result.metadata.job_id` whenever you want to [reopen a local result](../../../use/results/#reopen-a-local-result) later. To inspect transient in-memory diagnostics after a failed local run, see [separate saved reports from transient diagnostics](../../../concepts/provenance/#separate-saved-reports-from-transient-diagnostics).
+
+1. ## Test the execution report and a provider failure
+
+   Append a report check to `tests/test_tutorial.py` confirming that `result.report` records the accepted block selection and root outcome:
+
+   ```python title="tests/test_tutorial.py" {15-18}
+   def test_report_preserves_block_selection(tmp_path):
+       runner = LocalRunner.from_definitions(
+           {"city": create_plugin()},
+           result_store_path=tmp_path / "results.sqlite3",
+       )
+       result = runner.run(
+           "city_street_maintenance",
+           inputs={
+               "streets": {
+                   "provider": "city_blocks",
+                   "ids": ["block-1", "block-2"],
+               }
+           },
+       )
+       report = result.report
+       assert report.job_id == result.metadata.job_id
+       assert report.request.inputs["streets"].ids == ["block-1", "block-2"]
+       assert report.root_node.outcome == "executed"
+   ```
+
+   Next, define a failing provider subclass in `tests/test_tutorial.py` to test how Lyra surfaces a data-loading error without contacting any external service:
+
+   ```python title="tests/test_tutorial.py"
+   from lyra.contracts.errors import LocationAcquisitionError
+   from lyra.runtime.execution import GraphExecutionError
+   from city_example.provider import CityStreetProvider
+
+
+   class FailingCityProvider(CityStreetProvider):
+       def resolve(self, ids):
+           raise ValueError("Fixture source is unavailable")
+   ```
+
+   Append a test that swaps in `FailingCityProvider` using `resource_overrides` and verifies the chained exception context:
+
+   ```python title="tests/test_tutorial.py" {5,17-21}
+   def test_acquisition_failure_identifies_the_root(tmp_path):
+       runner = LocalRunner.from_definitions(
+           {"city": create_plugin()},
+           result_store_path=tmp_path / "results.sqlite3",
+           resource_overrides={"city_streets": FailingCityProvider},
+       )
+       with pytest.raises(GraphExecutionError) as error:
+           runner.run(
+               "city_street_maintenance",
+               inputs={
+                   "streets": {
+                       "provider": "city_streets",
+                       "ids": ["street-1"],
+                   }
+               },
+           )
+       assert error.value.node == "city_street_maintenance"
+       assert error.value.path == ("city_street_maintenance",)
+       acquisition = error.value.__cause__
+       assert isinstance(acquisition, LocationAcquisitionError)
+       assert isinstance(acquisition.__cause__, ValueError)
+   ```
+
+   Run `uv run pytest tests/test_tutorial.py`. Both new tests run completely offline against bundled fixtures and local overrides. Read [Test a plugin](../../testing/) for additional testing patterns.
+
+1. ## Export your factory
+
+   :::caution[Git-tracked file]
+   Git tracks `city_example/__init__.py` in your Lyra checkout, and it initially exports the supplied reference plugin. Editing it switches the package to your `city_example/tutorial.py` factory. You can restore the reference export later with `git checkout city_example/__init__.py`.
+   :::
+
+   Replace `city_example/__init__.py` so the package exports your `create_plugin` factory:
+
+   ```python title="city_example/__init__.py"
+   """Public factory for the city plugin built in this tutorial."""
+
+   from city_example.tutorial import create_plugin
+
+   __all__ = ["create_plugin"]
+   ```
+
+   The existing `examples/city-plugin/pyproject.toml` already points Lyra’s plugin entry point at `city_example:create_plugin`:
+
+   <CodeExample path="examples/city-plugin/pyproject.toml" region="entry-point" lang="toml" />
+
+   Both `lyra-plugin` CLI commands and `LocalRunner(plugins=["lyra-city-example"])` now discover your `city_example.tutorial` factory automatically.
+
+1. ## Verify the exported entry point and inspect the package
+
+   Append a final test to `tests/test_tutorial.py` confirming that `city_example.create_plugin` points to your tutorial factory and runs the block-to-street request:
+
+   ```python title="tests/test_tutorial.py" {2,4,18-19}
+   def test_exported_factory_runs_the_authored_graph(tmp_path):
+       from city_example import create_plugin as exported_plugin
+
+       assert exported_plugin is create_plugin
+       runner = LocalRunner.from_definitions(
+           {"city": exported_plugin()},
+           result_store_path=tmp_path / "results.sqlite3",
+       )
+       table = runner.run(
+           "city_street_maintenance",
+           inputs={
+               "streets": {
+                   "provider": "city_blocks",
+                   "ids": ["block-1", "block-2"],
+               }
+           },
+       ).tables["maintenance"]
+       assert table.street_id.tolist() == ["street-1", "street-2", "street-3"]
+       assert table.maintenance_length_m.tolist() == [100.0, 0.0, 300.0]
+   ```
+
+   Run your full test suite, inspect the maintenance metric through the `lyra-plugin` CLI, and save the dependency graph to `graph.mmd`:
+
+   ```sh
+   uv run pytest
+   uv run lyra-plugin describe city_street_maintenance
+   uv run lyra-plugin diagram --detailed --output graph.mmd
+   ```
+
+   Confirm that `lyra-plugin describe` lists `city_example.tutorial` as the handler module. Neither inspection command opens provider data.
+
+   Hatch packages both your Python modules and `city_example/data/city.json` inside the `lyra-city-example` distribution:
+
+   <CodeExample path="examples/city-plugin/pyproject.toml" region="wheel" lang="toml" />
+
+   Because the data loader reads package resources, the installed wheel works from any working directory. Read [Package and inspect a plugin](../../packaging/) when starting a new plugin repository from scratch.
+
+1. ## Hand off a verification request
+
+   Share your tested code revision, expected values, and this known verification request with the operator deploying your plugin:
+
+   ```json {2-9}
+   {
+     "metric": "city_street_maintenance",
+     "inputs": {
+       "streets": {
+         "provider": "city_blocks",
+         "ids": ["block-1", "block-2"]
+       }
+     },
+     "parameters": {"condition_threshold": 50}
+   }
+   ```
+
+   The result contains three street rows with maintenance lengths of 100&nbsp;m, 0&nbsp;m, and 300&nbsp;m. Document the synthetic 0 to 100 score scale and the bundled dataset alongside this request so the operator can verify the deployment.
+
+</Steps>
+
+Next, [deploy Lyra](../../../operate/deployment/) with your plugin, [enable it in an existing deployment](../../../operate/plugins/), or run it through [local execution](../../../use/local-execution/), the [Python client](../../../use/python-client/), the [HTTP API](../../../use/rest-api/), or the [Model Context Protocol (MCP)](../../../use/mcp/). For standalone patterns, see [Write and register metrics](../../authoring/), [Resources and runtime context](../../resources/), and [resolve existing target records](../../location-operations/#resolve-existing-target-records).

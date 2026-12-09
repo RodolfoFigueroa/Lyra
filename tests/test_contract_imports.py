@@ -60,7 +60,6 @@ def test_contract_serialization_without_execution_dependencies() -> None:
         from lyra.contracts.config import InstalledPluginConfig
         from lyra.contracts.resources import ResourceConfig, SecretReference
         from lyra.contracts.errors import MetricResultError, ResourceConfigurationError
-        from lyra.contracts.geometry import PointGeometry, PolygonGeometry
         from lyra.contracts.locations import LocationSelection
         from lyra.contracts.revisions import ImplementationRevision
         from lyra.contracts.schema import (
@@ -88,14 +87,7 @@ def test_contract_serialization_without_execution_dependencies() -> None:
         schema = build_node_request_schema("probe", None, {"places": "Places"})
         subschema_validator(schema, schema).validate({"places": selection.model_dump()})
         assert CLIENT_SCHEMA_VERSION == 4
-        assert PointGeometry(type="Point", coordinates=[1, 2]).model_dump() == {
-            "type": "Point", "coordinates": [1.0, 2.0]
-        }
         invalid = [
-            (PointGeometry, {"type": "Point", "coordinates": [1, float("inf")]}),
-            (PolygonGeometry, {"type": "Polygon", "coordinates": [
-                [[0, 0], [1, 0], [1, 1], [0, 1]]
-            ]}),
             (LocationSelection, {**selection.model_dump(), "ids": [1]}),
             (LocationSelection, {**selection.model_dump(), "extra": True}),
         ]

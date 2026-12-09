@@ -1,4 +1,4 @@
-"""Register the complete city graph with explicit or canonical location selection."""
+"""Register the complete city graph with canonical block-to-street routing."""
 
 import json
 
@@ -16,33 +16,30 @@ from city_example.schemas import BLOCKS, STREETS
 from lyra.sdk import LocationDependency, PluginDefinition, location_operation
 
 
-def build_plugin(*, canonical: bool) -> PluginDefinition:
-    """Build a complete graph for the explicit or canonical tutorial checkpoint.
+# docs:start selector
+@location_operation(
+    code_revision="1",
+    name="city_streets_for_blocks",
+    canonical=True,
+    description="Select each street belonging to any supplied block once.",
+    inputs={"blocks": LocationDependency(provider=BLOCKS)},
+    target_provider=STREETS,
+)
+def streets_for_blocks(blocks: gpd.GeoDataFrame) -> dict[str, tuple[str, ...]]:
+    """Return each block's street IDs for target resolution."""
+    return {
+        identifier: tuple(entry["id"] for entry in json.loads(records))
+        for identifier, records in zip(
+            blocks.location_id, blocks.street_records, strict=True
+        )
+    }
 
-    Returns:
-        Registered metrics, selector, and one managed location provider.
-    """
 
-    # docs:start selector
-    @location_operation(
-        code_revision="1",
-        name="city_streets_for_blocks",
-        canonical=canonical,
-        description="Select each street belonging to any supplied block once.",
-        inputs={"blocks": LocationDependency(provider=BLOCKS)},
-        target_provider=STREETS,
-    )
-    def streets_for_blocks(blocks: gpd.GeoDataFrame) -> dict[str, tuple[str, ...]]:
-        """Return each block's street IDs for managed target acquisition."""
-        return {
-            identifier: tuple(entry["id"] for entry in json.loads(records))
-            for identifier, records in zip(
-                blocks.location_id, blocks.street_records, strict=True
-            )
-        }
+# docs:end selector
 
-    # docs:end selector
 
+def create_plugin() -> PluginDefinition:
+    """Return the complete plugin with canonical block-to-street routing."""
     return PluginDefinition(
         metrics=[
             street_lengths,
@@ -57,8 +54,3 @@ def build_plugin(*, canonical: bool) -> PluginDefinition:
             "city_blocks": CityBlockProvider,
         },
     )
-
-
-def create_plugin() -> PluginDefinition:
-    """Return the complete plugin with canonical block-to-street selection."""
-    return build_plugin(canonical=True)

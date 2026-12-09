@@ -51,7 +51,7 @@ Lyra rejects explicit JSON null sections and unknown envelope fields. Values ins
 
 Each selection contains `provider` and `ids`. Every ID must be a nonempty string; the list may be empty. Omit inputs declared with `LocationDependency(operation=...)`; Lyra computes those inputs.
 
-Opt an operation into automatic routing with `canonical=True`. It has one provider source and one provider target. Optional typed parameters use the operation’s defaults or fixed bindings; they do not inherit matching metric parameters.
+Opt an operation into automatic routing with `canonical=True`. It has one provider source and one provider target. Optional typed parameters must declare defaults on every field; canonical operations never inherit matching metric parameters.
 
 Write an ID-only operation callback with one positional source GeoDataFrame. With `target_selector`, both callbacks receive two positional arguments:
 
@@ -98,7 +98,7 @@ Resources manage access and cleanup; their registrations don’t identify extern
 
 A declared origin revision identifies immutable contents. An omitted origin revision makes each evaluation read the source again. An omitted provider code revision gives the implementation a stable identity. Resource aliases and descriptions do not independently change identity. Represent output-affecting configuration in the consuming provider or origin identity. Lyra does not inspect handler code or queries to find undeclared dependencies.
 
-Lyra captures provider scopes before acquisition or remote acceptance and rejects declarations that conflict with those scopes. It retains written values indefinitely. Your acquisition code must honor the captured scope even without a retained value, including with caching off.
+Lyra captures provider scopes before acquisition or remote acceptance and rejects declarations that conflict with those scopes. It keeps written values indefinitely. Your acquisition code must honor the captured scope even when no saved value exists.
 
 Reuse depends on effective parameters and [computation identities](authoring.md#reuse-validated-invocation-results). Reordering location selections or source-to-target pairs doesn’t change their identity.
 
@@ -118,7 +118,7 @@ Keep the addresses in `.metadata` to [reopen reports and results](authoring.md#p
 
 Read `report.request` for complete normalized caller selections and effective root parameters, including defaults and nulls. Derived inputs and selected routes remain in the resolved graph.
 
-Read `report.request.interventions` for all accepted changes, including additions outside the selection. To inspect the records the calculation selected, read its [retained location inputs](authoring.md#inspect-retained-location-inputs).
+Read `report.request.interventions` for all accepted changes, including additions outside the selection. To inspect the records the calculation selected, read its [saved location inputs](authoring.md#inspect-saved-location-inputs).
 
 A resolved use combines a definition with particular inputs and effective parameters. `report.nodes` contains one summary per use; several consumers of the same use share its summary. Two uses of one definition can have different `use_id` values. These IDs are local to the report, and `root_use_id` identifies the root.
 
@@ -179,11 +179,11 @@ Use MCP `lyra_get_metric_dependencies` to inspect a public metric’s direct dep
 
 The tool includes declared operation dependencies. It excludes possible canonical routes because those routes are not calculation dependencies. You don’t need this tool for routine execution or successful result interpretation.
 
-Use the contracts above to adapt your calculation without a Lyra checkout or live service. To exercise the client locally, follow [Run the location examples](https://github.com/RodolfoFigueroa/lyra/blob/main/examples/location-plugin/USAGE.md), which uses an in-process fake transport.
+Use the contracts above to adapt your calculation without a Lyra checkout or live service. To exercise the client locally, follow [Run the location examples](https://github.com/RodolfoFigueroa/Lyra/blob/main/examples/location-plugin/USAGE.md), which uses an in-process fake transport.
 
 ## Deployment compatibility
 
-API and workers use the same live definitions to prepare requests. Both processes import enabled distributions through their entry-point factories, so every plugin dependency must work in both. Keep loading and request preparation free of external input/output (I/O).
+API and workers use the same registered plugin definitions to prepare requests. Both processes import enabled distributions through their entry-point factories, so every plugin dependency must work in both. Keep loading and request preparation free of external I/O.
 
 The API records the accepted plan when it queues a job.
 

@@ -4,7 +4,6 @@ import pytest
 from pydantic import ValidationError
 from shapely.geometry import shape
 
-from lyra.contracts.geometry import Feature
 from lyra.contracts.locations import LocationSelection
 from test_support.location_helpers import scoped_payload, stored_locations
 from tests.geometry_fixtures import GEOMETRIES, station_collection
@@ -76,28 +75,3 @@ def test_selection_requires_scope_and_ids(field: str) -> None:
     del payload[field]
     with pytest.raises(ValidationError):
         LocationSelection.model_validate(payload)
-
-
-@pytest.mark.parametrize(
-    "geometry",
-    [
-        {"type": "GeometryCollection", "geometries": []},
-        {"type": "Point", "coordinates": [[1, 2]]},
-        {"type": "LineString", "coordinates": [1, 2]},
-        {"type": "MultiLineString", "coordinates": [[1, 2]]},
-        {"type": "Point", "coordinates": ["invalid", 2]},
-        {"type": "Point", "coordinates": [1]},
-        {"type": "MultiPoint", "coordinates": [[1]]},
-        {"type": "LineString", "coordinates": [[1, 2]]},
-        {"type": "LineString", "coordinates": [[1], [2]]},
-        {"type": "MultiLineString", "coordinates": [[[1, 2]]]},
-        {"type": "MultiLineString", "coordinates": [[[1], [2]]]},
-    ],
-)
-def test_geometry_rejects_unsupported_types_and_structure(
-    geometry: dict[str, Any],
-) -> None:
-    payload = station_collection(["Point"])
-    payload["features"][0]["geometry"] = geometry
-    with pytest.raises(ValidationError):
-        Feature.model_validate(payload["features"][0] | {"geometry": geometry})

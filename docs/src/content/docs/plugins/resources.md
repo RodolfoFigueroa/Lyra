@@ -1,39 +1,40 @@
 ---
-title: Define data resources
-description: Manage file or service access through named resources with configuration and cleanup.
+title: Resources and runtime context
+description: Share file or database clients across a session with BaseIO and PostgresIO, and use RunContext for logging, scratch files, and progress.
 contentType: How-to
-contentPlan: plugins/resources
-sidebar: { label: "Define Data Resources" }
+sidebar: { label: "Resources and runtime context" }
 ---
 
-Use a resource to share data access and its lifecycle across nodes. The example below uses a local Parquet file; service-specific acquisition belongs in the resource implementation.
+Use a `BaseIO` resource to share configured file readers, service clients, and credentials across nodes within a session, and accept `context: RunContext` in metric functions for structured logging, scratch storage, and progress updates.
 
 ## Define an I/O resource
 
-Define an input/output (I/O) resource to reuse file or service access across nodes. This example reads a Parquet file into a DataFrame. Your plugin environment needs pandas and a Parquet reader supported by pandas.
+Define an input/output (I/O) resource subclassing `BaseIO` to encapsulate external data access. This example (`resource_example.py`) reads a local Parquet file into a `DataFrame` (requiring `pandas` and a Parquet engine such as `pyarrow`).
 
-Create the example’s input file in a directory you control before running its metric:
+First import the SDK types for `resource_example.py`:
 
 ```python title="resource_example.py"
 from pathlib import Path
-import pandas as pd
+from typing import Annotated
 
-source_directory = Path("example-data")
-source_directory.mkdir(exist_ok=True)
-pd.DataFrame({"value": [20.0, 80.0, 40.0]}).to_parquet(
-    source_directory / "observations.parquet",
-    index=False,
+import pandas as pd
+import pandera.pandas as pa
+
+from lyra.runtime.local import LocalRunner
+from lyra.sdk import (
+    BaseIO,
+    IOConfig,
+    Origin,
+    PluginDefinition,
+    Resource,
+    ResourceConfig,
+    metric,
 )
 ```
 
-Use the absolute path of `example-data` as the resource’s configured directory. This fixture contains every column the output declaration below requires.
+Declare the resource settings model and `DataFrameIO`, wrapping the complete read inside `with self.operation("read_parquet"):`:
 
-Declare the file settings and wrap the complete read in `operation()`:
-
-```python title="resource_example.py" {8-9,12-13}
-from lyra.sdk import BaseIO, IOConfig
-
-
+```python title="resource_example.py" {5-6,9-10}
 class FileSettings(IOConfig):
     directory: Path
 
@@ -46,13 +47,11 @@ class DataFrameIO(BaseIO[FileSettings]):
             return pd.read_parquet(self.config.directory / name)
 ```
 
-A resource method may return any Python value, including a DataFrame. Finish reading and decoding inside the operation block. Lyra records the duration and outcome without serializing the result.
+Finish reading and decoding inside the `self.operation(...)` block so Lyra records the operation’s duration and outcome without serializing the return value. For custom settings, declare both `BaseIO[FileSettings]` (for static typing of `self.config`) and `config_model = FileSettings` (for runtime validation); omit both when a resource needs no configuration.
 
-Declare the Parquet file’s output schema before registering the metric. This example expects one `float64` column containing demonstration values without a measurement unit:
+Next declare the output schema for `observations`:
 
-```python title="resource_example.py" {8}
-import pandera.pandas as pa
-
+```python title="resource_example.py"
 observation_schema = pa.DataFrameSchema(
     {
         "value": pa.Column(
@@ -65,14 +64,9 @@ observation_schema = pa.DataFrameSchema(
 )
 ```
 
-Request `shared_files` in the metric, then register the metric and resource class. Declare the file as a direct [origin](../location-providers/#define-revision-coverage) because the metric reads it itself:
+Bind `shared_files` in `@metric`, declare the file as a direct `Origin` because the metric reads it directly, and register both in `PluginDefinition`:
 
-```python title="resource_example.py" {9,14,21}
-from typing import Annotated
-
-from lyra.sdk import Origin, PluginDefinition, Resource, metric
-
-
+```python title="resource_example.py" {4,9,16}
 @metric(
     code_revision="1",
     name="observations",
@@ -92,22 +86,46 @@ plugin = PluginDefinition(
 )
 ```
 
-Set the directory in `lyra.toml`. The configuration name must match the name in `Resource("shared_files")`:
+Keep file writes out of module import scope so inspecting or importing your plugin has no filesystem side effects. Add a helper to create the sample Parquet file and run `observations` through `LocalRunner.from_definitions()`:
+
+```python title="resource_example.py" {12-17}
+def write_sample_data(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"value": [20.0, 80.0, 40.0]}).to_parquet(
+        directory / "observations.parquet", index=False
+    )
+    return directory
+
+
+def main() -> pd.DataFrame:
+    data_dir = write_sample_data(Path("example-data").resolve())
+    runner = LocalRunner.from_definitions(
+        {"example": plugin},
+        resource_config={
+            "shared_files": ResourceConfig(config={"directory": str(data_dir)})
+        },
+    )
+    tables = runner.run("observations").tables
+    print(tables["observations"])
+    return tables["observations"]
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Run `uv run python resource_example.py` to generate `example-data/observations.parquet` and print the three observation rows. For server deployments, configure the same registration name in `lyra.toml` using TOML, pointing `directory` at your mounted `example-data` folder:
 
 ```toml
 [resources.shared_files.config]
-directory = "/data"
+directory = "/path/to/example-data"
 ```
 
-Change the origin revision when the file’s contents change. If your metric receives data only through provider inputs or upstream outputs, omit direct origins. Operations compute from their allowed inputs without resource or origin bindings.
-
-Use plain `BaseIO` when your resource needs no settings. Its empty `IOConfig` rejects unexpected fields.
-
-For custom settings, declare both `BaseIO[FileSettings]` and `config_model = FileSettings`. The generic argument types `self.config`; `config_model` selects runtime validation. Subclasses inherit both unless you override them.
+Update `Origin.revision` whenever the file’s contents change. Don’t repeat direct origins on metrics that receive data only through location providers or upstream metric outputs.
 
 ## Compose resources
 
-Declare a dependency as an annotated instance attribute to use another resource’s configured instance. In this example, `ObservationAccess` uses the file reader, and `RegionalObservationAccess` inherits that dependency:
+Declare a dependency on another resource as an annotated class attribute. Here `ObservationAccess` depends on `shared_files`, and `RegionalObservationAccess` inherits that dependency:
 
 ```python title="resource_example.py" {2,8}
 class ObservationAccess(BaseIO):
@@ -121,39 +139,31 @@ class RegionalObservationAccess(ObservationAccess):
     pass
 ```
 
-Register `RegionalObservationAccess` and `DataFrameIO` in `PluginDefinition.resources`. To use a different reader, override the inherited `files` annotation with that reader’s registration name.
+Register every resource and dependency class in `PluginDefinition.resources`. Override an inherited attribute’s annotation on a subclass if you want it to bind to a different registered resource name.
 
-Before constructing resources or reading credentials, Lyra checks dependency declarations for:
+Before constructing any resource or reading credentials, Lyra validates the resource graph for missing registrations, incompatible types, and dependency cycles. If two plugins share a resource name, they must register the exact same class under that name.
 
-- Missing registrations
-- Incompatible resource types
-- Dependency cycles
+Within one `EvaluationSession` (or one single-run execution), Lyra calls `setup()` once on first use, injects initialized dependencies before calling the dependent’s `setup()`, and shares that instance across all evaluations until the session closes. Keep long-lived connections or read-only indexes on the resource, and keep request-specific state inside individual evaluations.
 
-Constructors receive only configuration and secrets. Lyra initializes dependencies and injects them into the declared attributes before calling `setup()`.
+When a session exits (or if a `setup()` call fails), Lyra attempts to close every acquired resource in reverse acquisition order so injected dependencies remain open while dependent resources close:
 
-If plugins share a resource name, register the same class under that name. Within each session, Lyra shares one instance per registration across direct requests and dependencies. Register the class under different names when you need separate instances.
-
-Lyra calls `setup()` on first use and reuses the instance across evaluations until session close. A setup failure closes the session. The resource may retain a connection or an index over fixed data. Keep transactions and request-specific state within the evaluation.
-
-Lyra closes resources in reverse acquisition order, including after partial setup failures. Injected dependencies remain available during your resource’s `close()` method. Lyra closes them afterward.
-
-Lyra attempts every close. If setup or evaluation failed, Lyra adds a note to that exception for each resource that failed to close. Otherwise, session close raises the original cleanup exception or an `ExceptionGroup` for multiple failures. Each exception names its resource in a note.
+- If setup or evaluation already raised an exception, Lyra attaches each cleanup error to that exception via `add_note()`.
+- If cleanup fails without a prior error, a single failure propagates with a note naming the resource, and multiple failures raise a `BaseExceptionGroup`.
 
 ## Manage resource clients and credentials
 
-Override lifecycle methods when your resource needs a service client:
+Override `setup()` and `close()` when a resource manages network clients or credentials:
 
-- Use `setup()` to create and authenticate clients.
-- Use `close()` to release clients, including any client created before `setup()` failed.
-- Declare required secret names with `secret_names = ("token",)` and read their values from `self.secrets["token"]`.
+- Declare required secret keys in `secret_names = ("token",)` and read resolved values from `self.secrets["token"]`.
+- Create and authenticate clients inside `setup()`, never at module import time or inside `__init__()`.
+- Release every client in `close()`, including partial state created before `setup()` raised an error.
+- Wrap complete reads and downloads (including response consumption) in `with self.operation("..."):` and set timeouts on your client.
 
-Keep imports, registration, and live inspection free of service calls and credential reads. Ask your deployment operator to [configure resource credentials](../../operate/configuration/#configure-plugin-resources) before running the metric.
+Ask your deployment operator to configure matching `[resources.<name>.secrets]` entries in [Configure Lyra, resources, and storage](../../operate/configuration/#configure-plugin-resources).
 
-For local file reads, wrap `path.read_bytes()` in `with self.operation("read_bytes"):`. For downloads, consume the complete response inside the block and configure timeouts on the service client.
+## Share a PostgreSQL backend
 
-## Share a native PostgreSQL backend
-
-Register `PostgresIO` to share one native Ibis PostgreSQL backend during an execution. This resource declares a dependency on the `city_db` registration:
+Register `PostgresIO` (imported from `lyra.sdk`) to share one lazily connected Ibis PostgreSQL backend across providers, resources, and metrics in a session:
 
 ```python {6,9-11}
 from typing import Annotated
@@ -164,12 +174,12 @@ class CityAccess(BaseIO):
     database: Annotated[PostgresIO, Resource("city_db")]
 
 
-plugin = PluginDefinition(resources={"city_db": PostgresIO, "city_access": CityAccess})
+plugin = PluginDefinition(
+    resources={"city_db": PostgresIO, "city_access": CityAccess}
+)
 ```
 
-Providers use the same class annotation. Metrics use it on their resource argument.
-
-Configure the database registration with connection settings and a password secret reference. This configuration uses the default PostgreSQL port:
+Configure the database connection settings and password secret reference (the default PostgreSQL port is `5432`):
 
 ```python {10}
 from lyra.sdk import ResourceConfig, SecretReference
@@ -186,8 +196,41 @@ resource_config = {
 }
 ```
 
-A `PostgresIO` subclass can add domain query methods using `with self.borrow() as backend:`. Metrics can request that subclass and call its methods. Each acquiring provider or metric must declare its own [origins](../location-providers/#declare-a-provider), including reads delegated through resources.
+Borrow the backend exclusively for each query and finish consuming rows before exiting the `with` block:
 
-Lyra initializes the backend when acquisition needs it. The owning `PostgresIO` disconnects during cleanup, including after partial setup failures. Providers borrow that backend and must not close it.
+- In a **`PostgresIO` subclass**: use `with self.borrow() as backend:` inside your domain query methods.
+- In a **dependent resource or provider**: use `with self.database.borrow() as backend:`.
 
-Dependent resources use `with self.database.borrow() as backend:`. Keep each query, cursor and result read inside the borrow. Nested borrows on the same thread use the same connection, and other branches can borrow it after the outer block exits.
+Nested borrows on the same thread reuse the same connection, while concurrent metric threads wait until the outer borrow exits. If an error occurs inside `borrow()`, `PostgresIO` retires the connection after evaluation cleanup and reconnects cleanly for the next evaluation. Don’t call `close()` or `disconnect()` on a borrowed `PostgresIO` instance, and declare direct `origins` on every metric or provider that reads through it.
+
+## Use runtime context
+
+Add `context: RunContext` (imported from `lyra.sdk`) to a metric function signature to access per-run services:
+
+| Attribute or method | Purpose |
+| --- | --- |
+| `context.job_id` | Identifies the current local run or server job |
+| `context.node` | Names the executing metric node |
+| `context.logger` | Logs diagnostics with `job_id` and `node` attached in worker logs |
+| `context.temp_dir` | Provides a scratch directory for temporary files |
+| `context.report_progress(...)` | Sends throttled progress updates while a job runs |
+
+### Log diagnostics and use scratch storage
+
+Call standard Python logging methods on `context.logger` (such as `context.logger.info("Processed %d streets", len(streets))`). Use `context.temp_dir` for intermediate scratch files, and return in-memory `DataFrame` or `GeoDataFrame` outputs rather than returning paths into `temp_dir`. `LocalRunner` cleans up its temporary scratch directory before returning; on servers, operators manage `worker.temp_dir` cleanup.
+
+### Report progress
+
+Call `context.report_progress(...)` to emit optional progress updates during long calculations:
+
+```python
+context.report_progress(
+    stage="areas",
+    current=10,
+    total=100,
+    unit="areas",
+    message="Processed the first 10 areas.",
+)
+```
+
+`current` must be finite and nonnegative; when supplied, `total` must be finite, positive, and greater than or equal to `current`. Lyra throttles frequent updates using `jobs.progress_min_interval_ms` (default 1000&nbsp;ms), ignores progress persistence errors so calculations keep running, and treats `unit` as a display label separate from output column units.

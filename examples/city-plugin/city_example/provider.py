@@ -25,12 +25,12 @@ class CityStreetProvider(LocationProvider):
         """Read the bundle only when street records are needed.
 
         Raises:
-            LocationAcquisitionError: If the bundle has a different declared revision.
+            LocationAcquisitionError: If the bundle revision does not match.
         """
         city = load_city()
         if city.revision != CITY_ORIGIN.revision:
-            message = "The bundled city revision differs from its declared origin"
-            raise LocationAcquisitionError(message)
+            msg = "The bundled city revision differs from its declared origin"
+            raise LocationAcquisitionError(msg)
         self.frame = street_frame(city)
 
     @override
@@ -40,13 +40,17 @@ class CityStreetProvider(LocationProvider):
 
     @override
     def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
-        """Return selected streets for automatic exact-membership validation."""
+        """Return selected streets for exact-membership validation."""
         with self.operation("resolve"):
             return self.frame.loc[self.frame.location_id.isin(ids)].copy()
 
 
+# docs:end provider
+
+
+# docs:start block_provider
 class CityBlockProvider(LocationProvider):
-    """Expose block boundaries and complete declared street relationships."""
+    """Expose block boundaries and declared street relationships."""
 
     id = BLOCKS
     code_revision = "1"
@@ -58,19 +62,19 @@ class CityBlockProvider(LocationProvider):
         """Read the bundle only when block records are needed.
 
         Raises:
-            LocationAcquisitionError: If the bundle has a different declared revision.
+            LocationAcquisitionError: If the bundle revision does not match.
         """
         city = load_city()
         if city.revision != CITY_ORIGIN.revision:
-            message = "The bundled city revision differs from its declared origin"
-            raise LocationAcquisitionError(message)
+            msg = "The bundled city revision differs from its declared origin"
+            raise LocationAcquisitionError(msg)
         self.frame = block_frame(city)
 
     @override
     def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
-        """Return selected blocks with their fixed relationship attributes."""
+        """Return selected blocks with their street and allocation JSON."""
         with self.operation("resolve"):
             return self.frame.loc[self.frame.location_id.isin(ids)].copy()
 
 
-# docs:end provider
+# docs:end block_provider

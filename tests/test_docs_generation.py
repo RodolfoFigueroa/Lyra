@@ -228,16 +228,64 @@ def test_generated_mcp_schemas_and_annotations_match_advertised_tools(
         for field in ("inputSchema", "outputSchema", "annotations"):
             assert tool[field] == live[field]
 
-    # Readers of the Markdown schemas must get the same wire contracts as JSON
-    # consumers, including both wrapped inspection and direct object responses.
+    # Markdown tables summarize advertised fields and union variants without
+    # duplicating raw JSON Schemas; full wire contracts live in mcp-tools.json.
     markdown = (tmp_path / "reference/mcp.md").read_text()
-    embedded = [
-        json.loads(source)
-        for source in re.findall(r"```json\n(.*?)\n```", markdown, re.DOTALL)
-    ]
-    expected = [
-        tool[field]
-        for tool in generated["tools"]
-        for field in ("inputSchema", "outputSchema")
-    ]
-    assert embedded == expected
+    assert "```json" not in markdown
+    assert "(../../../mcp-tools.json)" in markdown
+    sections = dict(
+        re.findall(
+            r"^## `([^`]+)`\n(.*?)(?=^## `|\Z)",
+            markdown,
+            re.MULTILINE | re.DOTALL,
+        )
+    )
+    assert set(sections) == set(advertised)
+    for tool in generated["tools"]:
+        section = sections[tool["name"]]
+        for field in tool["inputSchema"].get("properties", {}):
+            assert f"| `{field}` |" in section
+        out_props = tool["outputSchema"].get("properties", {})
+        if list(out_props) == ["result"]:
+            for variant in (
+                out_props["result"].get("anyOf")
+                or out_props["result"].get("oneOf")
+                or []
+            ):
+                variant_name = variant["$ref"].rsplit("/", 1)[-1]
+                assert f"**Variant: `{variant_name}`**" in section
+        else:
+            for field in out_props:
+                assert f"| `{field}` |" in section
+    for nested_variant in (
+        "TargetInspection",
+        "ResultDescription",
+        "NamedJobDescription",
+        "ExecutionReport",
+        "NamedExecutionReport",
+    ):
+        assert f"`{nested_variant}`" in markdown
+
+
+def test_generated_http_config_and_cli_contracts(tmp_path: Path) -> None:
+    docs.generate_contracts(tmp_path / "reference", tmp_path / "public")
+    http_md = (tmp_path / "reference/http.md").read_text()
+    assert "`application/vnd.apache.arrow.stream`" in http_md
+    assert (
+        "| 200 | Successful Response | `application/json` | `TerminalResultOutput` |"
+        in http_md
+    )
+    assert (
+        "| 202 | Job is queued or running. | `application/json` "
+        "| `ActiveResultOutput` |" in http_md
+    )
+    assert "invalid_target_selection" in http_md
+
+    config_md = (tmp_path / "reference/configuration.md").read_text()
+    assert "| `schema_version` | `integer` | yes | — | const=8 |" in config_md
+    assert "| `resources.<name>.config` |" in config_md
+    assert "### `" not in config_md
+
+    cli_md = (tmp_path / "reference/cli.md").read_text()
+    assert "### `python -m lyra.server.main`" in cli_md
+    assert "### `python -m lyra.server.worker_launcher`" in cli_md

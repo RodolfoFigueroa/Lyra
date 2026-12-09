@@ -6,6 +6,6 @@ By default, `CITY_PLUGIN_SOURCE=../city-plugin` selects the city project in this
 
 Choose the guide for your next task:
 
-- [Configure plugin resources](../../docs/src/content/docs/operate/resources.md)
+- [Configure plugin resources](../../docs/src/content/docs/operate/configuration.md)
 - [Run a local plugin server](../../docs/src/content/docs/plugins/development.mdx)
 - [Update a running deployment](../../docs/src/content/docs/operate/updates.mdx)

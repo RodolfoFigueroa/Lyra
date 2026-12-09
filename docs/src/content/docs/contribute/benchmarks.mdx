@@ -1,0 +1,130 @@
+---
+title: Run and compare performance benchmarks
+description: Run Airspeed Velocity (ASV) benchmarks locally, compare commits, interpret measurement boundaries, and inspect CI reports.
+contentType: How-to
+sidebar: { label: "Run and compare performance benchmarks" }
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+Use [Airspeed Velocity (ASV)](https://asv.readthedocs.io/en/stable/) to measure Lyra’s execution time, peak memory, and storage or output sizes from a local repository checkout. Run benchmarks locally, compare commits, interpret measurement boundaries, and inspect CI reports.
+
+## Prepare your environment
+
+Install locked dependencies and register your machine with ASV before taking measurements. Run both commands from the repository root:
+
+```sh
+uv sync --frozen
+uv run asv machine --yes
+```
+
+Run benchmarks on an idle machine without concurrent tests or builds. Keep Python, dependencies, hardware, and thread settings consistent across comparisons. CI pins `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, and `MKL_NUM_THREADS` to `1`.
+
+## Run benchmarks locally
+
+Run the full suite or a filtered subset against your current environment without writing to `.asv/`. To measure all benchmarks and print per-case durations, run:
+
+```sh
+uv run asv run -E existing --dry-run --durations all
+```
+
+`--dry-run` measures your current working tree without saving results. The duration report includes fixture setup, which prepares each benchmark’s inputs and state before timed execution begins.
+
+To measure a subset during development, pass a regular expression to `--bench` and replace `benchmark_pattern` with the module, suite, or case pattern you want to target:
+
+```sh
+uv run asv run -E existing --dry-run --durations all \
+  --bench 'benchmark_pattern'
+```
+
+Reusable selector patterns for common benchmark subsets live in `benchmarks/profiles.py`, so you can pass a profile constant to `--bench` instead of writing a regular expression by hand.
+
+To confirm that benchmarks execute without waiting for calibration, add `--quick --dry-run`:
+
+```sh
+uv run asv run -E existing --quick --dry-run \
+  --bench 'benchmark_pattern'
+```
+
+Use `--quick` only for execution checks. Run normal calibrated passes for performance comparisons so ASV calibrates and repeats each measurement.
+
+## Save and compare commits
+
+Record calibrated samples from clean checkouts on the same machine, then compare commit hashes or inspect saved history in a local dashboard. Use `--dry-run` for uncommitted edits.
+
+<Steps>
+
+1. Check out the base commit with a clean working tree, sync locked dependencies, and record measurements with raw samples:
+
+   ```sh
+   uv sync --frozen
+   uv run asv run -E existing \
+     --set-commit-hash "$(git rev-parse HEAD)" --record-samples
+   ```
+
+   Repeat runs to estimate variability. Replace `--record-samples` with `--append-samples` on subsequent runs for the same commit so ASV combines the samples.
+
+2. Check out the changed commit, run `uv sync --frozen`, and run the same measurement command on the same machine.
+
+3. Compare the two saved runs by replacing `base_commit_sha` and `changed_commit_sha` with their commit hashes:
+
+   ```sh
+   uv run asv compare base_commit_sha changed_commit_sha
+   ```
+
+4. Generate and preview the browser dashboard when you want to inspect trends across saved commits:
+
+   ```sh
+   uv run asv publish
+   uv run asv preview
+   ```
+
+</Steps>
+
+ASV stores results and generated reports under `.asv/`, grouped by machine identifier. Local and CI runs maintain separate histories. If you export samples from an uncommitted checkout, attach a source snapshot and environment metadata and label them as working-tree results.
+
+## Understand what measurements include
+
+Check each measurement’s scope, process overhead, and cache state before interpreting changes:
+
+- **Timing boundaries**: timing excludes fixture preparation and includes production validation within the measured operation; deterministic in-process providers, queues, and HTTP transports keep runs offline without live services or credentials
+- **Peak memory**: memory metrics record whole-process peak resident set size (RSS), including imported libraries, fixtures, retained inputs, and execution rather than incremental allocation
+- **Storage and output sizes**: persistence benchmarks run in disposable SQLite directories and measure serialized or on-disk file sizes after writer connections close
+- **Cache states**: cold or invalidated cases reset disposable benchmark storage before each sample and disable warmup, while warm cases populate entries before timing; operating-system caches can still affect an empty application cache
+- **Deployment scope**: benchmarks isolate application costs; production throughput also depends on external services, network latency, and concurrent traffic
+
+## Inspect CI reports
+
+Download and serve the workflow artifact from GitHub Actions to review CI history and environment metadata. The [Benchmarks workflow](https://github.com/RodolfoFigueroa/Lyra/blob/main/.github/workflows/benchmarks.yml) runs on pushes to `main` that modify files outside its `paths-ignore` list, and you can also dispatch it manually on any branch. Performance differences don’t block merges or releases, while execution and publication failures remain visible in the workflow.
+
+<Steps>
+
+1. Download and extract the `performance-…` artifact from a workflow run.
+
+2. Serve the extracted directory containing `index.html`, replacing `report_html_directory` with its path:
+
+   ```sh
+   uv run python -m http.server --directory report_html_directory
+   ```
+
+3. Open [the local performance report](http://localhost:8000) in your browser.
+
+</Steps>
+
+Each artifact includes the browser dashboard, raw ASV results, and environment metadata:
+
+- Python and ASV versions
+- Installed packages and the `uv.lock` hash
+- Numerical-library thread settings
+- Source commit hash and machine details
+
+Workflow artifacts expire after 30 days, while the `benchmark-results` branch retains historical measurements. Hosted runners vary even on identical processor models, so confirm suspected differences with repeated runs on the same local hardware.
+
+## Keep comparisons valid as Lyra changes
+
+Preserve workload boundaries and version identities so historical series reflect application changes rather than benchmark drift:
+
+- **Capture baselines early**: record a baseline from a clean commit before substantial work, run targeted subsets while iterating, and measure runnable checkpoints against both the baseline and the prior checkpoint
+- **Preserve workload contracts**: when adapting benchmark calls to changed APIs, preserve each workload’s inputs, expected behavior, timed boundaries, and cache state; bump explicit workload versions whenever those properties change, including through helper edits
+- **Separate incompatible histories**: record unavailable measurements as gaps and start a new history for new behavior rather than comparing mismatched workloads or keeping retired implementations alongside current code
+- **Profile before concluding**: investigate differences using absolute costs, ratios, and raw samples from idle hardware, separate dependency changes from application edits, and profile confirmed changes instead of enforcing a universal regression threshold

@@ -17,7 +17,7 @@ def test_checkpoint(chapter: int) -> None:
 
 def test_block_allocation() -> None:
     """Allocate the shared street once across its two blocks."""
-    tables = run_chapter(5)
+    tables = run_chapter(6)
     assert tables["summary"].to_dict("records") == [
         {
             "block_id": "block-1",

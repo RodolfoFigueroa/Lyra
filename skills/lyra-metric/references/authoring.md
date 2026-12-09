@@ -66,7 +66,7 @@ Keep known coverage restrictions and consequential interpretation limits in meta
 
 Source links support the explanation but cannot replace essential interpretation. MCP catalog listings abbreviate descriptions; individual metric inspection exposes the complete metadata, so put the useful summary first. Review the generated metadata without the README for both missing essential context and unnecessary detail. Do not inventory everything the implementation does or the agent checked.
 
-For example, the documented Earth Engine evaluation fixture supports: “Mean elevation per input polygon from the SRTM dataset (USGS/SRTMGL1_003).” Its column description can say: “Mean elevation in metres; null when source data are unavailable.” These facts belong to that fixture, not every Earth Engine workflow. Preserve its computational resolution and reprojection in the adapter without automatically describing those operations in consumer metadata. Report that validation used offline mocks in the handoff, not in the metric description.
+For example, the documented Earth Engine evaluation fixture supports: “Mean elevation per input polygon from the SRTM dataset (USGS/SRTMGL1_003).” Its column description can say: “Mean elevation in meters; null when source data are unavailable.” These facts belong to that fixture, not every Earth Engine workflow. Preserve its computational resolution and reprojection in the adapter without automatically describing those operations in consumer metadata. Report that validation used offline mocks in the handoff, not in the metric description.
 
 ## Earth Engine lifecycle
 
@@ -88,7 +88,7 @@ Fake credential creation, initialization, acquisition, and cleanup in offline te
 
 Set up the resource explicitly before calling a calculation directly. Ask about real credentials only when authorized live execution needs them. Ordinary authoring and offline validation require no real credentials.
 
-`lyra.utils.ee.reduce_ee_image_over_gdf` reprojects a copy of the geometry to EPSG:4326 and uses `scale` as reduction resolution in metres. Preserve the workflow’s dataset, reducer, resolution, reprojection, and feature mapping. Establish missing-value handling from the workflow or ask if a decision is needed.
+`lyra.utils.ee.reduce_ee_image_over_gdf` reprojects a copy of the geometry to EPSG:4326 and uses `scale` as reduction resolution in meters. Preserve the workflow’s dataset, reducer, resolution, reprojection, and feature mapping. Establish missing-value handling from the workflow or ask if a decision is needed.
 
 ## Example: a documented existing calculation
 
@@ -347,7 +347,7 @@ Every reference in this declaration reads the consumer’s effective inputs, inc
 
 Metrics with a fixed region can define their own sources and omit location arguments. To pass a boundary downstream, return it as a GeoDataFrame dependency. Graphs that use a client-selected region must declare the required spatial inputs along each dependency path.
 
-Your plugin determines coverage checks and geographic calculations. Use `lyra.utils.geometry.calculate_feature_areas_m2` when it matches your area calculation.
+Your plugin determines coverage checks and geographic calculations; for projected area calculations in GeoPandas, reproject to an equal-area or projected CRS and read `.to_crs(...).geometry.area`.
 
 Implement database access in a `BaseIO` subclass in the plugin. Import `IOConfig`, `ResourceConfig`, and `SecretReference` from `lyra.contracts.resources`. Lyra validates credential references without reading secrets; it reads secrets only during resource acquisition. Declare the configuration and register it as follows:
 
@@ -374,9 +374,9 @@ To test a public metric and its dependencies, import `LocalRunner` from `lyra.ru
 
 A requested metric returns all its declared outputs; intermediate dependency outputs remain internal. Lyra executes dependencies sequentially on the selected worker. Identical producer invocations reuse native tables within that job, including all outputs of a multi-output producer.
 
-Lyra supplies an independent frame for each handler argument. You can edit it without changing another named input, consumer, or retained result. Lyra copies producer outputs before validation and checks output owners against the original selections.
+Lyra supplies an independent frame for each handler argument. You can edit it without changing another named input, consumer, or saved result. Lyra copies producer outputs before validation and checks output owners against the original selections.
 
-Lyra applies the same declared reuse policies across jobs, so a cache hit can skip acquisition. Failures stop execution and fail the requested job without partial results or automatic retries. Inspect the failing node and dependency path in diagnostics and worker logs.
+Lyra applies the same declared reuse rules across jobs, so a cache hit can skip acquisition. Failures stop execution and fail the requested job without partial results or automatic retries. Inspect the failing node and dependency path in diagnostics and worker logs.
 
 ## Native table ownership and encoding
 
@@ -406,11 +406,11 @@ Use the job ID returned at submission to retrieve saved outputs:
 - **Schema and provider ownership**: `client.results.describe(job_id)`
 - **Complete report**: `client.reports.get(job_id)`
 
-While a successful job is still available, use `client.results.tables(job_id)` or `client.result_tables(job_id)` to fetch all outputs as a dictionary of native frames keyed by output name. Both methods decode each output from its retained Arrow stream. Use `client.results.get(job_id)` for the full JSON result. With an async client, await each call before selecting an output.
+Use `client.results.tables(job_id)` to fetch all outputs as a dictionary of native frames keyed by output name from their saved Arrow streams. Use `client.results.get(job_id)` for the full JSON result. With an async client, await each call before selecting an output.
 
 ### Output units
 
-Set `metadata["unit"]` on every Pandera output column or field. Use an expression from [Pint’s default registry](https://pint.readthedocs.io/en/stable/getting/tutorial.html#initializing-a-registry). For dwelling density, declare `"count/km**2"` and describe the column as “Dwellings per square kilometre.” Lyra writes `"count / kilometer ** 2"` in JSON and keeps the column’s values and data type.
+Set `metadata["unit"]` on every Pandera output column or field. Use an expression from [Pint’s default registry](https://pint.readthedocs.io/en/stable/getting/tutorial.html#initializing-a-registry). For dwelling density, declare `"count/km**2"` and describe the column as “Dwellings per square kilometer.” Lyra writes `"count / kilometer ** 2"` in JSON and keeps the column’s values and data type.
 
 Use `None` for a column such as a street ID where no unit applies. Lyra writes it as `null` in JSON. Use `"dimensionless"` for a known unitless quantity, such as a fractional share. Describe the scale of a unitless score and use column checks for any required bounds.
 
@@ -471,15 +471,15 @@ Choose a provider that supplies the required properties, such as `base_value` an
 
 Use the documentation version corresponding to the target SDK; the following links are the development source and can change:
 
-- [Plugin authoring](https://github.com/RodolfoFigueroa/lyra/blob/main/docs/src/content/docs/plugins/authoring.md)
-- [Packaging and deployment](https://github.com/RodolfoFigueroa/lyra/blob/main/docs/src/content/docs/plugins/publish-and-debug.mdx)
-- [SDK source](https://github.com/RodolfoFigueroa/lyra/tree/main/src/lyra/sdk)
+- [Plugin authoring](https://github.com/RodolfoFigueroa/Lyra/blob/main/docs/src/content/docs/plugins/authoring.md)
+- [Packaging and deployment](https://github.com/RodolfoFigueroa/Lyra/blob/main/docs/src/content/docs/plugins/packaging.md)
+- [SDK source](https://github.com/RodolfoFigueroa/Lyra/tree/main/src/lyra/sdk)
 
 For a fixed reference, replace `main` with the selected product release tag or commit. Installed copies of this skill do not update automatically.
 
 ## Inspect dependency diagrams
 
-Export live definitions as Mermaid source:
+Export registered plugin definitions as Mermaid source:
 
 ```sh
 uv run lyra-plugin diagram --project . --output graph.mmd
@@ -613,7 +613,7 @@ Lyra associates records by provider scope and ID, and skips resolution for empty
 
 Lyra validates returned frames automatically against the registered provider schema, including fake resource overrides. Missing, extra, or duplicate records and columns, invalid geometry, and incorrect CRS fail validation. Convert source columns to their declared types before returning records. Provider records and intervention additions accept either pandas string storage backend, and a nullable `bool` declaration accepts pandas `boolean`. Rename external columns and reproject before returning.
 
-Raise `UnresolvedLocationIDsError(self.id, "location", missing_ids)` with every unknown ID, including total misses. Raise `LocationAcquisitionError` for service failures, chaining the cause without exposing credentials. Runtime diagnostics add the node and input.
+Return only the rows that exist in your dataset when requested IDs are unknown; Lyra checks exact membership and raises `LocationProviderContractError` (from `lyra.contracts.errors`) with the exact missing IDs. For backend or service failures, let the error propagate or raise `LocationAcquisitionError` (from `lyra.contracts.errors`) without exposing credentials; Lyra wraps non-configuration exceptions raised inside `resolve()` in `LocationAcquisitionError` with all requested IDs and the node input name.
 
 Create clients in `setup()`, release them in `close()`, and wrap acquisition in `self.operation("resolve")`. Dependencies initialize first and remain usable during cleanup; borrowers do not close them. Preparation and inspection read declarations without acquiring resources. Prepared scopes must still match before acquisition; declarations do not archive historical data.
 
@@ -705,11 +705,11 @@ Lyra validates these declarations before acquiring resources.
 
 Mark exactly one metric location input `primary=True` to assign output rows to its locations. Declare computation granularity separately. An operation’s sole source is automatically primary.
 
-Each primary partition contains the output rows for one primary location. Choose `per_location` only if adding or removing other primary locations cannot change that partition’s result. With `granularity="per_location"`, the handler may receive only locations with cache misses. That batch must pass every check independently, and combining its rows with retained partitions must also satisfy the checks. Use `granularity="full"` for constraints such as uniqueness of a code across locations. This promise includes dependencies and complete shared context. Lyra trusts your declaration without running independence proofs.
+Each primary partition contains the output rows for one primary location. Choose `per_location` only if adding or removing other primary locations cannot change that partition’s result. With `granularity="per_location"`, the handler may receive only locations with cache misses. That batch must pass every check independently, and combining its rows with saved partitions must also satisfy the checks. Use `granularity="full"` for constraints such as uniqueness of a code across locations. This promise includes dependencies and complete shared context. Lyra trusts your declaration without running independence proofs.
 
 Lyra automatically reuses complete, validated records when the provider identity, location ID, effective inputs and origin revisions match. An exact-ID request fetches only the missing records.
 
-Local and remote execution use the same declared policies, including `run_development()`. Supply selections and calculation parameters in your requests. Update [implementation revisions](#assign-implementation-revisions) and [provider and origin identities](capabilities.md#provider-and-origin-identity) whenever outputs or collection membership change.
+Local and remote execution use the same declared granularity and origin rules, including `run_development()`. Supply selections and calculation parameters in your requests. Update [implementation revisions](#assign-implementation-revisions) and [provider and origin identities](capabilities.md#provider-and-origin-identity) whenever outputs or collection membership change.
 
 For an operation with a target selector, the independence promise covers selection and mapping together. A [cache hit](#reuse-validated-invocation-results) skips both callbacks and the candidate query, including when the saved mapping is empty. On a miss, Lyra queries the complete matching set, even when Lyra has cached individual records. Cached records cannot establish which records match a predicate.
 
@@ -739,11 +739,11 @@ Operational settings don’t contribute to stored-value keys:
 
 The default metric granularity, `"full"`, identifies the complete initially bound selection. Selecting a subset of a full upstream result still references that complete computation.
 
-`per_location` identifies each primary partition by its provider scope, applicable inputs, and complete shared context. Running several partitions in one handler call doesn’t change their keys. Lyra computes only missing partitions and combines them with retained values.
+`per_location` identifies each primary partition by its provider scope, applicable inputs, and complete shared context. Running several partitions in one handler call doesn’t change their keys. Lyra computes only missing partitions and combines them with saved values.
 
 Related dependencies supply groups for the missing primary locations. Independent reference inputs and unpartitioned outputs remain complete. An upstream metric with full granularity keeps its complete original selection.
 
-Managed execution always saves required final outputs and descriptions. Lyra writes intermediates, provider records, and operation mappings when caching or ordinary retrieval needs them. It retains everything written indefinitely, including after cache settings or identities change.
+Managed execution always saves required final outputs and descriptions. Lyra writes intermediates, provider records, and operation mappings when reuse or retrieval needs them. It keeps everything written indefinitely, including after granularity or revision identities change.
 
 SQLite stores typed rows using compiled Pandera declarations and keeps operation pairs separate from provider records. Each successful computation saves all outputs and applicable partition completion in one transaction. Completed empty values preserve schemas and ownership; failed or unprocessed work never establishes empty completion. Repeated writes retain the existing immutable value for the same key.
 
@@ -781,7 +781,7 @@ second = runner.run("block_area", inputs=selection)
 third = runner.run_development("block_area", inputs=selection)
 ```
 
-Lyra combines the handler’s output with retained partitions to return each complete selection:
+Lyra combines the handler’s output with saved partitions to return each complete selection:
 
 | Run | Locations supplied to the handler | Locations in the returned result |
 | --- | --- | --- |
@@ -852,9 +852,9 @@ Both result exceptions identify the job and output name. Whole-result reads set 
 
 A missing required report during a result read raises `ResultIntegrityError`. Lookup never reacquires data or reruns handlers. Reports can describe intermediates that execution didn’t need to store.
 
-Lyra retains values, final descriptions, and reports indefinitely while the store’s schema remains compatible with the current version. Changed keys, cache policies, and job expiry don’t delete them. Closed alpha permits an explicit development-store reset for incompatible schemas without promising migrations or historical readers.
+Lyra keeps saved values, final descriptions, and reports indefinitely while the store’s schema remains compatible with the current version. Changed keys, computation granularity settings, and queue expiry don’t delete them. Closed alpha permits an explicit development-store reset for incompatible schemas without promising migrations or historical readers.
 
-Save the job ID and deployment address when you submit a job. After queue expiry, use the same ID for [remote retained reads](#native-table-ownership-and-encoding). With filesystem access, you can also open the store using `ResultStore`.
+Save the job ID and deployment address when you submit a job. Use the same ID at any time for [remote saved-result reads](#native-table-ownership-and-encoding). With filesystem access, you can also open the store using `ResultStore`.
 
 Both Python clients fetch complete descriptions in one GET. For reports, use `reports.inspect(job_id)` for a bounded inspection or `reports.get(job_id)` for the complete model. Save the complete JSON with `reports.download(job_id, path)`.
 
@@ -873,7 +873,7 @@ Handlers receive ordinary GeoDataFrames with fixed `location_id` and active `geo
 
 Read declared attributes as ordinary columns.
 
-Use `frame.copy()` before edits and `frame.to_crs(...)` when the calculation requires reprojection. Providers and metrics preserve all declared columns and dtypes, including zero-row frames. Use native tables or the retained-result reader for declared logical types; public JSON encodes missing values as nulls.
+Use `frame.copy()` before edits and `frame.to_crs(...)` when the calculation requires reprojection. Providers and metrics preserve all declared columns and dtypes, including zero-row frames. Use native tables or the saved-result reader for declared logical types; public JSON encodes missing values as nulls.
 
 Provider identity remains in runtime bindings rather than mutable frame metadata. Result readers verify stored structure, types, and integrity without loading a producer plugin; arbitrary producer checks require the registered plugin.
 
@@ -933,7 +933,7 @@ Use deterministic, idempotent field validators for normalization. Return fresh c
 
 Workers receive defaults and nulls explicitly. They revalidate the complete values for every selected node use, so validators must preserve values after JSON transport.
 
-Lyra copies nested request values at acceptance and declaration values at registration. It gives handlers independent parameter models and returns independent descriptions through inspection. Changing those objects cannot alter retained bindings, effective values, or computation identity. Internal field reads use the retained values without copying them.
+Lyra copies nested request values at acceptance and declaration values at registration. It gives handlers independent parameter models and returns independent descriptions through inspection. Changing those objects cannot alter saved bindings, effective values, or computation identity. Internal field reads use the stored values without copying them.
 
 ## Declare ownership and complete dependencies
 
@@ -1080,7 +1080,7 @@ Operation-derived inputs can repeat a represented source location under differen
 
 ### Preserve CRS and working-copy boundaries
 
-Each callback receives independent frames and parameter instances, including detached nested values. Selector mutations cannot affect mapping inputs or retained identity. Mapping mutations cannot change the allowed target IDs or authoritative records that Lyra forwards.
+Each callback receives independent frames and parameter instances, including detached nested values. Selector mutations cannot affect mapping inputs or saved identity. Mapping mutations cannot change the allowed target IDs or authoritative records that Lyra forwards.
 
 Reproject source geometry in both callbacks when source and target CRSs differ. Geometry literals need coordinates and a SRID matching the target CRS. Assigning an SRID alone does not transform coordinates; Lyra performs no implicit reprojection or distance-unit conversion.
 
@@ -1096,9 +1096,9 @@ Provider ID, code revision, and deduplicated origin identities fix membership an
 
 Independent unversioned reads may observe different contents. Revision labels identify content but do not archive it. Credentials and aliases do not change provider scope; neither do candidate IDs or expressions.
 
-### Inspect retained location inputs
+### Inspect saved location inputs
 
-Inspect `result.metadata.location_inputs` for the requested metric’s named location inputs. Use `ResultStore.describe_result(job_id)` for metadata or `read_location_input(job_id, input_name)` for an independent GeoDataFrame. Read named metric outputs from `RunResult.tables`.
+Inspect `result.metadata.location_inputs` for the requested metric’s named location inputs. Use `ResultStore.describe(job_id)` for metadata or `read_location_input(job_id, input_name)` for an independent GeoDataFrame. Read named metric outputs from `RunResult.tables`.
 
 Each input contains its complete selection across cached and freshly computed partitions. Correspondences include the immediate source and target scopes, with the target’s attributes and geometry. The pair identifies the records without a metric `row_key`.
 
@@ -1106,9 +1106,9 @@ A known empty input remains available. Reading a skipped input with `availabilit
 
 Lyra fixes availability at publication and respects the metric’s declared granularity. If Lyra can’t save a required input, publication fails.
 
-## Export retained spatial tables
+## Export saved spatial tables
 
-Publish native tables with their declared schema and location scope. Consumers can export retained spatial selections through `ResultStore` or `client.results`:
+Publish native tables with their declared schema and location scope. Consumers can export saved spatial selections through `ResultStore` or `client.results`:
 
 - `export_geoparquet(job_id, output_name, path)` for a named spatial output
 - `export_location_input_geoparquet(job_id, input_name, path)` for a direct provider or correspondence input
@@ -1119,12 +1119,12 @@ Use `await` with `AsyncLyraClient`. Each method accepts a local `str` or `Path` 
 - `lyra[client,data]` for remote native exports
 - `lyra[client]` for ordinary JSON client access
 
-Each export reads retained originals and complete descriptions independently of edits to previously retrieved values. Export doesn’t acquire data or run handlers. Empty spatial selections keep their declared schema and CRS. Nonspatial outputs raise `ValueError`; inputs with `availability="not_materialized"` raise `LocationInputUnavailableError`.
+Each export reads saved originals and complete descriptions independently of edits to previously retrieved values. Export doesn’t acquire data or run handlers. Empty spatial selections keep their declared schema and CRS. Nonspatial outputs raise `ValueError`; inputs with `availability="not_materialized"` raise `LocationInputUnavailableError`.
 
 After GeoPandas readback, inspect the JSON-compatible dictionary at `attrs["lyra"]`:
 
 - `kind`: `metric_output` or `location_input`
-- `job_id`: job that produced the retained data
+- `job_id`: job that produced the saved data
 - `output_name` or `input_name`: selected name
 - `description`: complete selected description serialized with `model_dump(mode="json")`, including null scopes
 
@@ -1134,6 +1134,6 @@ A computed output retains its own result and named-table identity; its inputs do
 
 Create the destination’s parent directory first. Each export closes resources before replacing the destination. Failure or cancellation removes temporary files and preserves an existing destination, or leaves it absent if none existed. Async cancellation may not immediately interrupt synchronous conversion or writing.
 
-Reports remain in the retained store. Supply that store or deployment to follow references; standalone attributes don’t register providers or bind execution.
+Reports remain in the result store. Supply that store or deployment to follow references; standalone attributes don’t register providers or bind execution.
 
 Use GeoPandas `to_parquet(index=False)` to save your edited frames and `to_file()` for other GIS formats, including GeoPackage and Shapefile. The library and driver determine conversions and preservation. Third-party rewrites may discard metadata. Neither arbitrary dtype widths, pandas indexes, nor file checksums establish record identity.

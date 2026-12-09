@@ -1,6 +1,7 @@
 """FastAPI construction and application resource ownership."""
 
 import argparse
+from collections.abc import Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from types import AsyncGeneratorType
 
@@ -114,7 +115,29 @@ def run_server(config: LyraConfig | None = None) -> None:
     )
 
 
+def build_parser() -> argparse.ArgumentParser:
+    """Build the supported API server argument parser.
+
+    Returns:
+        The API server command parser.
+    """
+    parser = argparse.ArgumentParser(
+        prog="python -m lyra.server.main",
+        description="Launch the Lyra HTTP and MCP API server.",
+    )
+    parser.add_argument(
+        "--config",
+        default=DEFAULT_CONFIG_PATH,
+        help="Path to the Lyra TOML configuration file (default: %(default)s).",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Launch the configured API server from command-line arguments."""
+    args = build_parser().parse_args(argv)
+    run_server(load_config(args.config))
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Launch the Lyra API.")
-    parser.add_argument("--config", default=DEFAULT_CONFIG_PATH)
-    run_server(load_config(parser.parse_args().config))
+    main()

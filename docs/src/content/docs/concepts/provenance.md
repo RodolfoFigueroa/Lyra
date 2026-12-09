@@ -1,164 +1,118 @@
 ---
-title: Understand execution reports and provenance
-description: Explain what Lyra computed or reused, and distinguish saved reports from diagnostics for the latest attempt.
+title: Execution reports and provenance
+description: Inspect what Lyra accepted, computed, reused, or skipped in an ExecutionReport or NamedExecutionReport, and contrast reports with runner.inspect().
 contentType: Conceptual
-contentPlan: concepts/provenance
-sidebar: { label: "Execution Reports And Provenance" }
+sidebar: { label: "Execution reports and provenance" }
 ---
 
-Use an execution report to see which parts of your request ran, reused cached values, or skipped work. A local or development run returns the complete report in `result.report`. For a server job, [retrieve the report by job ID](../../use/results/#read-an-execution-report).
+An `ExecutionReport` is the durable record of what Lyra accepted, executed, reused, or skipped for a completed run. Local runs return it in `result.report`, and server clients fetch it by job ID through [execution report endpoints](../../use/results/#read-an-execution-report).
 
-Every successful run has its own report, including runs with empty outputs or full cache reuse. The report covers all [output scopes](../../plugins/outputs/#declare-location-ownership). Its `job_id` identifies the saved result, and its `status` is `"succeeded"`.
+## Read a concrete execution report
 
-Lyra must save the required values and publish the result description with the complete report before returning success. For a failed or interrupted attempt, inspect its exception and available diagnostics; Lyra doesn’t retain partial failure reports.
+Every successful run commits an `ExecutionReport` alongside its result description, even when every node hits the cache or returns an empty table. Running `city_street_maintenance` on `street-1` with `condition_threshold=50` against an empty store produces this structure (column schema details abbreviated):
 
-## Read the normalized request
+```json
+{
+  "job_id": "80c608ca61de477086919cf351ce3f85",
+  "status": "succeeded",
+  "request": {
+    "metric": "city_street_maintenance",
+    "inputs": {
+      "streets": {"provider": "city_streets", "ids": ["street-1"]}
+    },
+    "parameters": {"condition_threshold": 50},
+    "interventions": []
+  },
+  "root_use_id": "u4",
+  "nodes": [
+    {"use_id": "u1", "node_id": "city_streets",
+     "kind": "provider", "outcome": "executed"},
+    {"use_id": "u2", "node_id": "city_street_lengths",
+     "kind": "metric", "outcome": "executed"},
+    {"use_id": "u3", "node_id": "city_street_conditions",
+     "kind": "metric", "outcome": "executed"},
+    {"use_id": "u4", "node_id": "city_street_maintenance",
+     "kind": "metric", "outcome": "executed"}
+  ],
+  "parameter_bindings": [],
+  "intervention_validations": []
+}
+```
 
-Read `report.request` to see what Lyra accepted for your run.
+Each entry in `report.nodes` represents one **resolved use**: an invocation of a metric, operation, or provider with specific inputs and resolved parameters (values after validation and defaults). If a comparison metric invokes `block_area` twice with different selections, both uses share `node_id="block_area"` and receive distinct local `use_id`s.
 
-| Field | Meaning |
-| --- | --- |
-| `metric` | Selected concrete root metric name |
-| `inputs` | Caller selections keyed by input name, each with `provider` and `ids` |
-| `parameters` | Complete effective root parameters, including defaults and nulls |
-| `interventions` | The additions and removals you requested for each catalog, including changes outside your selection |
+Walk from the root metric to its immediate producers through `report.root_node` and `root.inputs`:
 
-In each intervention set, `add` lists complete records and `remove` lists the IDs you asked to remove. Read `addition_schema` for the catalog’s record schema and CRS, even when you only requested removals.
-
-The request preserves your complete selection when a [route](../selection/) converts it or cache reuse narrows the work. Inputs derived through operations appear in graph bindings rather than becoming caller inputs. At return, request parameters match the root node’s `parameters` and `result.metadata.parameters`.
-
-Effective values are the parameters after Pydantic validation and defaults. Omitting a parameter and explicitly supplying its default produce the same effective values. [Validators](../../reference/parameters/) must be deterministic and preserve normalized values on repeated validation without performing input/output (I/O). Workers revalidate those values before execution.
-
-Reports describe those effective values without recording whether you supplied each field or accepted its default. They don’t retain raw parameter values or separate origins for nested fields and list elements.
-
-## Follow resolved uses and bindings
-
-A resolved use is one use of a [node definition](../model/) with particular inputs and effective parameters. `report.nodes` contains one summary per resolved use. Several consumers of that use share its summary.
-
-For example, a comparison metric might use `block_area` for both selected blocks and reference blocks. Both uses have `node_id="block_area"`, but their distinct selections give them different `use_id` values.
-
-Use IDs are local to a report. They are not retrieval references or stable identities across executions. Follow the root and its named inputs through ordinary attributes:
-
-```python {2-3,6}
+```python {2-3,5-7}
 report = result.report
 uses = {node.use_id: node for node in report.nodes}
-root = uses[report.root_use_id]
+root = report.root_node
 
 for name, binding in root.inputs.items():
     producer = uses[binding.source_use_id]
-    print(name, producer.node_id, binding.output_name, binding.provider_scope)
+    print(name, producer.node_id, producer.outcome, binding.output_name)
 ```
+
+In this snippet, `uses` indexes every resolved use by its local `use_id`. The loop prints each input name, upstream node ID, outcome, and named output (`None` for location inputs).
+
+## Inspect single-metric and named-target reports
+
+Single-metric runs return an `ExecutionReport` with one `request` and one `root_use_id`. Read `report.request` for the normalized metric name, caller `inputs`, resolved `parameters` (including defaults and nulls), and requested `interventions` (each with `add` records, `remove` IDs, and `addition_schema`).
+
+Named-target runs (`targets={...}`) evaluate every requested target in one shared graph and return a `NamedExecutionReport`. Read `report.targets` to map each target name to its root `use_id`, and read `report.requests` for each target’s normalized request. Call `report.for_target(name)` to get an `ExecutionReport` view rooted at one target while sharing the same `nodes` and `parameter_bindings`.
+
+## Follow node fields and parameter bindings
+
+Use these fields on each `ReportNode` and `DataBinding` to trace schemas, ownership, and revisions across the graph:
 
 | Field | Meaning |
 | --- | --- |
-| `node.node_id`, `node.kind` | Definition name and kind: `metric`, `operation`, or `provider` |
-| `node.parameters` | This use’s complete effective parameter values |
-| `node.primary_input` | Primary location input name, an operation’s source name, or `None` for an unpartitioned metric |
-| `node.inputs` | Named resolved bindings, including the selected route’s producing uses |
-| `binding.source_use_id` | Producing use in this report |
-| `binding.output_name` | Named metric output, or `None` for location records |
-| `binding.provider_scope` | Concrete location provider scope, or `None` for a metric-table dependency |
-| `node.outputs` | Named metric output descriptions with `scope`, `table_schema`, and `owner_scope` |
+| `node.node_id`, `node.kind` | Registered name and kind: `metric`, `operation`, or `provider` |
+| `node.parameters` | Resolved parameter values for this use |
+| `node.primary_input` | Primary location input name, operation source name, or `None` for unpartitioned metrics |
+| `node.inputs` | Named `DataBinding` entries linking `source_use_id`, `output_name`, and `provider_scope` |
+| `node.outputs` | Named `ReportOutput` descriptions with `scope`, `table_schema`, and `owner_scope` |
+| `node.code_revision` | Declared implementation revision, or `None` when omitted |
+| `node.origins` | Direct `Origin` declarations (`id`, `revision`, `description`), deduplicated; empty on operations |
 
-A [provider scope](../caching/#reuse-tables-across-executions) identifies a dataset through its provider ID, code revision, and origin identities. For an operation-derived location input, the scope describes the forwarded target records. For a metric table, find ownership in the producer’s named output description. Empty location-scoped outputs retain that ownership; unpartitioned outputs have `owner_scope=None`.
+When interventions apply, `provider_scope` is an effective scope pairing `base` (the original provider scope) with `intervention` (the catalog, set ID, and revision label).
 
-When you add or remove records, the effective scope identifies the dataset your run uses. Read `base` for the original provider scope and `intervention` for the set’s catalog, ID, and revision.
-
-Lyra derives these descriptions from resolved bindings and declarations, so they remain available when execution skips or reuses work. Reporting doesn’t acquire records or save unnecessary intermediate tables. Editing a returned frame’s attributes cannot rewrite the descriptions.
-
-## Follow named parameters
-
-Read `report.parameter_bindings` to follow a parameter from one use to another. Each entry identifies both ends of a direct connection:
-
-- `source_use_id` and `source_parameter`: sending use and parameter name
-- `target_use_id` and `target_parameter`: receiving use and parameter name
-
-Suppose A forwards `search_radius` to B’s `radius`, and B forwards it to C’s `distance`. The report records two bindings, with the effective values on all three uses.
-
-Explicit `Input(...)` bindings and automatic matching-name forwarding use the same record format. Literal values and receiving-model defaults appear in `node.parameters` without a forwarding record. Equal values alone don’t establish forwarding.
-
-Passing a nested object or list creates one binding for the complete parameter. Bindings describe the selected plan even when execution skips either use.
+Read `report.parameter_bindings` to trace forwarded parameters between uses. Each binding records `source_use_id`, `source_parameter`, `target_use_id`, and `target_parameter` for both explicit `Input(...)` bindings and matching-name forwarding.
 
 ## Interpret the four outcomes
 
-Read `node.outcome` to distinguish computation or data acquisition from reuse:
+Each `node.outcome` summarizes whether Lyra ran that node, reused cached values, did both, or skipped it during this evaluation:
 
 | `node.outcome` | Observed work for this use |
 | --- | --- |
-| `executed` | Performed computation or acquisition without reusing values |
-| `reused` | Reused needed values without executing its own work |
-| `mixed` | Both executed work and reused values |
-| `skipped` | Needed neither execution nor value reuse |
+| `executed` | Ran computation or acquisition without reusing cached values |
+| `reused` | Satisfied the use from cached values without executing it |
+| `mixed` | Reused some partitions and executed missing ones |
+| `skipped` | Needed neither execution nor reuse |
 
-For example, a metric reusing blocks A and B while computing D has outcome `mixed`. If a shared dependency executes for one consumer, another consumer bypassing it doesn’t make the dependency globally `skipped`. Reusing a downstream result can bypass a node whose own caching is off.
+For example, a `per_location` metric that reuses blocks A and B while computing C reports `mixed`. Reusing a downstream metric can skip an upstream node that no other branch needs, even if that upstream node declares an unversioned origin (`Origin.revision=None`). A metric function that runs and returns zero rows still reports `executed`.
 
-A handler that runs and returns an empty table is still `executed` when it reused nothing. A use with no requested partitions, invocation, or reuse is `skipped`. Both can belong to a successful empty result.
-
-These outcomes summarize current work without counts or event histories for individual rows or partitions. They don’t reconstruct which historical execution produced cached values. Runs with different job IDs can share the same [cache identity](../caching/#reuse-tables-across-executions).
-
-Even when a metric reuses every result or skips a catalog, Lyra still validates each intervention set. Find the set by its `scope` in `report.intervention_validations`, then read its `membership_lookup` value.
-
-| `membership_lookup` | What Lyra did |
-| --- | --- |
-| `executed` | Queried the base dataset to confirm each added ID is new and each removal ID exists |
-| `skipped` | Reused a successful validation for the same base dataset and intervention set |
-
-Lyra reports the provider lookup as external acquisition. It excludes the records you supply and any work it does to load them into temporary tables.
+For runs with interventions, check `report.intervention_validations` to inspect each set’s `membership_lookup` stage. An `executed` value means Lyra queried the base provider to verify additions and removals, while `skipped` means Lyra reused a prior validation for that versioned baseline and intervention content.
 
 ## Read operation targets and stages
 
-Read `node.operation` to distinguish an operation’s target from the steps that ran. Other node kinds have `operation=None`:
+Location-operation nodes populate `node.operation` (metrics and providers set it to `None`) to separate target metadata from the stages that ran:
 
 | Field | Meaning |
 | --- | --- |
-| `target_scope` | Effective scope of the catalog the operation selects from. The operation’s input binding identifies its immediate source. |
-| `target_adapter` | Configured managed query adapter: `parquet`, `postgis`, or `None` |
-| `selector` | Whether the selector constructed its target expression |
-| `target_query` | Whether the provider executed target-query acquisition |
-| `mapping` | Whether the mapping handler ran |
+| `target_scope` | Effective scope of the catalog the operation selects from |
+| `target_adapter` | Managed query adapter (`parquet`, `postgis`, or `None`) |
+| `selector` | `executed`, `skipped`, or `not_applicable` when no target selector is configured |
+| `target_query` | `executed`, `skipped`, or `not_applicable` when no target selector is configured |
+| `mapping` | `executed` or `skipped` for the mapping callback |
 
-Compare the stage fields to see which steps ran:
+A selector-backed operation that computes missing partitions reports `executed` for all three stages, and `skipped` for all three on a complete cache hit. An operation without a `target_selector` reports `not_applicable` for `selector` and `target_query`, and `executed` or `skipped` for `mapping`.
 
-| Situation | `selector` | `target_query` | `mapping` |
-| --- | --- | --- | --- |
-| Selector-backed operation computes missing values | `executed` | `executed` | `executed` |
-| Its mapping is completely reused | `skipped` | `skipped` | `skipped` |
-| Operation without a selector computes values | `not_applicable` | `not_applicable` | `executed` |
+## Separate saved reports from transient diagnostics
 
-The mapping stage always applies. Selector and query stages use `not_applicable` only when the operation has no selector. A stage is `executed` if it ran at least once for this use. With partial reuse, the operation can have `outcome="mixed"` while all three stages execute for missing partitions.
+`ExecutionReport` and `runner.inspect()` serve different purposes and use different vocabularies:
 
-Constructing an [Ibis target expression](../../reference/target-selection/) doesn’t acquire external data. Executing a query does, even when it returns zero candidates and stores no provider records. If the mapping handler receives those empty candidates, its stage is also `executed`.
+- **`ExecutionReport` / `NamedExecutionReport`**: durable, SQLite-saved provenance committed atomically with a **succeeded** run. Reopen it later from a local store or fetch it remotely by job ID to audit inputs, revisions, and the four node outcomes.
+- **`runner.inspect()`**: transient, in-memory diagnostics for the **latest local attempt** only, replaced on the next run. Because failed runs commit no `ExecutionReport`, call `runner.inspect()` for `accepted` metadata, input row counts, `execution.succeeded`, and low-level event labels (`started`, `completed`, `cache_hit`, `partial_hit`, `shared_reuse`).
 
-To describe these stages, reports need neither query expressions nor credentials. They don’t store candidate membership solely to explain acquisition.
-
-Read the provider’s outcome alongside the operation stages: forwarding a reused mapping can still require target-record acquisition. A configured target adapter or declared input alone doesn’t prove acquisition occurred. Lyra never constructs a selector or runs a query to enrich a report after cache reuse.
-
-## Read revisions and direct origins
-
-Read `node.code_revision` to see which implementation revision the author declared for a node. If the author omitted the revision, the field contains `None`.
-
-An origin identifies an external data source that a metric or provider declares it reads directly. Each entry in `node.origins` has these fields:
-
-- `id`: source identifier
-- `revision`: optional data revision; `None` indicates an unknown external version
-- `description`: optional informational description
-
-Lyra deduplicates origins by `(id, revision)`. Several providers can share an origin while retaining distinct provider scopes.
-
-Consuming a provider’s records doesn’t add the provider’s origins to the metric’s direct origins. A metric that queries the same external source itself must declare it independently. Operations have `origins=[]`; their source bindings and `operation.target_scope` describe their data dependencies. Resources manage access and cleanup without defining source identity.
-
-Lyra captures origins and revisions before initializing resources, so these declarations remain visible for reused and skipped uses. A declaration cannot prove which sources a metric handler actually accessed. Reports neither archive external sources nor guarantee replay against changed registrations. [Plugin authors](../../plugins/authoring/) must still declare complete dependencies and ensure deterministic calculations.
-
-## Use transient inspection and failure diagnostics
-
-Call `runner.inspect()` to diagnose the latest local attempt. It returns an independent copy with accepted metadata in `accepted` and observations in `execution`. These diagnostics include native input counts and `execution.succeeded`, plus labels for observed work:
-
-- `started` or `completed`: invocation start or completion
-- `cache_hit` or `partial_hit`: complete or partial reuse from storage
-- `shared_reuse`: reuse within the current run
-
-These diagnostic labels differ from `ExecutionReport` outcomes. Inspection is `None` before a run or after preparation fails. Failures after execution starts can leave observations collected before the error; a new attempt replaces the runner’s diagnostic state.
-
-Remote results and inspections include job-scoped `provenance` describing the accepted request and available observations. `provenance.execution` can be `null` before execution starts or include partial observations after a failure. Access to these diagnostics depends on [terminal job history](../lifecycle/#terminal-job-history).
-
-To [reopen a local report](../../use/results/#reopen-a-local-result) in another process, save the store path and job ID. You can edit the returned Pydantic model, including its nested fields. Those edits affect only your copy.
+On a server, job status and download payloads expose job-scoped `provenance` containing the `accepted` plan plus available `execution` observations, including partial observations captured before a failure. Access to those diagnostics follows [terminal job history](../lifecycle/#terminal-job-history).

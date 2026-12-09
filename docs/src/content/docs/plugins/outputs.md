@@ -1,26 +1,28 @@
 ---
 title: Declare output tables and units
-description: Validate named DataFrames and GeoDataFrames with Pandera contracts.
+description: Validate DataFrames and GeoDataFrames with Pandera schemas, units, row metadata, and location ownership.
 contentType: How-to
-contentPlan: plugins/outputs
-sidebar: { label: "Declare Output Tables And Units" }
+sidebar: { label: "Declare output tables and units" }
 ---
 
-Declare each output table in a nonempty `outputs` mapping using Pandera models or schema objects. Lyra compiles these declarations for validation and storage when you register the metric. It validates fresh outputs before consumers or storage receive them.
+Declare every output table in a nonempty `outputs` mapping using Pandera `DataFrameModel` subclasses or `DataFrameSchema` objects. Lyra compiles your schemas at registration and validates fresh tables before returning them to consumers or committing them to the result store.
 
 ## Declare a model
 
-Use a Pandera `DataFrameModel` to name each column and define its validation rules. This model requires unique area codes and coverage fractions between zero and one:
+Use a Pandera `DataFrameModel` or `DataFrameSchema` with `strict=True` to name each column, declare its unit, and record row-level metadata. This model requires unique area codes, coverage fractions between 0 and 1, and informational `meaning` and row `granularity` metadata:
 
-```python {12,17}
+```python {7-11,15-16,20}
 import pandera.pandas as pa
 from pandera.typing import Series
-from lyra.sdk import metric
 
 
 class Coverage(pa.DataFrameModel):
     class Config:
         strict = True
+        metadata = {
+            "meaning": "Covered share of each source area",
+            "granularity": "One row per source area",
+        }
 
     area_code: Series[str] = pa.Field(
         description="Source area identifier.",
@@ -35,21 +37,24 @@ class Coverage(pa.DataFrameModel):
     )
 ```
 
-Pass the model to `@metric` through the output mapping:
+Pass the model to `@metric` in `outputs`:
 
-```python {5}
+```python {8}
+from lyra.sdk import metric
+
+
 @metric(
     code_revision="1",
     name="coverage",
-    description="Coverage by source area.",
+    description="Coverage fraction by source area.",
     outputs={"coverage": Coverage},
 )
 def coverage(): ...
 ```
 
-The equivalent object declaration is:
+You can write the same contract with `pa.DataFrameSchema`:
 
-```python {7,13}
+```python {16-20}
 coverage_schema = pa.DataFrameSchema(
     {
         "area_code": pa.Column(
@@ -66,37 +71,41 @@ coverage_schema = pa.DataFrameSchema(
         ),
     },
     strict=True,
+    metadata={
+        "meaning": "Covered share of each source area",
+        "granularity": "One row per source area",
+    },
 )
 ```
 
-For each column, declare:
+Schema `metadata["meaning"]` and `metadata["granularity"]` describe **row granularity** (what each output row represents) in generated catalogs and reports. Row granularity is informational metadata, separate from a metric’s **computation granularity** (`granularity="full"` or `"per_location"`).
 
-- A fixed, unique string name
-- An explicit data type (`dtype`)
-- A nonblank description
-- A unit in `metadata["unit"]`, including `None` when no unit applies
+Every declared column requires:
 
-Declare `strict=True` on schema objects or the effective model `Config`, including inherited configuration. Lyra rejects schemas that use:
+- A fixed, unique, nonblank string name
+- An explicit supported `dtype`
+- A nonblank `description`
+- A unit entry in `metadata["unit"]` (use `None` when no unit applies, or a Pint unit string; see [Output column units](../../reference/units/))
 
-- Optional columns
-- Automatic insertion of missing columns
-- Column names defined by regular expressions
+Supported column dtypes are signed 64-bit integers (`int64`, `Int64`), finite 64-bit floats (`float64`, `Float64`), booleans (`bool`, `boolean`), strings (`str`, `string`), and one optional `geometry` column with a declared CRS. Express dates and categories as strings or numbers.
 
-Return exactly the declared columns in any order. Address columns by name.
+### Avoid unsupported Pandera constructs
 
-Choose a supported dtype:
+Lyra requires explicit, deterministic contracts and rejects these Pandera features at registration:
 
-- Signed 64-bit integers and finite 64-bit floats, including pandas nullable equivalents
-- Booleans and strings
-- Geometry with declared nullability, geometry checks, and CRS
+- `coerce=True` on the schema or any column (convert dtypes explicitly in your metric function)
+- Column `default=` fill values
+- Unnamed checks (such as anonymous lambdas without `name=`) or checks with `raise_warning=True`
+- Schema-level `dtype=...` declarations
+- Explicit index declarations (`index=...`)
+- `strict="filter"`, `add_missing_columns=True`, optional columns (`required=False`), regex column names (`regex=True`), `parsers`, and `drop_invalid_rows=True`
+- Misused reserved column names (`location_id`, `row_key`, `source_location_id`, or non-geometry `geometry`)
 
-Lyra rejects unrestricted object, complex, nested, and custom extension dtypes. Express temporal and categorical values through supported strings or numbers.
+## Validate typed columns, nulls, and checks
 
-## Validate typed columns and row identities
+Each output must declare at least one column. Return the exact declared columns in any order, preserve columns and dtypes on empty tables, and keep floats finite. Declare `nullable=True` with pandas nullable dtypes (`Int64`, `Float64`, `boolean`) to permit missing values:
 
-Each named output must declare at least one column. An unpartitioned metric can return a geometry-only table. Convert source data and fill any required values before returning the frame. For example, declare a nullable integer count as follows:
-
-```python {5,6}
+```python {4-5}
 observations = pa.DataFrameSchema(
     {
         "count": pa.Column(
@@ -110,9 +119,7 @@ observations = pa.DataFrameSchema(
 )
 ```
 
-Use `nullable=True` to allow missing values. Empty tables must retain their declared columns and dtypes. Lyra rejects infinities.
-
-Construct nullable integers with pandas’ `Int64` dtype. These frames both satisfy the `observations` declaration:
+Both an all-null frame and an empty frame satisfy `observations` when constructed with explicit `dtype="Int64"`:
 
 ```python {3-4}
 import pandas as pd
@@ -121,11 +128,9 @@ all_null = pd.DataFrame({"count": pd.Series([None], dtype="Int64")})
 empty = pd.DataFrame({"count": pd.Series([], dtype="Int64")})
 ```
 
-Lyra copies producer frames before validation and rejects explicit index declarations. Declare identifiers and uniqueness constraints, including compound keys, in columns because indexes and row positions don’t establish identity. Sort results explicitly for presentation.
+For cross-column or aggregate rules, write named, read-only, deterministic `pa.Check` functions:
 
-Use built-in constraints, uniqueness rules, and named, read-only, deterministic Python checks that operate on the supplied data:
-
-```python
+```python {3}
 positive_total = pa.Check(
     lambda frame: frame["count"].sum() >= 0,
     name="positive_total",
@@ -133,15 +138,13 @@ positive_total = pa.Check(
 )
 ```
 
-DataFrame checks can enforce relationships between columns. Lyra rejects checks that only warn, parsers, column filtering, missing-column insertion, and row dropping. Execution always validates the full schema and data, regardless of global Pandera settings.
-
-To inspect multiple failed checks together, create a `BoundPlugin` as shown in the [direct adapter test](../testing/#test-the-adapter-directly). Call `binding.normalize_result(metric_name, frame, lazy=True)` to validate the frame. If validation raises `MetricResultError`, inspect its `failures` list.
+To collect every validation failure at once during unit tests, create a `BoundPlugin` (imported from `lyra.runtime.invocation`) and call `binding.normalize_result(metric_name, frame, lazy=True)`. Catch `MetricResultError` (imported from `lyra.contracts.errors`) and inspect its `failures` list. See [Test a plugin](../testing/#test-a-metric-function-directly) for an executable test example.
 
 ## Declare spatial outputs
 
-Declare exactly one column named `geometry` and return a GeoDataFrame with that active geometry and a known CRS:
+To return a `GeoDataFrame`, declare exactly one column named `geometry` with an explicit CRS and at least one named geometry check:
 
-```python {6}
+```python {6-10}
 from pandera.engines.geopandas_engine import Geometry
 
 places = pa.DataFrameSchema(
@@ -149,10 +152,11 @@ places = pa.DataFrameSchema(
         "geometry": pa.Column(
             Geometry(crs="EPSG:4326"),
             checks=pa.Check(
-                lambda s: s.is_valid & s.geom_type.eq("Point"), name="valid_points"
+                lambda s: s.is_valid & s.geom_type.eq("Point"),
+                name="valid_points",
             ),
             nullable=True,
-            description="Source location.",
+            description="Source point location.",
             metadata={"unit": None},
         ),
     },
@@ -160,73 +164,111 @@ places = pa.DataFrameSchema(
 )
 ```
 
-Declare the expected CRS explicitly. Reproject producer frames before returning them; validation preserves their CRS. Empty spatial tables still need active geometry and CRS metadata.
+Reproject spatial outputs to the declared CRS before returning them, and keep active geometry and CRS metadata on empty `GeoDataFrame`s. Full JSON results encode spatial outputs as WGS84 GeoJSON, while Arrow IPC streams and `ResultStore` preserve the declared CRS and logical types; see [Read, download, and export results](../../use/results/).
 
-## Describe units and inspect metadata
+## Return multiple outputs
 
-Set `metadata["unit"]` on each column. In the coverage example, `area_code` uses `None` because it identifies an area. The coverage fraction uses `"dimensionless"` because it divides one area by another. For measurements such as length or temperature, see [unit expressions in Python and JSON](../../reference/units/).
+For a single-output metric, return one `DataFrame` or `GeoDataFrame` directly. For a multi-output metric, return a `dict[str, pd.DataFrame]` whose keys match the declared `outputs` mapping:
 
-Lyra generates inspection and API metadata from the registered schema description. These descriptions include column constraints, units, and geometry.
+```python {11,24}
+import geopandas as gpd
+import pandas as pd
+from lyra.sdk import LocationDependency, metric
 
-Built-in check parameters use JSON values. Metadata describes Python checks by name and description; it cannot reconstruct their executable validation. Lyra compiles executable catalogs from registered live definitions. Keep imports and inspection free of data acquisition or resource initialization.
 
-## Return and encode validated tables
+@metric(
+    code_revision="1",
+    name="street_length_report",
+    description="Per-street lengths and total length across selected streets.",
+    inputs={"streets": LocationDependency(provider="city_streets")},
+    outputs={"lengths": LENGTHS, "summary": SUMMARY},
+)
+def street_length_report(
+    streets: gpd.GeoDataFrame,
+) -> dict[str, pd.DataFrame]:
+    lengths = pd.DataFrame(
+        {
+            "street_id": streets["location_id"],
+            "length_m": streets.geometry.length,
+        }
+    )
+    total = float(lengths["length_m"].sum())
+    summary = pd.DataFrame({"total_length_m": [total]})
+    return {"lengths": lengths, "summary": summary}
+```
 
-Return one DataFrame directly for one output, or a dictionary with exactly the declared names for several outputs. Include empty tables: every declared output must validate before an invocation succeeds.
-
-Repeated graph references reuse the validated result. Lyra supplies an independent frame for each handler argument, so your edits cannot affect another consumer or the retained result.
-
-Use the same Pandera declaration for validation and SQLite storage; you don’t need a second database schema. Registration rejects unsupported types without opening a database. Storage reconstructs these logical types:
-
-| Logical column | Storage and native reconstruction |
-| --- | --- |
-| String | `TEXT`; pandas string |
-| Signed 64-bit integer | `INTEGER`, from `-2**63` to `2**63 - 1`; pandas nullable `Int64` |
-| Finite 64-bit float | `REAL`; pandas nullable `Float64` |
-| Boolean | SQLite stores `0` or `1` as `INTEGER`. Lyra reads the column with pandas’ nullable `boolean` dtype. |
-| Geometry | WKB in a `BLOB`; Shapely/GeoPandas with the declared CRS |
-
-Lyra stores outputs in [SQLite strict tables](https://www.sqlite.org/stricttables.html), which require SQLite 3.37 or newer. If your declaration allows missing values, SQLite stores them as `NULL`.
-
-When you read an output, Lyra uses the declared type for each column, including empty and all-null columns. Lyra preserves logical values even if the dtype width or backing array changes.
-
-You own returned frames and nested metadata; editing them doesn’t change retained values. Address columns by name and rows by declared identifiers. Sort explicitly when you need a presentation order.
-
-Check any consumer assumptions beyond the producer contract, such as required properties or supported geometry. [Graph execution errors](../../concepts/graphs/#stop-at-the-first-failure) identify the failing node and dependency path.
-
-With `granularity="per_location"`, the handler may receive only locations with cache misses. That batch must pass every check independently, and combining its rows with retained partitions must also satisfy the checks. Use `granularity="full"` for constraints such as uniqueness of a code across locations.
-
-Change the metric’s `code_revision` when a validation change can reject previously accepted output. Update origin or provider identities when datasets change. Change the node ID or `code_revision` when declarations or callbacks change outputs. The calculation must produce the same logical values for identical effective inputs and revisions. See [reuse across executions](../../concepts/graphs/#reuse-tables-across-executions).
-
-Schema validity and serialization support are distinct requirements. Ordinary tables become records; spatial tables become GeoJSON in WGS84. Missing values become null.
-
-Publish identifiers as columns and align dependencies using those columns. Python result readers reconstruct logical dtypes from saved output descriptions.
-
-For isolated plugin tests, use `schema.strategy()` or `Model.to_schema().strategy()` with Hypothesis. Custom checks and geometry may need explicit strategies that generate valid data. Test invalid examples and public encoding as well as schema-generated valid examples. See [plugin tests](../testing/) and [result handling](../../use/results/).
+Include every declared output key even when one of the tables has zero rows. Lyra validates all returned outputs before downstream consumers or callers receive them.
 
 ## Declare location ownership
 
-Mark one `LocationDependency` as `primary=True` to assign output rows to that input’s locations. Every output then requires non-null string `location_id` and `row_key` columns. Each output’s `location_id` must occur in the primary input, whose [provider scope](../location-providers/#define-revision-coverage) identifies the dataset and revision.
+Mark one `LocationDependency` as `primary=True` to bind output rows to that input’s locations. Every output of a location-scoped metric must declare non-null string `location_id` and `row_key` columns with composite `unique=["location_id", "row_key"]`, and every returned `location_id` must belong to the primary input’s [provider scope](../location-providers/#define-revision-coverage).
 
-Reserve these column names for their structural roles:
+Reserve these four column names for structural roles:
 
-- `location_id`: record or row-owner ID
-- `source_location_id`: operation source ID
-- `row_key`: metric row key within one owner and output
-- `geometry`: active geometry column
+- **`location_id`**: required on location-scoped metric outputs; rejected on unpartitioned metric outputs
+- **`row_key`**: identifies a row within one `(location_id, output)` partition; rejected on unpartitioned metric outputs
+- **`source_location_id`**: forwarded by location operations; always rejected in metric outputs
+- **`geometry`**: active geometry column; rejected if given a non-geometry dtype
 
-Declare `unique=["location_id", "row_key"]` on each output schema. Choose keys that identify the calculation’s rows consistently, regardless of row order. For example, use `row_key="area"` when each location owns one area measurement.
+First declare a location-scoped schema with composite uniqueness and row-granularity metadata:
 
-Without a primary input, the metric is unpartitioned: it calculates over the complete selection without assigning output rows to locations. Use this scope for summaries, including summaries that consume location-scoped metric outputs.
+```python {15-20}
+import pandera.pandas as pa
+
+STREET_LENGTHS = pa.DataFrameSchema(
+    {
+        "location_id": pa.Column(
+            str, description="Street ID.", metadata={"unit": None}
+        ),
+        "row_key": pa.Column(
+            str, description="Measurement key.", metadata={"unit": None}
+        ),
+        "length_m": pa.Column(
+            float, description="Street length.", metadata={"unit": "m"}
+        ),
+    },
+    unique=["location_id", "row_key"],
+    strict=True,
+    metadata={
+        "meaning": "Centerline length per street",
+        "granularity": "One row per street",
+    },
+)
+```
+
+Then attach `primary=True` and `granularity="per_location"` on `@metric`:
+
+```python {6,8-9}
+@metric(
+    code_revision="1",
+    name="per_street_length",
+    description="Centerline length for each selected street.",
+    inputs={
+        "streets": LocationDependency(provider="city_streets", primary=True),
+    },
+    outputs={"lengths": STREET_LENGTHS},
+    granularity="per_location",
+)
+def per_street_length(streets: gpd.GeoDataFrame) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "location_id": streets["location_id"],
+            "row_key": "length",
+            "length_m": streets.geometry.length,
+        }
+    )
+```
+
+With `granularity="per_location"`, Lyra can pass only cache-missed locations to the metric function and combine the freshly validated rows with saved partitions. Keep schema checks valid both on a partial batch and on the combined result; use `granularity="full"` when a check spans all selected locations.
+
+Without a `primary=True` input, the metric is unpartitioned and calculates over the complete selection without binding rows to individual locations. Use unpartitioned metrics for summaries, including summaries over location-scoped dependencies.
 
 ### Handle shared targets and references
 
-[Operation mappings](../location-operations/) can associate several sources with the same target. Lyra forwards every source/target pair to the metric. Choose the rows your calculation needs:
+[Location operations](../location-operations/) can map several source locations to the same target record, forwarding one row per source/target pair with `source_location_id` and `location_id`. Handle duplicates explicitly according to your calculation:
 
 - Deduplicate `location_id` when calculating once per target record
-- Keep every pair and use distinct stable keys when calculating relationships
-- Keep independent reference selections complete, even when their IDs overlap the primary selection
+- Keep every pair with distinct `row_key` values (such as `source_location_id`) when calculating pairwise relationships
+- Keep independent reference selections complete even if their IDs overlap the primary selection
 
-Unpartitioned dependencies also retain their complete input context. Result collections are unordered, so sort them explicitly for presentation.
-
-You’re responsible for deterministic results and semantic correctness. Declare all dependencies and origins, choose stable keys, and honor any independence promise you make. Structural validation cannot prove those properties. For resource sharing across acquisition and calculation, follow [resource lifecycle rules](../resources/#manage-resource-clients-and-credentials).
+Update `code_revision` whenever a schema or validation change alters accepted outputs; see [Revisions, interventions, and caching](../../concepts/caching-and-revisions/#keep-cached-results-current). For property-based schema testing, see [Generate valid tables with Hypothesis](../testing/#generate-valid-tables-with-hypothesis).

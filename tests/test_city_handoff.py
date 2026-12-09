@@ -217,7 +217,11 @@ def city_server(
 def published_requests(relative: str) -> list[JsonObject]:
     """Read executable JSON requests without making prose part of the contract."""
     content = (CONTENT_DIR / relative).read_text()
-    sources = re.findall(r"```json[^\n]*\n(.*?)\n```", content, re.DOTALL)
+    sources = re.findall(
+        r"^[ \t]*```json[^\n]*\n(.*?)^[ \t]*```",
+        content,
+        re.MULTILINE | re.DOTALL,
+    )
     sources += re.findall(r"-d '(.*?)'", content, re.DOTALL)
     return [
         payload
@@ -228,7 +232,12 @@ def published_requests(relative: str) -> list[JsonObject]:
 
 @pytest.mark.parametrize(
     "guide",
-    ["quickstart.mdx", "use/rest-api.md", "use/mcp.md", "plugins/tutorial/package.md"],
+    [
+        "quickstart.mdx",
+        "use/rest-api.md",
+        "use/mcp.md",
+        "plugins/tutorial/test-and-package.mdx",
+    ],
 )
 def test_documented_requests_survive_server_handoff(
     city_server: CityServer, guide: str
