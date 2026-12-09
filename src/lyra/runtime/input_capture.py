@@ -1,7 +1,8 @@
 """Capture execution-owned location selections at the metric retention boundary."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
+from uuid import UUID, uuid4
 
 from lyra.contracts.outputs import forwarding_schema
 from lyra.contracts.provider_scope import DatasetScope, RecordReferences
@@ -12,6 +13,7 @@ from lyra.runtime.location_inputs import (
     InputSelection,
     LocationInputs,
     OperationSelection,
+    PublicationInputs,
 )
 from lyra.runtime.provider_records import ProviderRecords, provider_registration
 from lyra.runtime.sqlite_store import DamagedDataError
@@ -35,6 +37,8 @@ class CapturedInputs:
     locations: dict[str, "NativeLocationInput"]
     datasets: dict[str, DatasetScope]
     computations: tuple[tuple["Header", tuple[str, ...]], ...]
+    batch_id: UUID = field(default_factory=uuid4)
+    shared_names: frozenset[str] = frozenset()
 
 
 def capture_inputs(
@@ -57,10 +61,11 @@ def capture_inputs(
 
 
 def publish_inputs(
-    store: "SQLiteStore",
-    connection: "sa.Connection",
+    retained: PublicationInputs,
     catalog: "CompiledCatalog",
     captured: CapturedInputs,
+    *,
+    shared_references: dict[str, tuple[str, ...]] | None = None,
 ) -> dict[str, InputBindings]:
     """Publish the captured input selections on the metric writer's connection.
 
@@ -70,13 +75,14 @@ def publish_inputs(
     computations = captured.computations
     primary_name = catalog.graph.nodes[captured.node].node.primary_input
     primary = captured.locations.get(primary_name or "")
-    retained = LocationInputs(store)
+    store, connection = retained.store, retained.writer
     shared: dict[str, tuple[str, ...]] = {}
     grouped: dict[str, dict[str, tuple[str, ...]]] = {}
-    names = []
     for name, value in captured.locations.items():
+        if shared_references is not None and name in shared_references:
+            shared[name] = shared_references[name]
+            continue
         selection = _publish_records(store, connection, catalog, captured, name)
-        names.append(name)
 
         if (
             primary is not None
@@ -94,9 +100,11 @@ def publish_inputs(
                 )
         else:
             shared[name] = (_capture(retained, connection, selection, value, None),)
+            if shared_references is not None and name in captured.shared_names:
+                shared_references[name] = shared[name]
     return {
         header.value_key: InputBindings(
-            names=tuple(names),
+            names=tuple(captured.locations),
             selections=shared,
             groups={group: grouped[group] for group in partitions if group in grouped},
         )
@@ -367,13 +375,17 @@ def remember_inputs(
     invocation: "PreparedResolvedInvocation | CapturedInputs",
     captured: dict[str, InputBindings],
     matching: dict[str, tuple[str, ...]],
+    *,
+    already_matched: frozenset[str] = frozenset(),
 ) -> None:
     """Remember only complete execution-owned bindings for skipped consumers."""
     if invocation.bound_use is None:
         return
     for name, binding in invocation.bound_use.locations.items():
-        if binding.ids is None or set(binding.ids) != set(
-            invocation.locations[name].ids
+        if (
+            name in already_matched
+            or binding.ids is None
+            or set(binding.ids) != set(invocation.locations[name].ids)
         ):
             continue
         native = invocation.locations[name]

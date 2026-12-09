@@ -24,7 +24,12 @@ from lyra.runtime.input_capture import (
     remember_inputs,
 )
 from lyra.runtime.local import LocalRunner
-from lyra.runtime.location_inputs import InputBindings, InputSelection, LocationInputs
+from lyra.runtime.location_inputs import (
+    InputBindings,
+    InputSelection,
+    LocationInputs,
+    PublicationInputs,
+)
 from lyra.runtime.metric_tables import MetricTables
 from lyra.runtime.native_inputs import NativeLocationInput
 from lyra.runtime.planning.bindings import BoundLocation
@@ -451,7 +456,9 @@ def capture_native_inputs(
     captured = capture_inputs(invocation, ((header, ()),))
     invocation.locations["left"].frame.loc[:, "count"] = 44
     with store.transaction() as writer:
-        return publish_inputs(store, writer, catalog, captured)["count"]
+        return publish_inputs(PublicationInputs(store, writer), catalog, captured)[
+            "count"
+        ]
 
 
 def test_effective_input_capture_preserves_base_selection(tmp_path: Path) -> None:

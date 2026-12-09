@@ -26,9 +26,12 @@ if TYPE_CHECKING:
 class MetricTables:
     """Borrow a store for owned, producer-validated outputs."""
 
-    def __init__(self, store: SQLiteStore) -> None:
+    def __init__(
+        self, store: SQLiteStore, inputs: LocationInputs | None = None
+    ) -> None:
         """Bind storage without acquiring a connection."""
         self.store = store
+        self.inputs = inputs or LocationInputs(store)
 
     def publish(
         self,
@@ -63,9 +66,7 @@ class MetricTables:
             pending = self._pending(writer, publications, registrations)
             if pending:
                 self.store.register(writer, registrations)
-            LocationInputs(self.store).validate_bindings(
-                writer, tuple(p.bindings for p in pending)
-            )
+            self.inputs.validate_bindings(writer, tuple(p.bindings for p in pending))
             for publication in pending:
                 header = publication.header
                 writer.execute(self.store.layout.results.insert(), header.record())
@@ -122,9 +123,9 @@ class MetricTables:
             )
             if bindings is None:
                 pending.append(publication)
-            elif bindings != publication.bindings and not LocationInputs(
-                self.store
-            ).equivalent(connection, bindings, publication.bindings):
+            elif bindings != publication.bindings and not self.inputs.equivalent(
+                connection, bindings, publication.bindings
+            ):
                 msg = "Retained metric input bindings differ"
                 raise DamagedDataError(msg)
         return pending
@@ -158,9 +159,8 @@ class MetricTables:
         _check_partitions(saved, partitions)
         for registration in registrations:
             ComputationReader(self.store, connection, registration).prepare(saved, None)
-        inputs = LocationInputs(self.store)
-        bindings = inputs.bindings(connection, saved.value_key)
-        inputs.validate_bindings(connection, (bindings,))
+        bindings = self.inputs.bindings(connection, saved.value_key)
+        self.inputs.validate_bindings(connection, (bindings,))
         return bindings
 
     def lookup(

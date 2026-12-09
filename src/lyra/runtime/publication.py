@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import groupby, islice
 from typing import TYPE_CHECKING
+
+import pandas as pd
 
 from lyra.runtime.input_capture import (
     capture_skipped_inputs,
     publish_inputs,
     remember_inputs,
 )
-from lyra.runtime.location_inputs import InputBindings
+from lyra.runtime.location_inputs import InputBindings, PublicationInputs
 from lyra.runtime.metric_tables import MetricTables
 from lyra.runtime.operation_pairs import OperationPairs
 from lyra.runtime.provider_records import ProviderRecords
@@ -32,7 +35,8 @@ from lyra.runtime.sqlite_schema import Registration
 from lyra.runtime.sqlite_store import DamagedDataError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
+    from uuid import UUID
 
     import sqlalchemy as sa
 
@@ -40,6 +44,7 @@ if TYPE_CHECKING:
     from lyra.contracts.reports import ExecutionReport, NamedExecutionReport
     from lyra.contracts.results import ExecutionMetadata
     from lyra.contracts.results import ResultDescription as PublicDescription
+    from lyra.data.results import NativeOutputs
     from lyra.runtime.execution import (
         EvaluationCapture,
         ExecutionOutcome,
@@ -63,15 +68,15 @@ class FinalSelection:
 
     def write(
         self,
-        store: SQLiteStore,
-        connection: sa.Connection,
+        inputs: PublicationInputs,
         catalog: CompiledCatalog,
         report: ExecutionReport,
         on_publish: Callable[[sa.Connection], None] | None = None,
     ) -> PublicDescription:
         """Return verified metadata for the published report and selections."""
+        store, connection = inputs.store, inputs.writer
         description, registrations = self.prepare(store, connection, catalog)
-        return _ResultPublication(store).publish_metadata(
+        return _ResultPublication(store, inputs).publish_metadata(
             description, report, registrations, on_publish, connection=connection
         )
 
@@ -174,7 +179,8 @@ def commit_evaluation(
         msg = "Missing evaluation evidence"
         raise ValueError(msg)
     with store.transaction() as connection:
-        matching = _publish_backing(store, connection, catalog, outcome, report)
+        inputs = PublicationInputs(store, connection)
+        matching = _publish_backing(inputs, catalog, outcome, report)
         return FinalSelection(
             outcome.metadata,
             report.request,
@@ -185,7 +191,7 @@ def commit_evaluation(
                 if item.invocation == capture.root_identity
             },
             matching,
-        ).write(store, connection, catalog, report, on_publish)
+        ).write(inputs, catalog, report, on_publish)
 
 
 def publish_named_evaluation(
@@ -223,9 +229,10 @@ def commit_named_evaluation(
     completions: dict[str, dict[str, MetricCompletion]] = {}
     for item in outcome.completions:
         completions.setdefault(item.invocation, {})[item.output] = item
-    writer = _ResultPublication(store)
     with store.transaction() as connection:
-        matching = _publish_backing(store, connection, catalog, outcome, report)
+        inputs = PublicationInputs(store, connection)
+        matching = _publish_backing(inputs, catalog, outcome, report)
+        writer = _ResultPublication(store, inputs)
         for name, target in outcome.targets.items():
             root_id = report.targets[name]
             if root_id in roots:
@@ -258,12 +265,12 @@ def commit_named_evaluation(
 
 
 def _publish_backing(
-    store: SQLiteStore,
-    connection: sa.Connection,
+    inputs: PublicationInputs,
     catalog: CompiledCatalog,
     outcome: ExecutionOutcome | NamedExecutionOutcome,
     report: ExecutionReport | NamedExecutionReport,
 ) -> dict[str, tuple[str, ...]]:
+    store, connection = inputs.store, inputs.writer
     capture = outcome.capture
     if capture is None or capture.memo is None:
         msg = "Missing evaluation evidence"
@@ -283,34 +290,85 @@ def _publish_backing(
             pairs.lookup(header, ids, required=True, connection=connection)
         else:
             pairs.publish(((header, ids),), groups, connection=connection)
-    return _publish_metrics(store, connection, catalog, capture)
+    return _publish_metrics(inputs, catalog, capture)
+
+
+@dataclass
+class _PartitionOutput:
+    batch_id: UUID
+    header: Header
+    partitions: tuple[str, ...]
+    outputs: NativeOutputs
+    bindings: InputBindings
 
 
 def _publish_metrics(
-    store: SQLiteStore,
-    connection: sa.Connection,
+    inputs: PublicationInputs,
     catalog: CompiledCatalog,
     capture: EvaluationCapture,
 ) -> dict[str, tuple[str, ...]]:
-    tables = MetricTables(store)
+    store, connection = inputs.store, inputs.writer
+    tables = MetricTables(store, inputs)
     retained = dict(capture.retained_metrics)
     matching: dict[str, tuple[str, ...]] = {}
-    for key, (header, partitions) in capture.metric_refs.items():
-        unit = capture.load_metric(key)
-        if unit is None or unit.inputs is None:
-            retained[header.value_key] = header, partitions
-            continue
-        batch = unit.inputs
-        bindings = publish_inputs(store, connection, catalog, batch)
-        plugin = catalog.implementations[catalog.graph.nodes[batch.node].distribution]
-        tables.publish(
-            batch.computations,
-            unit.outputs,
-            plugin.output_storage(batch.node),
-            location_inputs=bindings,
-            connection=connection,
-        )
-        remember_inputs(batch, bindings, matching)
+
+    def partition_outputs() -> Iterator[_PartitionOutput]:
+        """Resolve input bindings while each selected unit is in memory.
+
+        Yields:
+            Output rows and binding keys independent of the decoded input frames.
+        """
+        shared_by_batch: dict[UUID, dict[str, tuple[str, ...]]] = {}
+        for key, (header, partitions) in capture.metric_refs.items():
+            unit = capture.load_metric(key)
+            if unit is None or unit.inputs is None:
+                retained[header.value_key] = header, partitions
+                continue
+            shared = shared_by_batch.setdefault(unit.inputs.batch_id, {})
+            already_matched = frozenset(shared)
+            bindings = publish_inputs(
+                inputs,
+                catalog,
+                unit.inputs,
+                shared_references=shared,
+            )
+            remember_inputs(
+                unit.inputs, bindings, matching, already_matched=already_matched
+            )
+            yield _PartitionOutput(
+                unit.inputs.batch_id,
+                header,
+                partitions,
+                unit.outputs,
+                bindings[header.value_key],
+            )
+
+    for _, fragments in groupby(partition_outputs(), key=lambda item: item.batch_id):
+        # Keep only selected output fragments while decoding spill files. Bound the
+        # temporary concatenation independently of the number of selected owners.
+        while chunk := list(islice(fragments, 128)):
+            first = chunk[0]
+            node = first.header.node_id
+            plugin = catalog.implementations[catalog.graph.nodes[node].distribution]
+            outputs = (
+                first.outputs
+                if len(chunk) == 1
+                else {
+                    name: pd.concat(
+                        [item.outputs[name] for item in chunk], ignore_index=True
+                    )
+                    for name in first.outputs
+                }
+            )
+            tables.publish(
+                tuple((item.header, item.partitions) for item in chunk),
+                outputs,
+                plugin.output_storage(node),
+                location_inputs={
+                    item.header.value_key: item.bindings for item in chunk
+                },
+                connection=connection,
+            )
     for header, partitions in retained.values():
         if not verify_metric(tables, connection, catalog, header, partitions):
             msg = f"Missing retained computation {header.value_key}"

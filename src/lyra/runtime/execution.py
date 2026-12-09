@@ -37,6 +37,7 @@ from lyra.runtime.input_capture import (
     remember_inputs,
 )
 from lyra.runtime.intervention_validation import validate_interventions
+from lyra.runtime.location_inputs import PublicationInputs
 from lyra.runtime.locations import LocationResolver, ProviderCapture
 from lyra.runtime.metric_scheduler import Completion, MetricScheduler
 from lyra.runtime.metric_tables import MetricTables
@@ -1592,7 +1593,7 @@ class GraphExecutor:
                     for name in metadata.outputs
                 },
                 completed.input_selections,
-            ).write(store, writer, self.catalog, report, publish_job)
+            ).write(PublicationInputs(store, writer), self.catalog, report, publish_job)
         metadata.location_inputs = projection.location_inputs
         completed.committed_report = report
 
@@ -1643,8 +1644,9 @@ class GraphExecutor:
                 persistence_boundary(completed.report.job_id),
                 store.transaction() as writer,
             ):
-                bindings = publish_inputs(store, writer, self.catalog, inputs)
-                MetricTables(store).publish(
+                retained = PublicationInputs(store, writer)
+                bindings = publish_inputs(retained, self.catalog, inputs)
+                MetricTables(store, retained).publish(
                     selections,
                     outputs,
                     plugin.output_storage(invocation.node),
@@ -1869,22 +1871,28 @@ def _capture_unit(
         raise RuntimeError(msg)
     group = partitions[0] if bound.per_location else None
     locations = inputs.locations
+    shared_names = set()
     primary_name = bound.primary_input or ""
     primary = bound.locations.get(primary_name) if bound.per_location else None
     if group is not None:
         selected = frozenset({group})
         owner = locations[primary_name].select_ids(selected)
-        locations = {
-            name: value.related_selection(owner) or value
-            for name, value in locations.items()
-        }
+        locations = {}
+        for name, value in inputs.locations.items():
+            related = value.related_selection(owner)
+            if related is None:
+                shared_names.add(name)
+            locations[name] = related or value
         outputs = {
             name: frame.loc[frame.location_id == group].reset_index(drop=True)
             for name, frame in outputs.items()
         }
         primary = primary.select(selected) if primary is not None else None
     captured = replace(
-        inputs, computations=((header, partitions),), locations=locations
+        inputs,
+        computations=((header, partitions),),
+        locations=locations,
+        shared_names=frozenset(shared_names),
     )
     dependencies = {}
     for dependency in bound.dependencies.values():

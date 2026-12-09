@@ -25,6 +25,7 @@ from lyra.contracts.value_identity import same_json
 from lyra.runtime.location_inputs import (
     InputBindings,
     InputSelection,
+    LocationInputs,
     _input_traversal,
     _InputTraversal,
 )
@@ -510,7 +511,7 @@ class ResultDescriptions:
         description: ResultDescription,
         job_id: str,
         *,
-        verify_inputs: bool = False,
+        verify_inputs: LocationInputs | None = None,
     ) -> PublicResultDescription:
         outputs = {}
         for name, output in description.outputs.items():
@@ -523,8 +524,8 @@ class ResultDescriptions:
                 owner_scope=deepcopy(output.owner_scope),
             )
         bindings = self._inputs(connection, description, retained)
-        if verify_inputs:
-            retained.validate_bindings(connection, (bindings,))
+        if verify_inputs is not None:
+            verify_inputs.validate_bindings(connection, (bindings,))
         inputs = retained.descriptions(connection, bindings)
         return PublicResultDescription(
             metric_name=description.metric_name,
@@ -651,6 +652,12 @@ class ResultDescriptions:
 class _ResultPublication(ResultDescriptions):
     """Private final-result transaction returning owned publication metadata."""
 
+    def __init__(
+        self, store: "SQLiteStore", inputs: LocationInputs | None = None
+    ) -> None:
+        super().__init__(store)
+        self.inputs = inputs or LocationInputs(store)
+
     def publish_metadata(
         self,
         description: ResultDescription,
@@ -705,7 +712,7 @@ class _ResultPublication(ResultDescriptions):
             self._selection(writer, description, name, check_overlap=True)
         with _input_traversal(self.store, writer) as inputs:
             projection = self._metadata(
-                writer, inputs, description, job_id, verify_inputs=True
+                writer, inputs, description, job_id, verify_inputs=self.inputs
             )
         if any(
             output.scope != root.outputs[name].scope

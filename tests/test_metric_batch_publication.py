@@ -2,15 +2,21 @@
 
 from pathlib import Path
 
+import geopandas as gpd
 import pandas as pd
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.sql.dml import Insert
 
 from lyra.contracts.errors import ExecutionPersistenceError
-from lyra.contracts.provider_scope import ProviderScope
+from lyra.contracts.provider_scope import ProviderScope, RecordReferences
+from lyra.runtime.input_selection import InputRows
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.location_inputs import InputBindings, LocationInputs
 from lyra.runtime.metric_tables import MetricTables
+from lyra.runtime.planning.provider_registry import RegisteredProvider
+from lyra.runtime.provider_records import ProviderRecords
+from lyra.runtime.result_store import ResultStore
 from lyra.runtime.sqlite_store import DamagedDataError, Header, SQLiteStore
 from lyra.sdk.storage_schema import describe
 from test_support.retained_input_workloads import retained_inputs, retained_workload
@@ -238,3 +244,88 @@ def test_execution_retry_reuses_only_committed_partitions(
     work.calls.clear()
     runner.run("root", inputs=retained_inputs(4, 3))
     assert work.calls == []
+
+
+@pytest.mark.usefixtures("database")
+@pytest.mark.parametrize("owners", [2, 8])
+def test_shared_reference_work_is_independent_of_owner_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owners: int
+) -> None:
+    """A cold publication processes the shared records a bounded number of times."""
+    runner = LocalRunner.from_definitions(
+        {"bench": retained_workload(derived=False).plugin},
+        result_store_path=tmp_path / "store",
+    )
+    shared = {f"r{i}" for i in range(4)}
+    submitted = []
+    validated = []
+    publish_records = ProviderRecords.publish
+    validate_records = InputRows.validate_records
+
+    def observe_publish(
+        self: ProviderRecords,
+        provider: RegisteredProvider,
+        frame: gpd.GeoDataFrame,
+        *,
+        references: RecordReferences | None = None,
+        connection: sa.Connection | None = None,
+    ) -> None:
+        submitted.extend(
+            location for location in frame.location_id if location in shared
+        )
+        publish_records(
+            self, provider, frame, references=references, connection=connection
+        )
+
+    def observe_validation(self: InputRows) -> None:
+        validated.extend(location for location in self.records if location in shared)
+        validate_records(self)
+
+    with runner.session() as session:
+        result = session.evaluate("root", inputs=retained_inputs(owners, len(shared)))
+        with monkeypatch.context() as probe:
+            probe.setattr(ProviderRecords, "publish", observe_publish)
+            probe.setattr(InputRows, "validate_records", observe_validation)
+            saved = session.publish(result)
+    # Provider backing and metric input publication can each submit a shared row.
+    assert set(submitted) == shared
+    assert len(submitted) <= 2 * len(shared)
+    assert sorted(validated) == sorted(shared)
+    (tmp_path / "store").touch()
+    with ResultStore.open(tmp_path / "store") as store:
+        job = saved.metadata.job_id
+        table = store.read_table(job, "data")
+        assert set(table.location_id) == {f"s{i}" for i in range(owners)}
+        assert set(table.value) == {len(shared)}
+        assert set(store.read_location_input(job, "main").location_id) == set(
+            table.location_id
+        )
+        assert set(store.read_location_input(job, "reference").location_id) == shared
+
+
+@pytest.mark.usefixtures("database")
+def test_spilled_named_targets_publish_their_own_shared_references(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "store"
+    runner = LocalRunner.from_definitions(
+        {"bench": retained_workload(derived=False).plugin},
+        result_store_path=path,
+        session_cache_bytes=0,
+    )
+    sizes = {"small": 2, "large": 4}
+    saved = runner.run(
+        targets={
+            name: {"metric": "root", "inputs": retained_inputs(3, size)}
+            for name, size in sizes.items()
+        }
+    )
+    path.touch()
+    with ResultStore.open(path) as store:
+        for name, size in sizes.items():
+            table = store.read_table(saved.metadata.job_id, "data", target=name)
+            assert set(table.value) == {size}
+            reference = store.read_location_input(
+                saved.metadata.job_id, "reference", target=name
+            )
+            assert set(reference.location_id) == {f"r{i}" for i in range(size)}

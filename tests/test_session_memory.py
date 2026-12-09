@@ -156,6 +156,8 @@ def capacity_runner(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     granularity: Literal["full", "per_location"],
+    *,
+    budget: int = 1_000_000,
 ) -> tuple[LocalRunner, list[tuple[str, ...]]]:
     work = []
 
@@ -181,17 +183,16 @@ def capacity_runner(
         local, "load_installed_plugin_definition", lambda _name: definition
     )
     path = tmp_path / "store"
-    runner = LocalRunner(
-        ["sample"], result_store_path=path, session_cache_bytes=1_000_000
-    )
+    runner = LocalRunner(["sample"], result_store_path=path, session_cache_bytes=budget)
     return runner, work
 
 
 @pytest.mark.usefixtures("database")
-def test_partial_ram_hit_publishes_selected_partition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("budget", [0, 1_000_000], ids=["spill", "ram"])
+def test_partial_session_hit_publishes_selected_partition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: int
 ) -> None:
-    runner, work = capacity_runner(tmp_path, monkeypatch, "per_location")
+    runner, work = capacity_runner(tmp_path, monkeypatch, "per_location", budget=budget)
     path = tmp_path / "store"
     with runner.session() as session:
         for ids in (["a", "b"], ["b", "c"]):

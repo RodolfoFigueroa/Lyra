@@ -195,7 +195,7 @@ class LocationInputs:
             ):
                 msg = "Retained correspondence input schema differs"
                 raise DamagedDataError(msg)
-            InputRows.prepare(self.store, writer, (selection,)).validate_records()
+            self._validate_records(writer, selection)
             table = self.store.layout.input_selections
             if (
                 writer.execute(
@@ -355,9 +355,12 @@ class LocationInputs:
                     references.update(dict.fromkeys(keys))
             for key in references:
                 selection = inputs.borrow_selection(connection, key)
-                InputRows.prepare(
-                    self.store, connection, (selection,)
-                ).validate_records()
+                self._validate_records(connection, selection)
+
+    def _validate_records(
+        self, connection: sa.Connection, selection: InputSelection
+    ) -> None:
+        InputRows.prepare(self.store, connection, (selection,)).validate_records()
 
     def bindings(self, connection: sa.Connection, key: str) -> InputBindings:
         """Read a computation's complete named bindings independently of reports.
@@ -427,6 +430,27 @@ class LocationInputs:
             "gpd.GeoDataFrame",
             InputRows.prepare(self.store, connection, selections).frame(),
         )
+
+
+class PublicationInputs(LocationInputs):
+    """Reuse successful backing-row checks within one append-only publication."""
+
+    def __init__(self, store: "SQLiteStore", writer: sa.Connection) -> None:
+        """Bind validation evidence to the active publication writer."""
+        super().__init__(store)
+        self.writer = writer
+        self._verified: set[str] = set()
+
+    def _validate_records(
+        self, connection: sa.Connection, selection: InputSelection
+    ) -> None:
+        if connection is not self.writer:
+            msg = "Publication inputs belong to another transaction"
+            raise RuntimeError(msg)
+        key = selection.key
+        if key not in self._verified:
+            super()._validate_records(connection, selection)
+            self._verified.add(key)
 
 
 class _InputTraversal(LocationInputs):
