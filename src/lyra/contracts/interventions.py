@@ -138,9 +138,10 @@ class AcceptedIntervention(InterventionSpec):
             }
             self._content_key = value_key(
                 {
-                    "add": sorted(
-                        self.add, key=lambda row: cast("str", row["location_id"])
-                    ),
+                    "add": [
+                        [location_id, self._record_keys[location_id]]
+                        for location_id in sorted(self._record_keys)
+                    ],
                     "remove": sorted(self.remove),
                 }
             )

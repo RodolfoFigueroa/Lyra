@@ -177,6 +177,9 @@ def test_native_json_and_retained_roundtrips_preserve_precision() -> None:
     restored = accept(from_json)
     assert restored == captured
     retained = AcceptedIntervention.model_validate_json(captured.model_dump_json())
+    for value in (restored, retained):
+        assert value.content_key == captured.content_key
+        assert value.record_keys == captured.record_keys
     for value in (captured, restored, retained):
         data = accepted_additions(value)
         assert data is not None
@@ -344,6 +347,8 @@ def test_row_index_column_and_action_order_do_not_change_values() -> None:
     reordered = data.iloc[::-1][list(reversed(data.columns))]
     reordered.index = pd.Index([99, -1])
     second = accept(native(reordered))
+    assert first.content_key == second.content_key
+    assert first.record_keys == second.record_keys
     assert {row["location_id"]: row for row in first.add} == {
         row["location_id"]: row for row in second.add
     }
@@ -358,6 +363,20 @@ def test_row_index_column_and_action_order_do_not_change_values() -> None:
     }
     assert accepted[0].remove == ["01", "1"]
     assert accepted[1].remove == ["1", "01"]
+    assert accepted[0].content_key == accept(spec(remove=["1", "01"])).content_key
+
+
+def test_content_keys_follow_row_edits_and_removals() -> None:
+    original = accept(native(additions()))
+    first, second = original.add
+    edited = accept(spec(add=[{**first, "label": "updated"}, second]))
+    assert edited.content_key != original.content_key
+    assert edited.record_keys["001"] != original.record_keys["001"]
+    assert edited.record_keys["1"] == original.record_keys["1"]
+
+    removal = accept(spec(add=original.add, remove=["other"]))
+    assert removal.content_key != original.content_key
+    assert removal.record_keys == original.record_keys
 
 
 @pytest.mark.parametrize("values", [[True, False], [True, None], [None, None], []])
