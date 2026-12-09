@@ -10,7 +10,6 @@ from shapely.geometry import Point, Polygon
 
 from lyra.contracts.errors import MetricResultError
 from lyra.sdk.provider_schema import ProviderSchema
-from test_support.location_schema import column
 from tests.provider_schema_helpers import declaration, frame
 
 
@@ -59,7 +58,7 @@ def test_requires_structural_columns(name: str) -> None:
 @pytest.mark.parametrize("name", ["source_location_id", "row_key"])
 def test_reserves_structural_names(name: str) -> None:
     schema = declaration()
-    schema.columns[name] = column(str)
+    schema.columns[name] = pa.Column(str, description="Column", metadata={"unit": None})
     with pytest.raises(ValueError, match="reserved"):
         ProviderSchema(schema)
 

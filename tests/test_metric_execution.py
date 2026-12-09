@@ -9,7 +9,6 @@ from shapely.geometry import Point
 from lyra.runtime.execution import GraphExecutionError
 from lyra.sdk import Dependency, Input, LocationDependency, metric
 from lyra.sdk.storage_schema import empty_frame
-from test_support.location_schema import column
 from tests.metric_execution_helpers import declaration, schema, setup
 
 
@@ -120,7 +119,17 @@ def test_no_partitions_skip_handler_and_preserve_empty_schema(*, spatial: bool) 
 
 def test_unpartitioned_empty_inputs_execute_and_complete_whole_computation() -> None:
     @declaration(
-        {"data": pa.DataFrameSchema({"count": column(int)}, strict=True)}, primary=False
+        {
+            "data": pa.DataFrameSchema(
+                {
+                    "count": pa.Column(
+                        int, description="Column", metadata={"unit": None}
+                    )
+                },
+                strict=True,
+            )
+        },
+        primary=False,
     )
     def findings(main: gpd.GeoDataFrame, reference: gpd.GeoDataFrame) -> object:
         assert reference.location_id.tolist() == ["reference"]

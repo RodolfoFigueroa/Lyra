@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import Mock
 from urllib.parse import urlencode, urlsplit
 
+import geopandas as gpd
+import pandas as pd
 import pytest
 from rq.exceptions import NoSuchJobError
 from rq.job import JobStatus
@@ -62,7 +64,7 @@ if TYPE_CHECKING:
 
 
 __all__ = ["database"]
-pytestmark = pytest.mark.usefixtures("database")
+pytestmark = pytest.mark.usefixtures("database", "require_duckdb_spatial")
 
 
 @dataclass
@@ -167,6 +169,12 @@ def city_server(
         config = LyraConfig.model_validate(
             tomllib.loads((ROOT / "examples/lyra-deployment/lyra.toml").read_text())
         )
+        config.resources["city_streets"].config["path"] = str(
+            tmp_path / "city_example/data/streets.parquet"
+        )
+        config.resources["city_blocks"].config["path"] = str(
+            tmp_path / "city_example/data/blocks.parquet"
+        )
         config.result_store_path = tmp_path / "results.sqlite3"
         config.result_store_path.touch()
         config.worker.temp_dir = tmp_path / "scratch"
@@ -251,7 +259,8 @@ def test_documented_requests_survive_server_handoff(
             item.distribution
             for item in city_server.config.plugins.installed
             if item.enabled
-        ]
+        ],
+        resource_config=city_server.config.resources,
     )
     for request in requests:
         metric = cast("str", request["metric"])
@@ -371,7 +380,7 @@ def test_inline_street_proposal_through_json_tools(city_server: CityServer) -> N
     }
     description = tool("lyra_describe_result", {"job_id": ref})["result"]["description"]
     assert description["location_inputs"]["streets"]["provider_scope"] == scope
-    expected = [{"street_id": "proposed-1", "length_m": 150.0}]
+    expected = [{"location_id": "proposed-1", "row_key": "street", "length_m": 150.0}]
 
     response = city_server.dispatch(
         "POST", "/jobs", json=request, headers=mcp_headers()
@@ -390,7 +399,7 @@ def test_native_street_proposal_across_runners_and_clients(tmp_path: Path) -> No
     example = runpy.run_path(str(path))
     metric = "city_street_lengths"
     inputs, changes = example["inputs"], [example["proposal"]]
-    expected = [{"street_id": "proposed-1", "length_m": 150.0}]
+    expected = [{"location_id": "proposed-1", "row_key": "street", "length_m": 150.0}]
     assert example["result"].tables["lengths"].to_dict("records") == expected
     development = example["runner"].run_development(
         metric, inputs=inputs, interventions=changes
@@ -415,21 +424,27 @@ def test_native_street_proposal_across_runners_and_clients(tmp_path: Path) -> No
 def test_retained_city_table_matches_local_run_beyond_preview(
     city_server: CityServer, tmp_path: Path
 ) -> None:
-    source = tmp_path / "city_example/data/city.json"
-    city = json.loads(source.read_text())
-    # Expand the temporary tutorial dataset past the five-row inspection limit.
-    city["streets"] += [
-        {**street, "id": street["id"] + "-copy"} for street in city["streets"]
-    ]
-    source.write_text(json.dumps(city))
+    source = tmp_path / "city_example/data/streets.parquet"
+    streets = gpd.read_parquet(source)
+    copies = streets.copy()
+    copies["location_id"] = [f"street-{index}" for index in range(4, 4 + len(streets))]
+    expanded = gpd.GeoDataFrame(
+        pd.concat([streets, copies], ignore_index=True),
+        geometry="geometry",
+        crs=streets.crs,
+    )
+    expanded.to_parquet(source, index=False)
     inputs: JsonObject = {
         "streets": {
             "provider": "city_streets",
-            "ids": [street["id"] for street in city["streets"]],
+            "ids": expanded["location_id"].tolist(),
         }
     }
     metric = "city_street_maintenance"
-    local = LocalRunner(plugins=["lyra-city-example"])
+    local = LocalRunner(
+        plugins=["lyra-city-example"],
+        resource_config=city_server.config.resources,
+    )
     expected = (
         local.run(
             metric,

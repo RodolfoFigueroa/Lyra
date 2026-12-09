@@ -9,21 +9,35 @@ Use `LocalRunner` to execute plugins directly inside your Python process and rec
 
 ## Load an installed plugin
 
-Add Lyra’s runtime extra and the city plugin from your checkout, replacing `/your_lyra_checkout_here` with the absolute path to your repository:
+Install Lyra’s runtime, the city plugin, and DuckDB’s spatial extension. Replace `/your_lyra_checkout_here` with your checkout’s absolute path:
 
 ```sh
 uv add --extra runtime /your_lyra_checkout_here
 uv add /your_lyra_checkout_here/examples/city-plugin
+uv run python -c "import duckdb; duckdb.sql('INSTALL spatial')"
 ```
 
-If you built your own copy in [Build a city plugin](../../plugins/tutorial/test-and-package/), export its `create_plugin` factory before installing that directory. The `lyra-city-example` package registers `city_street_maintenance`, its upstream metrics, and the bundled `city_streets` provider (code revision `"1"`, origin `example-city` at revision `"fixture_1"`).
+DuckDB caches the `spatial` extension after the first install. If you built your own copy in [Build a city plugin](../../plugins/tutorial/test-and-package/), export its `create_plugin` factory before installing that directory. The `lyra-city-example` package registers `city_street_maintenance`, its upstream metrics, and the `city_streets` and `city_blocks` providers for the bundled data.
 
-Save this script as `run_installed.py` and run `uv run python run_installed.py`:
+Create `run_installed.py` and bind the two providers to their bundled files:
 
-```python title="run_installed.py" {3-13,15-18}
+```python title="run_installed.py"
+from city_example.data import blocks_path, streets_path
 from lyra.runtime.local import LocalRunner
+from lyra.sdk import ResourceConfig
 
-runner = LocalRunner(plugins=["lyra-city-example"])
+runner = LocalRunner(
+    plugins=["lyra-city-example"],
+    resource_config={
+        "city_streets": ResourceConfig(config={"path": streets_path()}),
+        "city_blocks": ResourceConfig(config={"path": blocks_path()}),
+    },
+)
+```
+
+Add the request and print its result. Run `uv run python run_installed.py` to see the table and job ID:
+
+```python title="run_installed.py" {1-8,11-12}
 result = runner.run(
     "city_street_maintenance",
     inputs={
@@ -32,7 +46,6 @@ result = runner.run(
             "ids": ["street-1"],
         }
     },
-    parameters={"condition_threshold": 50},
 )
 tables = result.tables
 print(tables["maintenance"])
@@ -67,12 +80,14 @@ Omit `inputs` or `parameters` (or pass `None`) to use an empty mapping before va
 
 Test scenario changes without modifying the underlying dataset by passing an `Intervention` (a temporary set of record additions or removals for one run). Prepare added rows in the provider’s CRS (`EPSG:32614` for `city_streets`), assign each added row a new `location_id`, and list replaced IDs in `remove`:
 
-```python title="street_proposal.py" {7-18,21-23}
+```python title="street_proposal.py"
 import geopandas as gpd
 from shapely.geometry import LineString
 
+from city_example.data import streets_path
 from lyra.data.interventions import Intervention
 from lyra.runtime.local import LocalRunner
+from lyra.sdk import ResourceConfig
 
 additions = gpd.GeoDataFrame(
     {"location_id": ["proposed-1"], "condition_score": [20.0]},
@@ -86,10 +101,22 @@ proposal = Intervention(
     add=additions,
     remove=["street-1"],
 )
+```
+
+Add the request and run it against the proposed street. The intervention supplies the geometry for `proposed-1`:
+
+```python title="street_proposal.py" {1,8-11}
 inputs = {"streets": {"provider": "city_streets", "ids": ["proposed-1"]}}
-runner = LocalRunner(plugins=["lyra-city-example"])
+runner = LocalRunner(
+    plugins=["lyra-city-example"],
+    resource_config={
+        "city_streets": ResourceConfig(config={"path": streets_path()}),
+    },
+)
 result = runner.run(
-    "city_street_lengths", inputs=inputs, interventions=[proposal]
+    "city_street_lengths",
+    inputs=inputs,
+    interventions=[proposal],
 )
 print(result.tables["lengths"])
 ```
@@ -98,17 +125,29 @@ The `lengths` table returns `proposed-1` with `length_m` equal to `150.0`. Lyra 
 
 ## Compare scenarios in a session
 
-Open an `EvaluationSession` with `runner.session()` when you want to evaluate multiple scenarios against one set of open resources and commit only the result you choose.
+Open an `EvaluationSession` to evaluate two thresholds with the same open resources. Lyra can reuse work during the session. Call `session.publish()` to save the trial you choose.
 
-Inside a `with runner.session() as session:` block, `session.evaluate()` runs transiently in memory (sharing validated records, operation mappings, and metric outputs through `SessionMemo` up to `session_cache_bytes`) without writing to SQLite. Call `session.publish(trial)` to commit the chosen trial’s outputs, inputs, description, and report in one atomic transaction. Exiting the block closes resources and deletes spill files:
+Create `compare_scenarios.py` with the bundled street provider and a two-street selection:
 
-```python {7-15,24}
+```python title="compare_scenarios.py"
+from city_example.data import streets_path
 from lyra.runtime.local import LocalRunner
+from lyra.sdk import ResourceConfig
 
-runner = LocalRunner(plugins=["lyra-city-example"])
+runner = LocalRunner(
+    plugins=["lyra-city-example"],
+    resource_config={
+        "city_streets": ResourceConfig(config={"path": streets_path()}),
+    },
+)
 inputs = {
-    "streets": {"provider": "city_streets", "ids": ["street-1", "street-2"]}
+    "streets": {"provider": "city_streets", "ids": ["street-1", "street-2"]},
 }
+```
+
+Evaluate both thresholds and publish the trial with the most maintenance work within 150&nbsp;m:
+
+```python title="compare_scenarios.py" {3-9,13-16}
 with runner.session() as session:
     trials = [
         session.evaluate(
@@ -118,10 +157,8 @@ with runner.session() as session:
         )
         for threshold in (50, 90)
     ]
-    workloads = [
-        trial.tables["maintenance"]["maintenance_length_m"].sum()
-        for trial in trials
-    ]
+    tables = [trial.tables["maintenance"] for trial in trials]
+    workloads = [table["maintenance_length_m"].sum() for table in tables]
     selected = max(
         (i for i in range(len(trials)) if workloads[i] <= 150),
         key=workloads.__getitem__,
@@ -129,18 +166,32 @@ with runner.session() as session:
     saved = session.publish(trials[selected])
 ```
 
+The threshold of 50 fits the budget with 100&nbsp;m of maintenance. Exiting the session closes its resources and deletes session spill files.
+
 ### Evaluate named targets together
 
-Pass a nonempty `targets={...}` mapping to `runner.run()` or `session.evaluate()` to run several metrics, selections, or parameter sets as one shared evaluation. Shared nodes run once per evaluation even when you pass `reuse=False` to bypass SQLite and session caches:
+Use named targets to evaluate multiple requests together. Shared nodes run once in that evaluation, even when `reuse=False` bypasses SQLite and session caches. Start `evaluate_targets.py` with the same street selection:
 
-```python {9-19,23-25}
+```python title="evaluate_targets.py"
+from city_example.data import streets_path
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.results import ResultStore
+from lyra.sdk import ResourceConfig
 
-runner = LocalRunner(plugins=["lyra-city-example"])
+runner = LocalRunner(
+    plugins=["lyra-city-example"],
+    resource_config={
+        "city_streets": ResourceConfig(config={"path": streets_path()}),
+    },
+)
 inputs = {
-    "streets": {"provider": "city_streets", "ids": ["street-1", "street-2"]}
+    "streets": {"provider": "city_streets", "ids": ["street-1", "street-2"]},
 }
+```
+
+Use the two thresholds as target names and evaluate them together. Publish the evaluation, then read the table for `threshold_50`:
+
+```python title="evaluate_targets.py" {3-13,15-18}
 with runner.session() as session:
     evaluation = session.evaluate(
         targets={

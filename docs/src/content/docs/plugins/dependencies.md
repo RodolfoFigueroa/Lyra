@@ -15,6 +15,7 @@ A producer supplies a named output table, and a consumer requests it with `Depen
 import geopandas as gpd
 import pandas as pd
 from city_example.calculations import calculate_maintenance
+from city_example.data import streets_path
 from city_example.metrics import (
     MaintenanceParameters,
     street_conditions,
@@ -23,25 +24,38 @@ from city_example.metrics import (
 from city_example.provider import CityStreetProvider
 from city_example.schemas import MAINTENANCE, STREETS
 from lyra.runtime.local import LocalRunner
-from lyra.sdk import Dependency, LocationDependency, PluginDefinition, metric
+from lyra.sdk import (
+    Dependency,
+    LocationDependency,
+    PluginDefinition,
+    ResourceConfig,
+    metric,
+)
 ```
 
 Next declare `street_maintenance` requesting both upstream outputs in `inputs`:
 
-```python title="maintenance_graph.py" {5-12,15-20}
+```python title="maintenance_graph.py" {5-14}
 @metric(
     code_revision="1",
     name="city_street_maintenance",
     description="Street maintenance workload at the chosen threshold.",
     inputs={
-        "streets": LocationDependency(provider=STREETS),
+        "streets": LocationDependency(provider=STREETS, primary=True),
         "lengths": Dependency("lengths", producer="city_street_lengths"),
         "conditions": Dependency(
-            "conditions", producer="city_street_conditions"
+            "conditions",
+            producer="city_street_conditions",
         ),
     },
     outputs={"maintenance": MAINTENANCE},
+    granularity="per_location",
 )
+```
+
+Add the function directly below the decorator. It receives the tables from both producers:
+
+```python title="maintenance_graph.py" {4-5,8-12}
 def street_maintenance(
     streets: gpd.GeoDataFrame,
     parameters: MaintenanceParameters,
@@ -50,18 +64,25 @@ def street_maintenance(
 ) -> pd.DataFrame:
     del streets
     return calculate_maintenance(
-        lengths, conditions, parameters.condition_threshold
+        lengths,
+        conditions,
+        parameters.condition_threshold,
     )
 ```
 
 All three metrics declare the same `streets` input name, so Lyra forwards the selected streets to both producers automatically. Register the metrics and provider, run the graph locally, and print the resulting table:
 
-```python title="maintenance_graph.py" {6-15}
+```python title="maintenance_graph.py" {5-20}
 plugin = PluginDefinition(
     metrics=[street_lengths, street_conditions, street_maintenance],
     resources={"city_streets": CityStreetProvider},
 )
-runner = LocalRunner.from_definitions({"city": plugin})
+runner = LocalRunner.from_definitions(
+    {"city": plugin},
+    resource_config={
+        "city_streets": ResourceConfig(config={"path": streets_path()}),
+    },
+)
 tables = runner.run(
     "city_street_maintenance",
     inputs={
@@ -127,12 +148,10 @@ When the bound selection’s provider differs from what the producer requires, L
 
 Pass a `LocationDependency(operation=...)` inside `.bind()` when a dependency requires locations derived by one or more [location operations](../location-operations/). Lyra runs nested operations in order before invoking the metric:
 
-```python {6-14}
+```python {6-13}
 from lyra.sdk import Dependency, Input, LocationDependency
 
-records = Dependency(
-    output="street_records", producer="street_records"
-).bind(
+records = Dependency(output="street_records", producer="street_records").bind(
     streets=LocationDependency(
         operation="select_streets",
         parameters={"year": Input("parameters.year")},

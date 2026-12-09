@@ -124,7 +124,7 @@ Lyra keys cached values strictly by your declared revisions and resolved inputs;
 
 Leaving a revision unchanged after a behavior or data change returns stale results silently. Suppose you change `city_street_maintenance` to flag streets at or below `condition_threshold` (`<=` instead of `<`), or change `street-1`’s length from 100&nbsp;m to 120&nbsp;m, without bumping `code_revision` or `Origin.revision`. On the next run for `street-1` at threshold 50, Lyra computes the identical key, hits SQLite, skips your updated function, and returns the old 100&nbsp;m workload.
 
-Omitting `code_revision` is identical to passing `code_revision=None`, and nonblank string tokens compare verbatim (`"2"` and `"02"` are distinct). Recreate local runners and restart API and worker processes after updating plugin definitions so every process sharing a SQLite store honors the same identities. Read [Define location providers](../../plugins/location-providers/#define-revision-coverage) for provider revision rules.
+Omitting `code_revision` is identical to passing `code_revision=None`, and nonblank string tokens compare verbatim (`"1"` and `"01"` are distinct). Recreate local runners and restart API and worker processes after updating plugin definitions so every process sharing a SQLite store honors the same identities. Read [Define location providers](../../plugins/location-providers/#define-revision-coverage) for provider revision rules.
 
 ## Distinguish discovery from computation identity
 

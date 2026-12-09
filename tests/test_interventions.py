@@ -22,7 +22,6 @@ from lyra.data.interventions import Intervention
 from lyra.sdk.interventions import accept_interventions
 from lyra.sdk.provider_schema import ProviderSchema
 from test_support.imports import assert_fresh_imports
-from test_support.location_schema import column
 from tests.provider_schema_helpers import declaration, frame
 
 
@@ -30,9 +29,15 @@ def schema() -> ProviderSchema:
     declared = declaration()
     declared.columns.update(
         {
-            "label": column("string", nullable=True),
-            "height": column("Float64", nullable=True),
-            "enabled": column("boolean", nullable=True),
+            "label": pa.Column(
+                "string", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "height": pa.Column(
+                "Float64", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "enabled": pa.Column(
+                "boolean", nullable=True, description="Column", metadata={"unit": None}
+            ),
         }
     )
     return ProviderSchema(declared)
@@ -382,7 +387,9 @@ def test_content_keys_follow_row_edits_and_removals() -> None:
 @pytest.mark.parametrize("values", [[True, False], [True, None], [None, None], []])
 def test_nullable_bool_declaration_round_trip(values: list[bool | None]) -> None:
     declared = declaration()
-    declared.columns["active"] = column("bool", nullable=True)
+    declared.columns["active"] = pa.Column(
+        "bool", nullable=True, description="Column", metadata={"unit": None}
+    )
     data = frame().iloc[: len(values)].assign(active=pd.array(values, dtype="boolean"))
     registered = ProviderSchema(declared)
     (captured,) = accept_interventions([native(data)], {"trees": registered})
@@ -396,8 +403,12 @@ def test_nullable_bool_declaration_round_trip(values: list[bool | None]) -> None
 
 def test_nullable_bool_preserves_executable_check() -> None:
     declared = declaration()
-    declared.columns["active"] = column(
-        "bool", nullable=True, checks=pa.Check.eq(value=True)
+    declared.columns["active"] = pa.Column(
+        "bool",
+        nullable=True,
+        checks=pa.Check.eq(value=True),
+        description="Column",
+        metadata={"unit": None},
     )
     data = frame().assign(active=pd.array([False, None], dtype="boolean"))
     with pytest.raises(MetricResultError, match="equal_to"):
@@ -409,7 +420,9 @@ def test_numpy_string_provider_and_additions_preserve_values(
     values: list[str | None],
 ) -> None:
     declared = declaration()
-    declared.columns["label"] = column(String, nullable=True)
+    declared.columns["label"] = pa.Column(
+        String, nullable=True, description="Column", metadata={"unit": None}
+    )
     registered = ProviderSchema(declared)
     labels = pd.Series(values, dtype=object if values else "string")
     data = frame().iloc[: len(values)].assign(label=labels)
@@ -425,7 +438,9 @@ def test_numpy_string_provider_and_additions_reject_nonstring_cells(
     value: object,
 ) -> None:
     declared = declaration()
-    declared.columns["label"] = column(String)
+    declared.columns["label"] = pa.Column(
+        String, description="Column", metadata={"unit": None}
+    )
     registered = ProviderSchema(declared)
     data = frame().assign(label=pd.Series(["001", value], dtype=object))
     with pytest.raises(MetricResultError, match="label"):
@@ -455,8 +470,12 @@ def test_provider_and_additions_accept_either_string_storage(
 ) -> None:
     declared = declaration()
     other = "python" if storage == "pyarrow" else "pyarrow"
-    declared.columns["label"] = column(
-        f"string[{other}]", nullable=True, checks=pa.Check.str_startswith("0")
+    declared.columns["label"] = pa.Column(
+        f"string[{other}]",
+        nullable=True,
+        checks=pa.Check.str_startswith("0"),
+        description="Column",
+        metadata={"unit": None},
     )
     registered = ProviderSchema(declared)
     data = (

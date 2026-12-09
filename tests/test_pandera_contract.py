@@ -22,27 +22,6 @@ from lyra.sdk.plugin import PluginDefinition, metric
 from lyra.sdk.results import normalize_native_result
 
 
-def column(
-    dtype: object = int,
-    *,
-    checks: pa.Check | None = None,
-    nullable: bool = False,
-    required: bool = True,
-) -> pa.Column:
-    if dtype == "geometry":
-        dtype = Geometry(crs=4326)
-    if isinstance(dtype, Geometry) and checks is None:
-        checks = pa.Check(lambda s: s.is_valid, name="valid_geometry")
-    return pa.Column(
-        dtype,
-        description="Value",
-        metadata={"unit": None},
-        checks=checks,
-        nullable=nullable,
-        required=required,
-    )
-
-
 class StrictConfig(BaseConfig):
     """Require complete column contracts."""
 
@@ -69,7 +48,14 @@ def plugin(schema: OutputSchema) -> BoundPlugin:
 
 
 def test_model_and_object_equivalence_and_snapshot() -> None:
-    schema = pa.DataFrameSchema({"value": column(checks=pa.Check.ge(0))}, strict=True)
+    schema = pa.DataFrameSchema(
+        {
+            "value": pa.Column(
+                int, checks=pa.Check.ge(0), description="Value", metadata={"unit": None}
+            )
+        },
+        strict=True,
+    )
     assert compile_output(Values)[1] == compile_output(schema)[1]
     definition = plugin(schema)
     schema.columns.clear()
@@ -98,7 +84,14 @@ def test_invalid_results_even_with_ambient_validation_disabled(
 
 def test_nullable_and_empty() -> None:
     definition = plugin(
-        pa.DataFrameSchema({"value": column("Int64", nullable=True)}, strict=True)
+        pa.DataFrameSchema(
+            {
+                "value": pa.Column(
+                    "Int64", nullable=True, description="Value", metadata={"unit": None}
+                )
+            },
+            strict=True,
+        )
     )
     result = definition.normalize_result(
         "values", pd.DataFrame({"value": pd.array([1, None], dtype="Int64")})
@@ -110,8 +103,18 @@ def test_nullable_and_empty() -> None:
 @pytest.mark.parametrize(
     "schema",
     [
-        pa.DataFrameSchema({"value": column(object)}, strict=True),
-        pa.DataFrameSchema({"value": column(required=False)}, strict=True),
+        pa.DataFrameSchema(
+            {"value": pa.Column(object, description="Value", metadata={"unit": None})},
+            strict=True,
+        ),
+        pa.DataFrameSchema(
+            {
+                "value": pa.Column(
+                    int, required=False, description="Value", metadata={"unit": None}
+                )
+            },
+            strict=True,
+        ),
         pa.DataFrameSchema(
             {
                 "value": pa.Column(
@@ -121,9 +124,20 @@ def test_nullable_and_empty() -> None:
             strict=True,
         ),
         pa.DataFrameSchema({"value": pa.Column(int)}, strict=True),
-        pa.DataFrameSchema({"value": column()}, strict="filter"),
         pa.DataFrameSchema(
-            {"value": column(checks=pa.Check.ge(0, raise_warning=True))}, strict=True
+            {"value": pa.Column(int, description="Value", metadata={"unit": None})},
+            strict="filter",
+        ),
+        pa.DataFrameSchema(
+            {
+                "value": pa.Column(
+                    int,
+                    checks=pa.Check.ge(0, raise_warning=True),
+                    description="Value",
+                    metadata={"unit": None},
+                )
+            },
+            strict=True,
         ),
     ],
 )
@@ -135,7 +149,18 @@ def test_unsupported_declarations(schema: pa.DataFrameSchema) -> None:
 @pytest.mark.parametrize("geometries", [[Point(0, 0), None], [None], []])
 def test_spatial_contract(geometries: list[Point | None]) -> None:
     definition = plugin(
-        pa.DataFrameSchema({"geometry": column("geometry", nullable=True)}, strict=True)
+        pa.DataFrameSchema(
+            {
+                "geometry": pa.Column(
+                    Geometry(crs=4326),
+                    checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+                    nullable=True,
+                    description="Value",
+                    metadata={"unit": None},
+                )
+            },
+            strict=True,
+        )
     )
     frame = gpd.GeoDataFrame({"geometry": geometries}, geometry="geometry")
     declared = frame.set_crs(4326)
@@ -149,10 +174,23 @@ def test_spatial_contract(geometries: list[Point | None]) -> None:
 def test_infinity_and_lazy_diagnostics() -> None:
     with pytest.raises(MetricResultError, match="infinity"):
         plugin(
-            pa.DataFrameSchema({"value": column(float)}, strict=True)
+            pa.DataFrameSchema(
+                {
+                    "value": pa.Column(
+                        float, description="Value", metadata={"unit": None}
+                    )
+                },
+                strict=True,
+            )
         ).normalize_result("values", pd.DataFrame({"value": [float("inf")]}))
     schema = pa.DataFrameSchema(
-        {str(i): column(checks=pa.Check.ge(0)) for i in range(25)}, strict=True
+        {
+            str(i): pa.Column(
+                int, checks=pa.Check.ge(0), description="Value", metadata={"unit": None}
+            )
+            for i in range(25)
+        },
+        strict=True,
     )
     with pytest.raises(MetricResultError) as error:
         plugin(schema).normalize_result(
@@ -174,7 +212,14 @@ def test_categorical_values_reject_unsupported_scalars(values: list) -> None:
     with pytest.raises(ValueError, match="Unsupported output dtype"):
         compile_output(
             pa.DataFrameSchema(
-                {"value": column(pd.CategoricalDtype(values))}, strict=True
+                {
+                    "value": pa.Column(
+                        pd.CategoricalDtype(values),
+                        description="Value",
+                        metadata={"unit": None},
+                    )
+                },
+                strict=True,
             )
         )
 
@@ -184,7 +229,13 @@ def test_categorical_values_reject_unsupported_scalars(values: list) -> None:
 )
 def test_explicit_indexes_rejected(index: pa.Index | pa.MultiIndex) -> None:
     with pytest.raises(ValueError, match="cannot declare indexes"):
-        plugin(pa.DataFrameSchema({"value": column(int)}, strict=True, index=index))
+        plugin(
+            pa.DataFrameSchema(
+                {"value": pa.Column(int, description="Value", metadata={"unit": None})},
+                strict=True,
+                index=index,
+            )
+        )
 
 
 def test_model_index_rejected() -> None:
@@ -205,7 +256,10 @@ def test_model_index_rejected() -> None:
 )
 def test_normalized_index_and_order(index: pd.Index) -> None:
     schema = pa.DataFrameSchema(
-        {"key": column(int), "value": column(int)},
+        {
+            "key": pa.Column(int, description="Value", metadata={"unit": None}),
+            "value": pa.Column(int, description="Value", metadata={"unit": None}),
+        },
         strict=True,
         ordered=True,
         unique=["key", "value"],
@@ -270,7 +324,14 @@ def test_lazy_collects_multiple_outputs_atomically() -> None:
     ],
 )
 def test_supported_dtype_metadata_and_empty_tables(dtype: str) -> None:
-    schema = pa.DataFrameSchema({"value": column(dtype, nullable=True)}, strict=True)
+    schema = pa.DataFrameSchema(
+        {
+            "value": pa.Column(
+                dtype, nullable=True, description="Value", metadata={"unit": None}
+            )
+        },
+        strict=True,
+    )
     if dtype in {"int8", "uint64", "float32", "datetime64[ns, UTC]"}:
         with pytest.raises(ValueError, match="Unsupported output dtype"):
             compile_output(schema)
@@ -291,7 +352,14 @@ def test_declared_categorical_infinity_rejected_at_registration() -> None:
     with pytest.raises(ValueError, match="Unsupported output dtype"):
         compile_output(
             pa.DataFrameSchema(
-                {"value": column(pa.Category(categories=[float("inf")]))}, strict=True
+                {
+                    "value": pa.Column(
+                        pa.Category(categories=[float("inf")]),
+                        description="Value",
+                        metadata={"unit": None},
+                    )
+                },
+                strict=True,
             )
         )
 
@@ -313,11 +381,30 @@ def test_spatial_model_equivalence_and_crs_constraints() -> None:
             return series.is_valid
 
     schema = ga.DataFrameSchema(
-        {"geometry": column("geometry", nullable=True)}, strict=True
+        {
+            "geometry": pa.Column(
+                Geometry(crs=4326),
+                checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+                nullable=True,
+                description="Value",
+                metadata={"unit": None},
+            )
+        },
+        strict=True,
     )
     assert compile_output(Places)[1] == compile_output(schema)[1]
     constrained = plugin(
-        ga.DataFrameSchema({"geometry": column(Geometry(crs=4326))}, strict=True)
+        ga.DataFrameSchema(
+            {
+                "geometry": pa.Column(
+                    Geometry(crs=4326),
+                    checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+                    description="Value",
+                    metadata={"unit": None},
+                )
+            },
+            strict=True,
+        )
     )
     frame = gpd.GeoDataFrame({"geometry": [Point(1, 2)]}, geometry="geometry", crs=3857)
     with pytest.raises(MetricResultError):
@@ -326,14 +413,31 @@ def test_spatial_model_equivalence_and_crs_constraints() -> None:
     with pytest.raises(ValueError, match="geometry"):
         compile_output(
             ga.DataFrameSchema(
-                {"a": column("geometry"), "b": column("geometry")}, strict=True
+                {
+                    "a": pa.Column(
+                        Geometry(crs=4326),
+                        checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+                        description="Value",
+                        metadata={"unit": None},
+                    ),
+                    "b": pa.Column(
+                        Geometry(crs=4326),
+                        checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+                        description="Value",
+                        metadata={"unit": None},
+                    ),
+                },
+                strict=True,
             )
         )
 
 
 def test_explicit_helper_enforces_exact_columns_and_reports_column() -> None:
 
-    schema = pa.DataFrameSchema({"value": column(float)}, strict=True)
+    schema = pa.DataFrameSchema(
+        {"value": pa.Column(float, description="Value", metadata={"unit": None})},
+        strict=True,
+    )
     with pytest.raises(MetricResultError):
         normalize_native_result(
             "values", {"values": schema}, pd.DataFrame({"value": [1.0], "extra": [2]})
@@ -349,7 +453,13 @@ def test_explicit_helper_enforces_exact_columns_and_reports_column() -> None:
 def test_object_backed_date_and_string_serialization() -> None:
 
     definition = plugin(
-        pa.DataFrameSchema({"date": column(str), "text": column(String)}, strict=True)
+        pa.DataFrameSchema(
+            {
+                "date": pa.Column(str, description="Value", metadata={"unit": None}),
+                "text": pa.Column(String, description="Value", metadata={"unit": None}),
+            },
+            strict=True,
+        )
     )
     frame = pd.DataFrame(
         {"date": ["2026-01-02"], "text": pd.Series(["example"], dtype=object)}
@@ -360,7 +470,12 @@ def test_object_backed_date_and_string_serialization() -> None:
 
 @pytest.mark.parametrize("value", [17, ["nested"]])
 def test_numpy_string_metric_rejects_nonstring_object_cells(value: object) -> None:
-    definition = plugin(pa.DataFrameSchema({"label": column(String)}, strict=True))
+    definition = plugin(
+        pa.DataFrameSchema(
+            {"label": pa.Column(String, description="Value", metadata={"unit": None})},
+            strict=True,
+        )
+    )
     frame = pd.DataFrame({"label": pd.Series([value], dtype=object)})
     with pytest.raises(MetricResultError, match="label"):
         definition.normalize_result("values", frame)
@@ -368,7 +483,17 @@ def test_numpy_string_metric_rejects_nonstring_object_cells(value: object) -> No
 
 def test_geometry_infinity_fails_before_public_serialization() -> None:
     definition = plugin(
-        pa.DataFrameSchema({"geometry": column("geometry")}, strict=True)
+        pa.DataFrameSchema(
+            {
+                "geometry": pa.Column(
+                    Geometry(crs=4326),
+                    checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+                    description="Value",
+                    metadata={"unit": None},
+                )
+            },
+            strict=True,
+        )
     )
     frame = gpd.GeoDataFrame(
         {"geometry": [Point(float("inf"), 0)]}, geometry="geometry", crs=4326

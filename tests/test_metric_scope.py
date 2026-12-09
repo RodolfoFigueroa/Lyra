@@ -14,7 +14,6 @@ from lyra.contracts.metric_scope import Granularity
 from lyra.runtime.planning.native_bindings import bind_native_definitions
 from lyra.sdk.plugin import PluginDefinition, metric
 from lyra.sdk.results import normalize_native_result
-from test_support.location_schema import column
 from test_support.table_fixtures import value_schema
 from tests.metric_scope_helpers import identity_schema
 from tests.node_declaration_helpers import Tracts
@@ -40,7 +39,16 @@ def test_unmarked_inputs_are_unpartitioned(count: int) -> None:
         code_revision="1",
         description="Summary",
         inputs=inputs,
-        outputs={"data": pa.DataFrameSchema({"value": column(int)}, strict=True)},
+        outputs={
+            "data": pa.DataFrameSchema(
+                {
+                    "value": pa.Column(
+                        int, description="Column", metadata={"unit": None}
+                    )
+                },
+                strict=True,
+            )
+        },
     )((no_inputs, one_input, two_inputs)[count])
     plugin = PluginDefinition(metrics=[handler], resources={"tracts": Tracts})
     definition = plugin.declarations[0]
@@ -210,12 +218,18 @@ def test_weakened_structural_declarations_fail(fault: str) -> None:
         schema.columns["location_id"].unique = True
         schema.columns["row_key"].unique = True
     elif fault == "extra_unique":
-        schema.columns["value"] = column(int)
+        schema.columns["value"] = pa.Column(
+            int, description="Column", metadata={"unit": None}
+        )
         schema.unique = ["location_id", "row_key", "value"]
     elif fault == "source":
-        schema.columns["source_location_id"] = column(str)
+        schema.columns["source_location_id"] = pa.Column(
+            str, description="Column", metadata={"unit": None}
+        )
     elif fault == "geometry":
-        schema.columns["geometry"] = column(str)
+        schema.columns["geometry"] = pa.Column(
+            str, description="Column", metadata={"unit": None}
+        )
     else:
         schema = schema.rename_columns({"row_key": "alias"})
     with pytest.raises(PluginDefinitionError):
@@ -240,7 +254,16 @@ def test_unpartitioned_outputs_cannot_repurpose_structural_names(reserved: str) 
             name="bad",
             code_revision="1",
             description="Bad",
-            outputs={"data": pa.DataFrameSchema({reserved: column(str)}, strict=True)},
+            outputs={
+                "data": pa.DataFrameSchema(
+                    {
+                        reserved: pa.Column(
+                            str, description="Column", metadata={"unit": None}
+                        )
+                    },
+                    strict=True,
+                )
+            },
         )(handler)
 
 
@@ -254,7 +277,17 @@ def test_spatial_metric_dependencies_do_not_establish_ownership() -> None:
         description="Spatial",
         inputs={"main": Dependency("data", producer="producer")},
         outputs={
-            "data": pa.DataFrameSchema({"geometry": column(Geometry)}, strict=True)
+            "data": pa.DataFrameSchema(
+                {
+                    "geometry": pa.Column(
+                        Geometry(crs=4326),
+                        checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+                        description="Column",
+                        metadata={"unit": None},
+                    )
+                },
+                strict=True,
+            )
         },
     )(handler)
     definition = PluginDefinition(metrics=[handler]).declarations[0]
@@ -275,7 +308,14 @@ def test_all_named_outputs_require_the_declared_identity() -> None:
             inputs={"main": LocationDependency(provider="tracts", primary=True)},
             outputs={
                 "owned": identity_schema(),
-                "summary": pa.DataFrameSchema({"value": column(int)}, strict=True),
+                "summary": pa.DataFrameSchema(
+                    {
+                        "value": pa.Column(
+                            int, description="Column", metadata={"unit": None}
+                        )
+                    },
+                    strict=True,
+                ),
             },
         )(handler)
 
@@ -301,7 +341,12 @@ def test_spatial_owned_outputs_require_active_geometry() -> None:
         pass
 
     schema = identity_schema()
-    schema.columns["geometry"] = column(Geometry)
+    schema.columns["geometry"] = pa.Column(
+        Geometry(crs=4326),
+        checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+        description="Column",
+        metadata={"unit": None},
+    )
     metric(
         name="spatial",
         code_revision="1",

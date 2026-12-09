@@ -26,11 +26,6 @@ SITES_PROVIDER = "analysis_sites"
 BUFFERS = "analysis_buffers"
 
 
-def column(dtype: str, description: str, unit: str | None) -> pa.Column:
-    """Return a described Pandera column with explicit unit metadata."""
-    return pa.Column(dtype, description=description, metadata={"unit": unit})
-
-
 def shape_schema(attributes: dict[str, pa.Column] | None = None) -> pa.DataFrameSchema:
     """Return a strict schema retaining all declared provider attributes."""
     return pa.DataFrameSchema(
@@ -59,39 +54,57 @@ def shape_schema(attributes: dict[str, pa.Column] | None = None) -> pa.DataFrame
 
 SHAPES = shape_schema()
 BLOCK_SCHEMA = shape_schema(
-    {"street_records": column("str", "Complete member streets as JSON", None)}
+    {
+        "street_records": pa.Column(
+            "str",
+            description="Complete member streets as JSON",
+            metadata={"unit": None},
+        )
+    }
 )
 RELATIONSHIPS = pa.DataFrameSchema(
     {
-        "block_id": column("str", "Block ID", None),
-        "street_id": column("str", "Street ID", None),
-        "weight": column("float64", "Share attributed to this block", "dimensionless"),
+        "block_id": pa.Column("str", description="Block ID", metadata={"unit": None}),
+        "street_id": pa.Column("str", description="Street ID", metadata={"unit": None}),
+        "weight": pa.Column(
+            "float64",
+            description="Share attributed to this block",
+            metadata={"unit": "dimensionless"},
+        ),
     },
     strict=True,
 )
 SCORES = pa.DataFrameSchema(
     {
-        "id": column("str", "Result entity ID", None),
-        "score": column(
+        "id": pa.Column("str", description="Result entity ID", metadata={"unit": None}),
+        "score": pa.Column(
             "float64",
-            "Supporting street count, weighted by membership for block totals",
-            "count",
+            description=(
+                "Supporting street count, weighted by membership for block totals"
+            ),
+            metadata={"unit": "count"},
         ),
     },
     strict=True,
 )
 AREAS = pa.DataFrameSchema(
     {
-        "id": column("str", "Buffer ID", None),
-        "area_m2": column("float64", "Projected buffer area", "m**2"),
+        "id": pa.Column("str", description="Buffer ID", metadata={"unit": None}),
+        "area_m2": pa.Column(
+            "float64", description="Projected buffer area", metadata={"unit": "m**2"}
+        ),
     },
     strict=True,
 )
 SITES = pa.DataFrameSchema(
     {
-        "id": column("str", "Site ID", None),
-        "x": column("float64", "Projected easting", "m"),
-        "y": column("float64", "Projected northing", "m"),
+        "id": pa.Column("str", description="Site ID", metadata={"unit": None}),
+        "x": pa.Column(
+            "float64", description="Projected easting", metadata={"unit": "m"}
+        ),
+        "y": pa.Column(
+            "float64", description="Projected northing", metadata={"unit": "m"}
+        ),
     },
     strict=True,
 )

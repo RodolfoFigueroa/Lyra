@@ -15,7 +15,6 @@ from lyra.sdk import (
 )
 from test_support.cache_workloads import CacheWorkload
 from test_support.location_resolution import Provider
-from test_support.location_schema import column
 
 
 def retained_workload(
@@ -81,9 +80,15 @@ def retained_workload(
         outputs={
             "data": pa.DataFrameSchema(
                 {
-                    "location_id": column(str),
-                    "row_key": column(str),
-                    "value": column(int),
+                    "location_id": pa.Column(
+                        str, description="Column", metadata={"unit": None}
+                    ),
+                    "row_key": pa.Column(
+                        str, description="Column", metadata={"unit": None}
+                    ),
+                    "value": pa.Column(
+                        int, description="Column", metadata={"unit": None}
+                    ),
                 },
                 strict=True,
                 unique=["location_id", "row_key"],

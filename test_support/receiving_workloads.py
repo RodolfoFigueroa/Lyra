@@ -21,7 +21,6 @@ from lyra.sdk import (
 )
 from test_support.canonical_execution import CanonicalWorkload
 from test_support.location_resolution import Provider, selection
-from test_support.location_schema import column
 
 
 class RouteParameters(MetricParameters):
@@ -68,9 +67,15 @@ def receiving_workload(rows: int, *, nested: bool) -> CanonicalWorkload:
         outputs={
             "rows": pa.DataFrameSchema(
                 {
-                    "location_id": column(str),
-                    "row_key": column(str),
-                    "value": column(int),
+                    "location_id": pa.Column(
+                        str, description="Column", metadata={"unit": None}
+                    ),
+                    "row_key": pa.Column(
+                        str, description="Column", metadata={"unit": None}
+                    ),
+                    "value": pa.Column(
+                        int, description="Column", metadata={"unit": None}
+                    ),
                 },
                 strict=True,
                 unique=["location_id", "row_key"],
@@ -104,7 +109,16 @@ def receiving_workload(rows: int, *, nested: bool) -> CanonicalWorkload:
             "places": LocationDependency(provider=Provider.id),
             "values": Dependency("rows", producer="measure").bind(places=binding),
         },
-        outputs={"total": pa.DataFrameSchema({"value": column(int)}, strict=True)},
+        outputs={
+            "total": pa.DataFrameSchema(
+                {
+                    "value": pa.Column(
+                        int, description="Column", metadata={"unit": None}
+                    )
+                },
+                strict=True,
+            )
+        },
     )
     def receiving(
         places: gpd.GeoDataFrame, values: pd.DataFrame, *, parameters: RouteParameters

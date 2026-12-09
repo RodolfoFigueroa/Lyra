@@ -8,7 +8,7 @@ sidebar: { label: "1. Register and run a metric" }
 import { Steps } from '@astrojs/starlight/components';
 import CodeExample from '../../../../components/CodeExample.astro';
 
-Wrap an existing street-length calculation as a Lyra metric and verify its three output rows. In this chapter, you’ll create `city_example/tutorial.py`, register your first metric function inside a `create_plugin()` factory, run it with `LocalRunner`, and write your first pytest check in `tests/test_tutorial.py`.
+Wrap an existing street-length calculation as a Lyra metric and verify its three output rows. In this chapter, you’ll create `city_example/tutorial.py`, register your first metric function inside a `create_plugin()` factory, and run it with `LocalRunner`.
 
 <Steps>
 
@@ -18,28 +18,28 @@ Wrap an existing street-length calculation as a Lyra metric and verify its three
 
    <CodeExample path="examples/city-plugin/city_example/calculations.py" region="lengths" lang="python" meta="{7-12}" />
 
-   Because the bundled city uses EPSG:32614, geometry lengths are already in meters. When you adapt your own code, project geometries into a CRS suitable for length or area measurements before computing them.
+   Because `streets.parquet` uses `EPSG:32614`, geometry lengths are already in meters. When you adapt your own code, project geometries into a CRS suitable for length or area measurements before computing them.
 
 1. ## Declare the output schema
 
-   Downstream metrics and callers need a strict column contract. The supplied `LENGTHS` Pandera schema declares a string `street_id` column and a `length_m` column in meters:
+   Downstream metrics and callers need a strict column contract. The supplied `FIXTURE_LENGTHS` Pandera schema declares a string `street_id` column and a `length_m` column in meters:
 
-   <CodeExample path="examples/city-plugin/city_example/schemas.py" region="lengths" lang="python" meta="{3-4,7-10}" />
+   <CodeExample path="examples/city-plugin/city_example/schemas.py" region="fixture_lengths" lang="python" meta="{3-11,14-17}" />
 
-   Here `column(...)` is a small helper defined in `city_example/schemas.py` rather than a Lyra built-in. It wraps `pa.Column` with a description and a unit: `None` for unitless identifiers like `street_id`, and `"m"` for lengths in meters. You can also [declare Pandera columns directly](../../outputs/#declare-a-model).
+   Each `pa.Column` declares a data type, a description, and a unit in `metadata["unit"]`. Use `None` for unitless identifiers like `street_id` and `"m"` for lengths in meters. See [Declare output tables and units](../../outputs/) for the full schema requirements.
 
 1. ## Register the metric function
 
-   Create `city_example/tutorial.py` in `examples/city-plugin/` and import the calculation, bundled loader, origin, and schema:
+   Create `city_example/tutorial.py` in `examples/city-plugin/` and import the calculation, GeoParquet loader, origin, and schema:
 
    ```python title="city_example/tutorial.py"
    import pandas as pd
    from lyra.sdk import PluginDefinition, metric
 
    from city_example.calculations import calculate_lengths
-   from city_example.data import load_city, street_frame
+   from city_example.data import load_streets
    from city_example.provider import CITY_ORIGIN
-   from city_example.schemas import LENGTHS
+   from city_example.schemas import FIXTURE_LENGTHS
    ```
 
    Add `fixture_lengths` below those imports. The `@metric` decorator registers the metric name and output schema that Lyra validates on every run, while `code_revision` and `origins` tag your implementation and bundled dataset version for [caching and provenance](../../../concepts/caching-and-revisions/):
@@ -48,7 +48,7 @@ Wrap an existing street-length calculation as a Lyra metric and verify its three
 
    Notice the three naming layers: `city_street_lengths` names the metric, `lengths` names the output table, and `length_m` names one column inside that table.
 
-   Add a `create_plugin()` factory at the bottom of `city_example/tutorial.py`. You’ll keep this same factory name throughout the tutorial and export it in Chapter 7:
+   Add a `create_plugin()` factory at the bottom of `city_example/tutorial.py`. You’ll keep this same factory name throughout the tutorial and export it in Chapter 8:
 
    ```python title="city_example/tutorial.py" {2}
    def create_plugin() -> PluginDefinition:
@@ -91,31 +91,6 @@ Wrap an existing street-length calculation as a Lyra metric and verify its three
    | street-1 | 100.0 |
    | street-2 | 200.0 |
    | street-3 | 300.0 |
-
-1. ## Test the first result
-
-   Create `tests/test_tutorial.py` and verify the street IDs and measured lengths against known values. Passing `result_store_path=tmp_path / "results.sqlite3"` gives each test an isolated SQLite store so tests never write to your working directory:
-
-   ```python title="tests/test_tutorial.py" {10-16}
-   from city_example.tutorial import create_plugin
-   from lyra.runtime.local import LocalRunner
-
-
-   def test_lengths_match_the_fixture(tmp_path):
-       runner = LocalRunner.from_definitions(
-           {"city": create_plugin()},
-           result_store_path=tmp_path / "results.sqlite3",
-       )
-       table = runner.run("city_street_lengths").tables["lengths"]
-       assert table.street_id.tolist() == [
-           "street-1",
-           "street-2",
-           "street-3",
-       ]
-       assert table.length_m.tolist() == [100.0, 200.0, 300.0]
-   ```
-
-   Run `uv run pytest tests/test_tutorial.py`. Your test suite starts green and will grow with every chapter.
 
 </Steps>
 

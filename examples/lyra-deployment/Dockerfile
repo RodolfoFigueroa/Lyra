@@ -22,6 +22,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=production-builder /app/.venv /app/.venv
 COPY --from=lyra LICENSE /app/LICENSE
+COPY --from=city city_example/data/streets.parquet city_example/data/blocks.parquet /app/data/
+RUN python -c "import duckdb; duckdb.sql('INSTALL spatial')"
 WORKDIR /app
 RUN mkdir -p /lyra_data/config /lyra_data/secrets /lyra_data/cache/jobs /lyra_data/logs
 VOLUME /lyra_data

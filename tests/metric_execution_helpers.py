@@ -14,14 +14,13 @@ from lyra.runtime.execution import GraphExecutor
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.native_inputs import NativeLocationInput
 from lyra.sdk import Dependency, LocationDependency, PluginDefinition, metric
-from test_support.location_schema import column
 from tests.node_declaration_helpers import Tracts
 
 
 def schema(*, spatial: bool = False) -> pa.DataFrameSchema:
     columns = {
-        "location_id": column(str),
-        "row_key": column(str),
+        "location_id": pa.Column(str, description="Column", metadata={"unit": None}),
+        "row_key": pa.Column(str, description="Column", metadata={"unit": None}),
         "value": pa.Column(
             "Int64",
             nullable=True,
@@ -31,7 +30,12 @@ def schema(*, spatial: bool = False) -> pa.DataFrameSchema:
         ),
     }
     if spatial:
-        columns["geometry"] = column(Geometry)
+        columns["geometry"] = pa.Column(
+            Geometry(crs=4326),
+            checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+            description="Column",
+            metadata={"unit": None},
+        )
     return pa.DataFrameSchema(columns, strict=True, unique=["location_id", "row_key"])
 
 

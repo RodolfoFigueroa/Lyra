@@ -1,4 +1,3 @@
-import logging
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from tempfile import TemporaryDirectory
@@ -109,9 +108,7 @@ def test_active_evaluation_includes_cleanup() -> None:
     close.assert_called_once()
 
 
-def test_dependency_is_bound_to_each_evaluation(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_dependency_is_bound_to_each_evaluation() -> None:
     setups = []
 
     class Records(BaseIO, EvaluationScoped):
@@ -129,12 +126,9 @@ def test_dependency_is_bound_to_each_evaluation(
             self.rows = None
 
         def append(self, count: int) -> pd.DataFrame:
-            with self.operation("append"):
-                assert self.rows is not None
-                self.rows = pd.concat(
-                    [self.rows, value_frame(count)], ignore_index=True
-                )
-                return self.rows
+            assert self.rows is not None
+            self.rows = pd.concat([self.rows, value_frame(count)], ignore_index=True)
+            return self.rows
 
     class Reader(BaseIO):
         records: Annotated[Records, Resource("records")]
@@ -160,7 +154,6 @@ def test_dependency_is_bound_to_each_evaluation(
             )
         }
     )
-    caplog.set_level(logging.INFO)
     with runner.session() as session:
         first = session.evaluate("read", parameters={"count": 2}, reuse=False)
         second = session.evaluate("read", parameters={"count": 3}, reuse=False)
@@ -170,12 +163,6 @@ def test_dependency_is_bound_to_each_evaluation(
     assert first.tables["data"].value.tolist() == [0, 1]
     assert expected.tables["data"].value.tolist() == [0, 1, 2]
     pd.testing.assert_frame_equal(second.tables["data"], expected.tables["data"])
-    assert [
-        (fields["node"], fields["job_id"])
-        for record in caplog.records
-        if isinstance(fields := getattr(record, "structured_fields", None), dict)
-        and fields.get("operation") == "append"
-    ] == [("read", result.report.job_id) for result in (first, second, expected)]
 
 
 def test_failed_setup_closes_session_and_preserves_attribution() -> None:

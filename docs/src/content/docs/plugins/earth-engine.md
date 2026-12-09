@@ -25,7 +25,7 @@ class EarthEngineSettings(IOConfig):
     project: str = Field(min_length=1)
 ```
 
-Subclass `BaseIO[EarthEngineSettings]` to declare `service_account_json` in `secret_names`, initialize `ee` in `setup()`, reset it in `close()`, and wrap requests inside `with self.operation("read"):`:
+Subclass `BaseIO[EarthEngineSettings]` to declare `service_account_json` in `secret_names`. Initialize Earth Engine in `setup()` and reset it in `close()`.
 
 ```python {2-3,15}
 class EarthEngineIO(BaseIO[EarthEngineSettings]):
@@ -42,11 +42,10 @@ class EarthEngineIO(BaseIO[EarthEngineSettings]):
         ee.Reset()
 
     def mean_elevation(self, regions: gpd.GeoDataFrame) -> pd.Series:
-        with self.operation("read"):
-            img = ee.Image("USGS/SRTMGL1_003").select("elevation")
-            return reduce_ee_image_over_gdf(
-                regions, img, reducer=ee.Reducer.mean(), scale=30
-            )
+        img = ee.Image("USGS/SRTMGL1_003").select("elevation")
+        return reduce_ee_image_over_gdf(
+            regions, img, reducer=ee.Reducer.mean(), scale=30
+        )
 ```
 
 Keep imports, factories, and plugin inspection free of `ee.Initialize()` calls or credential reads so operators and tests can inspect your plugin without credentials.

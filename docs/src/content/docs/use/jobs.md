@@ -75,7 +75,7 @@ During `wait()`, the Python client retries up to five consecutive transient poll
 - Connection failures and request timeouts
 - Retryable HTTP 429, HTTP 500, HTTP 502, HTTP 503, and HTTP 504 responses
 
-Retry delays double from 1s across the five attempts (~1s, 2s, 4s, 8s, and 16s) with ±10% random jitter, and a valid `Retry-After` header overrides the computed delay. Authentication errors, invalid payloads, Transport Layer Security (TLS) configuration errors, and non-retryable service errors fail immediately. Exhausting five retries raises `JobPollingError`, and exceeding the wait deadline raises `JobWaitTimeoutError`; neither submits a new job.
+Retry delays double from 1s across the five attempts (~1s, 2s, 4s, 8s, and 16s) with ±10% random jitter, and a valid `Retry-After` header overrides the computed delay. Authentication errors, invalid payloads, TLS configuration errors, and non-retryable service errors fail immediately. Exhausting five retries raises `JobPollingError`, and exceeding the wait deadline raises `JobWaitTimeoutError`; neither submits a new job.
 
 ## Handle connection and service errors
 

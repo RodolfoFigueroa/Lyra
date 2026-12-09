@@ -5,6 +5,7 @@ import geopandas as gpd
 import ibis
 import ibis.expr.datatypes as dt
 import pandas as pd
+import pandera.pandas as pandera
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -16,7 +17,6 @@ from lyra.runtime.resources import ResourceScope
 from lyra.sdk import Origin, ParquetLocationProvider, PluginDefinition, ResourceConfig
 from lyra.sdk.provider_schema import ProviderSchema
 from lyra.sdk.query_schema import compile_query_schema
-from test_support.location_schema import column
 from tests.provider_schema_helpers import declaration, frame
 
 
@@ -27,12 +27,24 @@ class Places(ParquetLocationProvider):
     schema = declaration()
     schema.columns.update(
         {
-            "label": column("string", nullable=True),
-            "height": column("Float64", nullable=True),
-            "active": column("boolean", nullable=True),
-            "integer": column("int64"),
-            "number": column("float64"),
-            "flag": column("bool"),
+            "label": pandera.Column(
+                "string", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "height": pandera.Column(
+                "Float64", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "active": pandera.Column(
+                "boolean", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "integer": pandera.Column(
+                "int64", description="Column", metadata={"unit": None}
+            ),
+            "number": pandera.Column(
+                "float64", description="Column", metadata={"unit": None}
+            ),
+            "flag": pandera.Column(
+                "bool", description="Column", metadata={"unit": None}
+            ),
         }
     )
 

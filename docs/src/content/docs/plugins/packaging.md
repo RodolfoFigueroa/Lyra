@@ -30,7 +30,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "your-plugin-distribution"
-version = "0.1.0"
+version = "1.0.0"
 requires-python = ">=3.11"
 dependencies = [
     "lyra[sdk]",
@@ -81,7 +81,7 @@ plugin = create_plugin()
 print(plugin.describe("city_street_maintenance"))
 ```
 
-The city plugin bundles `city_example/data/city.json` and uses distribution name `lyra-city-example` when you [enable it in a deployment](../../operate/plugins/).
+The city plugin bundles `city_example/data/streets.parquet` and `city_example/data/blocks.parquet` and uses distribution name `lyra-city-example` when you [enable it in a deployment](../../operate/plugins/).
 
 ## Inspect definitions with the CLI
 

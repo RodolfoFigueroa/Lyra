@@ -34,6 +34,7 @@
           "plugins/tutorial/dependencies",
           "plugins/tutorial/canonical",
           "plugins/tutorial/blocks",
+          "plugins/tutorial/caching",
           "plugins/tutorial/test-and-package"
         ]
       },

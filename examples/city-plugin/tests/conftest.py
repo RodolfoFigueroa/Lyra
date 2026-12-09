@@ -2,7 +2,29 @@
 
 import socket
 
+import duckdb
 import pytest
+
+
+@pytest.fixture(scope="session")
+def require_duckdb_spatial() -> None:
+    """Check local extension metadata before Ibis can attempt installation."""
+    with duckdb.connect(
+        ":memory:",
+        config={
+            "autoinstall_known_extensions": False,
+            "autoload_known_extensions": False,
+        },
+    ) as connection:
+        installed = connection.execute(
+            "SELECT installed FROM duckdb_extensions() WHERE extension_name = 'spatial'"
+        ).fetchone()
+    if installed != (True,):
+        pytest.fail(
+            "Install DuckDB spatial before running GeoParquet tests. "
+            """Run uv run python -c "import duckdb; duckdb.sql('INSTALL spatial')".""",
+            pytrace=False,
+        )
 
 
 @pytest.fixture

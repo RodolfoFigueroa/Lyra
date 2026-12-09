@@ -37,6 +37,10 @@ jobs:
         shell: bash
         run: uv sync --frozen
 
+      - name: Install DuckDB spatial extension
+        shell: bash
+        run: uv run python -c "import duckdb; duckdb.sql('INSTALL spatial')"
+
       - name: Check formatting
         shell: bash
         run: uv run ruff format --check .

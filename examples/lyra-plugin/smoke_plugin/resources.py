@@ -121,7 +121,7 @@ class CensusDatabaseIO(BaseIO[CensusDatabaseConfig]):
         Returns:
             The query's ordinary tabular result.
         """
-        with self.operation("query"), self._require_engine().connect() as conn:
+        with self._require_engine().connect() as conn:
             return cast("_DataFrameReader", pd.read_sql_query)(
                 text(sql), conn, params=params
             )
@@ -142,7 +142,7 @@ class CensusDatabaseIO(BaseIO[CensusDatabaseConfig]):
         Returns:
             The query's spatial table with the selected geometry column.
         """
-        with self.operation("query"), self._require_engine().connect() as conn:
+        with self._require_engine().connect() as conn:
             return cast("_GeoDataFrameReader", geopandas.read_postgis)(
                 text(sql), conn, params=params, geom_col=geom_col, crs=crs
             )

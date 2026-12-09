@@ -14,7 +14,6 @@ from lyra.sdk.output_schema import compile_output
 from lyra.sdk.provider_schema import ProviderSchema
 from lyra.sdk.results import normalize_native_result
 from lyra.sdk.storage_schema import empty_frame
-from test_support.location_schema import column
 from tests.provider_schema_helpers import declaration
 from tests.provider_schema_helpers import frame as provider_frame
 
@@ -70,7 +69,10 @@ def test_effective_model_strictness_is_required(
 
 @pytest.mark.parametrize("value", [2**63, -(2**63) - 1, str(2**63)])
 def test_int64_declaration_rejects_out_of_range_values(value: object) -> None:
-    schema = pa.DataFrameSchema({"value": column("Int64")}, strict=True)
+    schema = pa.DataFrameSchema(
+        {"value": pa.Column("Int64", description="Column", metadata={"unit": None})},
+        strict=True,
+    )
     with pytest.raises(MetricResultError, match="Int64"):
         normalize_native_result(
             "producer", {"data": schema}, pd.DataFrame({"value": [value]})
@@ -79,7 +81,14 @@ def test_int64_declaration_rejects_out_of_range_values(value: object) -> None:
 
 @pytest.mark.parametrize("dtype", ["Int64", "Float64", "boolean", "string"])
 def test_all_null_and_empty_columns_keep_types(dtype: str) -> None:
-    schema = pa.DataFrameSchema({"value": column(dtype, nullable=True)}, strict=True)
+    schema = pa.DataFrameSchema(
+        {
+            "value": pa.Column(
+                dtype, nullable=True, description="Column", metadata={"unit": None}
+            )
+        },
+        strict=True,
+    )
     for frame in [
         empty_frame(schema),
         pd.DataFrame({"value": pd.Series([None], dtype=dtype)}),

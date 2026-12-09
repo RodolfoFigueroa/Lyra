@@ -1,4 +1,3 @@
-import logging
 from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock, create_autospec
 
@@ -90,14 +89,14 @@ def test_provider_requires_resolution_implementation() -> None:
         cast("Callable[..., LocationProvider]", abstract)(IOConfig(), {})
 
 
-def test_batch_resolution_reuses_lifecycle_configuration_and_logging(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def test_batch_resolution_reuses_resource_and_configuration(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("LOCATION_TEST_TOKEN", "fake-token")
     FakeProvider.events.clear()
     scope = _scope()
     selected = _selection(["a/b", "001"])
-    with caplog.at_level(logging.INFO, logger="lyra.io"), scope.activate():
+    with scope.activate():
         for _ in range(2):
             result = acquire_provider_input(selected, scope, needed_ids=["a/b", "001"])
             assert result.frame.location_id.tolist() == ["a/b", "001"]
@@ -106,20 +105,6 @@ def test_batch_resolution_reuses_lifecycle_configuration_and_logging(
             assert scope.get("locations") is scope.get("locations")
     assert FakeProvider.events == ["setup", "close"]
     assert not scope.instances
-    events = [
-        record.structured_fields
-        for record in caplog.records
-        if hasattr(record, "structured_fields")
-        and isinstance(record.structured_fields, dict)
-    ]
-    assert len(events) == 2
-    for event in events:
-        assert event["resource"] == "locations"
-        assert event["operation"] == "resolve"
-        assert event["outcome"] == "success"
-        assert event["job_id"] is None
-        assert event["node"] is None
-        assert event["duration_seconds"] >= 0
 
 
 @pytest.mark.parametrize("ids", [["001", "missing"], ["missing", "wrong-type"]])

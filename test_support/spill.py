@@ -9,7 +9,6 @@ import pandera.pandas as pa
 
 from lyra.runtime.local import LocalRunner
 from lyra.sdk import Dependency, PluginDefinition, metric
-from test_support.location_schema import column
 
 STOPS = 1000
 BUDGETS = {"ram": 128 * 1024**2, "spill": 1024**2}
@@ -23,10 +22,16 @@ class TravelTrace:
 def runner(path: Path, budget: int, trace: TravelTrace) -> LocalRunner:
     stops = np.arange(STOPS, dtype=np.int64)
     routes = pa.DataFrameSchema(
-        {name: column(int) for name in ("origin", "destination", "minutes")},
+        {
+            name: pa.Column(int, description="Column", metadata={"unit": None})
+            for name in ("origin", "destination", "minutes")
+        },
         strict=True,
     )
-    scalar = pa.DataFrameSchema({"value": column(int)}, strict=True)
+    scalar = pa.DataFrameSchema(
+        {"value": pa.Column(int, description="Column", metadata={"unit": None})},
+        strict=True,
+    )
 
     @metric(
         name="travel_times",

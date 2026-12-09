@@ -22,6 +22,27 @@ from tests.sqlite_helpers import Database
 pytest_plugins = ("tests.client_helpers", "tests.client_scenarios")
 
 
+@pytest.fixture(scope="session")
+def require_duckdb_spatial() -> None:
+    """Check local extension metadata before Ibis can attempt installation."""
+    with duckdb.connect(
+        ":memory:",
+        config={
+            "autoinstall_known_extensions": False,
+            "autoload_known_extensions": False,
+        },
+    ) as connection:
+        installed = connection.execute(
+            "SELECT installed FROM duckdb_extensions() WHERE extension_name = 'spatial'"
+        ).fetchone()
+    if installed != (True,):
+        pytest.fail(
+            "Install DuckDB spatial before running GeoParquet tests. "
+            """Run uv run python -c "import duckdb; duckdb.sql('INSTALL spatial')".""",
+            pytrace=False,
+        )
+
+
 def _forbid_service_access(*_args: object, **_kwargs: object) -> None:
     pytest.fail(
         "Tests must mock external resource access; real connections are forbidden"
@@ -35,7 +56,6 @@ def no_external_services(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(socket.socket, name, _forbid_service_access)
     for name in ("create_connection", "getaddrinfo"):
         monkeypatch.setattr(socket, name, _forbid_service_access)
-    monkeypatch.setattr(duckdb, "connect", _forbid_service_access)
     monkeypatch.setattr(psycopg, "connect", _forbid_service_access)
     monkeypatch.setattr(psycopg2, "connect", _forbid_service_access)
     monkeypatch.setattr(psycopg.Connection, "connect", _forbid_service_access)

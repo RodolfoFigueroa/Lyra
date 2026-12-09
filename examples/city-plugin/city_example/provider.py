@@ -1,18 +1,14 @@
-"""Resolve exact city records from bundled package data."""
+"""Expose bundled GeoParquet city collections through managed providers."""
 
-import geopandas as gpd
-from typing_extensions import override
-
-from city_example.data import block_frame, load_city, street_frame
+from city_example.data import CITY_REVISION
 from city_example.schemas import BLOCK_SCHEMA, BLOCKS, STREET_SCHEMA, STREETS
-from lyra.contracts.errors import LocationAcquisitionError
-from lyra.sdk import LocationProvider, Origin
+from lyra.sdk import Origin, ParquetLocationProvider
 
-CITY_ORIGIN = Origin(id="example-city", revision="fixture_1")
+CITY_ORIGIN = Origin(id="example-city", revision=CITY_REVISION)
 
 
 # docs:start provider
-class CityStreetProvider(LocationProvider):
+class CityStreetProvider(ParquetLocationProvider):
     """Expose the bundled street geometry and condition observations."""
 
     id = STREETS
@@ -20,61 +16,18 @@ class CityStreetProvider(LocationProvider):
     origins = (CITY_ORIGIN,)
     schema = STREET_SCHEMA
 
-    @override
-    def setup(self) -> None:
-        """Read the bundle only when street records are needed.
-
-        Raises:
-            LocationAcquisitionError: If the bundle revision does not match.
-        """
-        city = load_city()
-        if city.revision != CITY_ORIGIN.revision:
-            msg = "The bundled city revision differs from its declared origin"
-            raise LocationAcquisitionError(msg)
-        self.frame = street_frame(city)
-
-    @override
-    def existing_ids(self, ids: list[str]) -> set[str]:
-        """Return requested IDs present in the bundled street survey."""
-        return set(ids).intersection(self.frame.location_id)
-
-    @override
-    def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
-        """Return selected streets for exact-membership validation."""
-        with self.operation("resolve"):
-            return self.frame.loc[self.frame.location_id.isin(ids)].copy()
-
 
 # docs:end provider
 
 
 # docs:start block_provider
-class CityBlockProvider(LocationProvider):
-    """Expose block boundaries and declared street relationships."""
+class CityBlockProvider(ParquetLocationProvider):
+    """Expose the bundled block boundaries."""
 
     id = BLOCKS
     code_revision = "1"
     origins = (CITY_ORIGIN,)
     schema = BLOCK_SCHEMA
-
-    @override
-    def setup(self) -> None:
-        """Read the bundle only when block records are needed.
-
-        Raises:
-            LocationAcquisitionError: If the bundle revision does not match.
-        """
-        city = load_city()
-        if city.revision != CITY_ORIGIN.revision:
-            msg = "The bundled city revision differs from its declared origin"
-            raise LocationAcquisitionError(msg)
-        self.frame = block_frame(city)
-
-    @override
-    def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
-        """Return selected blocks with their street and allocation JSON."""
-        with self.operation("resolve"):
-            return self.frame.loc[self.frame.location_id.isin(ids)].copy()
 
 
 # docs:end block_provider

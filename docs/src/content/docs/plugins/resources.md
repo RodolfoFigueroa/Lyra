@@ -32,9 +32,9 @@ from lyra.sdk import (
 )
 ```
 
-Declare the resource settings model and `DataFrameIO`, wrapping the complete read inside `with self.operation("read_parquet"):`:
+Define the resource settings and a `DataFrameIO` that reads Parquet files from the configured directory.
 
-```python title="resource_example.py" {5-6,9-10}
+```python title="resource_example.py" {5-6,8-9}
 class FileSettings(IOConfig):
     directory: Path
 
@@ -43,11 +43,10 @@ class DataFrameIO(BaseIO[FileSettings]):
     config_model = FileSettings
 
     def read_parquet(self, name: str) -> pd.DataFrame:
-        with self.operation("read_parquet"):
-            return pd.read_parquet(self.config.directory / name)
+        return pd.read_parquet(self.config.directory / name)
 ```
 
-Finish reading and decoding inside the `self.operation(...)` block so Lyra records the operation’s duration and outcome without serializing the return value. For custom settings, declare both `BaseIO[FileSettings]` (for static typing of `self.config`) and `config_model = FileSettings` (for runtime validation); omit both when a resource needs no configuration.
+For custom settings, declare `BaseIO[FileSettings]` to type `self.config` and set `config_model = FileSettings` to validate settings at runtime. Use `BaseIO` on its own for resources without configuration.
 
 Next declare the output schema for `observations`:
 
@@ -157,7 +156,7 @@ Override `setup()` and `close()` when a resource manages network clients or cred
 - Declare required secret keys in `secret_names = ("token",)` and read resolved values from `self.secrets["token"]`.
 - Create and authenticate clients inside `setup()`, never at module import time or inside `__init__()`.
 - Release every client in `close()`, including partial state created before `setup()` raised an error.
-- Wrap complete reads and downloads (including response consumption) in `with self.operation("..."):` and set timeouts on your client.
+- Set client timeouts for reads and downloads, including response consumption.
 
 Ask your deployment operator to configure matching `[resources.<name>.secrets]` entries in [Configure Lyra, resources, and storage](../../operate/configuration/#configure-plugin-resources).
 

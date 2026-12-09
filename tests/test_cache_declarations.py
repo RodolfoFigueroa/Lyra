@@ -23,7 +23,6 @@ from lyra.runtime.planning.provider_registry import (
     compile_provider_registry,
 )
 from lyra.sdk.plugin import PluginDefinition, location_operation, metric
-from test_support.location_schema import column
 from test_support.table_fixtures import value_schema
 from tests.node_declaration_helpers import Tracts
 
@@ -32,7 +31,12 @@ INVALID_NODE_POLICIES = [True, False, None, 0, 1, "FULL", "per-location", [], {}
 
 def identity_schema() -> pa.DataFrameSchema:
     return pa.DataFrameSchema(
-        {"location_id": column(str), "row_key": column(str)},
+        {
+            "location_id": pa.Column(
+                str, description="Column", metadata={"unit": None}
+            ),
+            "row_key": pa.Column(str, description="Column", metadata={"unit": None}),
+        },
         strict=True,
         unique=["location_id", "row_key"],
     )

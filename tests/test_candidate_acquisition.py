@@ -21,7 +21,6 @@ from lyra.runtime.local import LocalRunner
 from lyra.runtime.operations import execute_operation, forward_correspondences
 from lyra.sdk import Input, LocationDependency, PluginDefinition, metric
 from test_support.location_operations import Places
-from test_support.location_schema import column
 from tests.candidate_helpers import resources
 from tests.provider_schema_helpers import frame
 from tests.selector_helpers import plugin, prepared
@@ -178,7 +177,7 @@ def test_empty_selection_semantics(
     ],
 )
 def test_failures_propagate_and_cleanup(
-    monkeypatch: pytest.MonkeyPatch, failure: str, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     events = []
 
@@ -215,7 +214,6 @@ def test_failures_propagate_and_cleanup(
     scope, resolver, exact = resources(
         monkeypatch, target, output, events, failure=failure
     )
-    caplog.set_level("INFO", logger="lyra.io")
     expected = (
         RuntimeError
         if failure in {"selector", "mapping"}
@@ -227,16 +225,6 @@ def test_failures_propagate_and_cleanup(
     )
     with pytest.raises(expected), scope.activate():
         execute_operation(binding, invocation, resolver)
-    outcomes = [
-        vars(record)["structured_fields"]["outcome"]
-        for record in caplog.records
-        if getattr(record, "structured_fields", {}).get("operation") == "select"
-    ]
-    assert outcomes == (
-        []
-        if failure in {"setup", "selector", "expression"}
-        else ["success" if failure == "mapping" else "failure"]
-    )
     assert ("mapping" in events) == (failure == "mapping")
     assert ("close" in events) == (failure not in {"selector", "expression"})
     exact.assert_not_called()
@@ -281,7 +269,16 @@ def test_shared_executor_forwards_selected_records(
                 declared_source=Input("seed")
             ),
         },
-        outputs={"data": pa.DataFrameSchema({"total": column(int)}, strict=True)},
+        outputs={
+            "data": pa.DataFrameSchema(
+                {
+                    "total": pa.Column(
+                        int, description="Column", metadata={"unit": None}
+                    )
+                },
+                strict=True,
+            )
+        },
     )
     def consume(seed: gpd.GeoDataFrame, selected: gpd.GeoDataFrame) -> pd.DataFrame:
         assert set(seed.location_id) == {"a", "b"}

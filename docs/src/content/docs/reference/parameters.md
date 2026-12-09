@@ -74,7 +74,7 @@ Each producer invocation keeps its own resolved parameters, and nested operation
 Default factories and Pydantic validators must satisfy three rules:
 
 - **Deterministic**: return identical values for identical inputs.
-- **No external input/output (I/O)**: never read files or call external services.
+- **No external I/O**: never read files or call external services.
 - **Idempotent across JSON transport**: preserve already-normalized values when revalidated after `model_dump_json()`.
 
 Normalize fields in `@field_validator` (returning fresh containers when transforming lists or dicts) and keep `@model_validator` checks read-only. Discovery generates JSON Schemas without executing factories or validators; avoid literal dict defaults containing a `$ref` key because Pydantic schema generation can reject them.

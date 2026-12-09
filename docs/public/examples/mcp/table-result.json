@@ -14,9 +14,15 @@
           "spatial": false,
           "crs": null,
           "geometry_types": [],
-          "column_count": 5,
+          "column_count": 6,
           "summary": {
-            "street_id": {
+            "location_id": {
+              "null_count": 0,
+              "non_null_count": 1,
+              "minimum": null,
+              "maximum": null
+            },
+            "row_key": {
               "null_count": 0,
               "non_null_count": 1,
               "minimum": null,
@@ -53,7 +59,7 @@
             "granularity": "One row per street",
             "columns": [
               {
-                "name": "street_id",
+                "name": "location_id",
                 "dtype": "string[pyarrow]",
                 "parameters": {
                   "storage": "pyarrow"
@@ -61,7 +67,19 @@
                 "unique": false,
                 "checks": [],
                 "unit": null,
-                "description": "Street identifier",
+                "description": "Owning street identifier",
+                "nullable": false
+              },
+              {
+                "name": "row_key",
+                "dtype": "string[pyarrow]",
+                "parameters": {
+                  "storage": "pyarrow"
+                },
+                "unique": false,
+                "checks": [],
+                "unit": null,
+                "description": "Row key within the street",
                 "nullable": false
               },
               {
@@ -71,7 +89,7 @@
                 "unique": false,
                 "checks": [],
                 "unit": "meter",
-                "description": "Centreline length in metres",
+                "description": "Centerline length in meters",
                 "nullable": false
               },
               {
@@ -108,12 +126,16 @@
             "geometry": null,
             "checks": [],
             "ordered": false,
-            "unique": null
+            "unique": [
+              "location_id",
+              "row_key"
+            ]
           }
         },
         "preview": [
           {
-            "street_id": "street-1",
+            "location_id": "street-1",
+            "row_key": "street",
             "length_m": 100.0,
             "condition_score": 20.0,
             "needs_maintenance": true,

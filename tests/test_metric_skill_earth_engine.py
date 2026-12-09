@@ -64,12 +64,7 @@ class EarthEngineIO(BaseIO[EarthEngineSettings]):
         ee.Reset()
 
     def read(self, location: gpd.GeoDataFrame) -> pd.DataFrame:
-        with self.operation("read"):
-            return calculate_metric(
-                location
-                .set_index("location_id")
-                .rename_axis(None)
-            )
+        return calculate_metric(location.set_index("location_id").rename_axis(None))
 
 
 @metric(code_revision="1",

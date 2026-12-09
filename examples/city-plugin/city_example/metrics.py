@@ -1,12 +1,15 @@
 """Table-producing metrics for street maintenance and block reporting."""
 
-import json
-
 import geopandas as gpd
 import pandas as pd
 from pydantic import Field
 
-from city_example.calculations import calculate_lengths, calculate_maintenance
+from city_example.calculations import (
+    calculate_block_totals,
+    calculate_lengths,
+    calculate_maintenance,
+    calculate_membership,
+)
 from city_example.schemas import (
     BLOCKS,
     CONDITIONS,
@@ -39,16 +42,21 @@ class MaintenanceParameters(MetricParameters):
     code_revision="1",
     name="city_street_lengths",
     description="Centerline length in meters for each selected street.",
-    inputs={"streets": LocationDependency(provider=STREETS)},
+    inputs={"streets": LocationDependency(provider=STREETS, primary=True)},
     outputs={"lengths": LENGTHS},
+    granularity="per_location",
 )
 def street_lengths(streets: gpd.GeoDataFrame) -> pd.DataFrame:
     """Measure selected street geometry.
 
     Returns:
-        One identified length for every selected street.
+        One location-owned length row for every selected street.
     """
-    return calculate_lengths(streets)
+    frame = calculate_lengths(streets)
+    frame = frame.rename(columns={"street_id": "location_id"})
+    keys = pd.Series(["street"] * len(frame), dtype="str")
+    frame.insert(1, "row_key", keys)
+    return frame
 
 
 # docs:end lengths
@@ -60,8 +68,9 @@ def street_lengths(streets: gpd.GeoDataFrame) -> pd.DataFrame:
     name="city_street_conditions",
     private=True,
     description="Read the bundled condition score for each selected street.",
-    inputs={"streets": LocationDependency(provider=STREETS)},
+    inputs={"streets": LocationDependency(provider=STREETS, primary=True)},
     outputs={"conditions": CONDITIONS},
+    granularity="per_location",
 )
 def street_conditions(streets: gpd.GeoDataFrame) -> pd.DataFrame:
     """Extract condition observations without changing row identities.
@@ -69,21 +78,26 @@ def street_conditions(streets: gpd.GeoDataFrame) -> pd.DataFrame:
     Returns:
         Street identifiers and their synthetic condition observations.
     """
-    unique = streets.drop_duplicates("location_id")
-    rows = unique[["location_id", "condition_score"]]
-    return pd.DataFrame(rows).rename(columns={"location_id": "street_id"})
+    unique = streets.drop_duplicates("location_id").reset_index(drop=True)
+    return pd.DataFrame(
+        {
+            "location_id": unique["location_id"],
+            "row_key": pd.Series(["street"] * len(unique), dtype="str"),
+            "condition_score": unique["condition_score"],
+        }
+    )
 
 
 # docs:end conditions
 
 
-# docs:start maintenance
+# docs:start register_maintenance
 @metric(
     code_revision="1",
     name="city_street_maintenance",
     description="Street maintenance workload at the chosen threshold.",
     inputs={
-        "streets": LocationDependency(provider=STREETS),
+        "streets": LocationDependency(provider=STREETS, primary=True),
         "lengths": Dependency("lengths", producer="city_street_lengths"),
         "conditions": Dependency(
             "conditions",
@@ -91,7 +105,10 @@ def street_conditions(streets: gpd.GeoDataFrame) -> pd.DataFrame:
         ),
     },
     outputs={"maintenance": MAINTENANCE},
+    granularity="per_location",
 )
+# docs:end register_maintenance
+# docs:start maintenance
 def street_maintenance(
     streets: gpd.GeoDataFrame,
     parameters: MaintenanceParameters,
@@ -111,37 +128,13 @@ def street_maintenance(
 # docs:end maintenance
 
 
-# docs:start membership
-@metric(
-    code_revision="1",
-    name="city_street_membership",
-    private=True,
-    description="Explicit street allocation weights for the selected blocks.",
-    inputs={"blocks": LocationDependency(provider=BLOCKS)},
-    outputs={"membership": MEMBERSHIP},
-)
-def street_membership(blocks: gpd.GeoDataFrame) -> pd.DataFrame:
-    """Select membership rows covered by the block dataset revision.
-
-    Returns:
-        Explicit allocations, including half shares for the shared street.
-    """
-    rows = [entry for raw in blocks.allocations for entry in json.loads(raw)]
-    frame = pd.DataFrame(rows, columns=["block_id", "street_id", "weight"])
-    dtypes = {"block_id": "str", "street_id": "str", "weight": "float64"}
-    return frame.astype(dtypes)
-
-
-# docs:end membership
-
-
 # docs:start bindings
 selected_streets = LocationDependency(
     operation="city_streets_for_blocks",
 ).bind(blocks=Input("blocks"))
 
 block_inputs = {
-    "blocks": LocationDependency(provider=BLOCKS),
+    "blocks": LocationDependency(provider=BLOCKS, primary=True),
     "maintenance": Dependency(
         "maintenance",
         producer="city_street_maintenance",
@@ -151,14 +144,44 @@ block_inputs = {
 # docs:end bindings
 
 
-# docs:start block_maintenance
+# docs:start membership
+@metric(
+    code_revision="1",
+    name="city_street_membership",
+    private=True,
+    description="Geometric street length shares for the selected blocks.",
+    inputs={
+        "blocks": LocationDependency(provider=BLOCKS, primary=True),
+        "streets": selected_streets,
+    },
+    outputs={"membership": MEMBERSHIP},
+    granularity="per_location",
+)
+def street_membership(
+    blocks: gpd.GeoDataFrame, streets: gpd.GeoDataFrame
+) -> pd.DataFrame:
+    """Calculate each intersecting street's length share inside its block.
+
+    Returns:
+        Block-owned shares keyed by street ID, including crossing streets.
+    """
+    return calculate_membership(blocks, streets)
+
+
+# docs:end membership
+
+
+# docs:start register_block_maintenance
 @metric(
     code_revision="1",
     name="city_block_maintenance",
     description="Allocated street lengths and maintenance workload per block.",
     inputs=block_inputs,
     outputs={"summary": SUMMARY},
+    granularity="per_location",
 )
+# docs:end register_block_maintenance
+# docs:start block_maintenance
 def block_maintenance(
     blocks: gpd.GeoDataFrame,
     parameters: MaintenanceParameters,
@@ -171,22 +194,14 @@ def block_maintenance(
         One weighted workload summary per selected block, in request order.
     """
     del parameters
-    joined = membership.merge(
-        maintenance,
-        on="street_id",
-        validate="many_to_one",
-    )
-    weighted = joined.assign(
-        allocated_length_m=joined.length_m * joined.weight,
-        maintenance_length_m=joined.maintenance_length_m * joined.weight,
-    )
-    columns = ["allocated_length_m", "maintenance_length_m"]
-    totals = weighted.groupby("block_id")[columns].sum()
-    return (
-        totals.reindex(list(blocks.location_id), fill_value=0.0)
-        .rename_axis("block_id")
-        .reset_index()
-    )
+    totals = calculate_block_totals(maintenance, membership)
+    ids = list(blocks.drop_duplicates("location_id").location_id)
+    summary = totals.reindex(ids, fill_value=0.0)
+    summary = summary.rename_axis("location_id").reset_index()
+    keys = pd.Series(["summary"] * len(summary), dtype="str")
+    summary.insert(1, "row_key", keys)
+    summary["location_id"] = summary["location_id"].astype("str")
+    return summary[["location_id", "row_key", *totals.columns]]
 
 
 # docs:end block_maintenance

@@ -62,7 +62,7 @@ STREET_SCHEMA = pa.DataFrameSchema(
 
 Implement `resolve()` and `existing_ids()` on your subclass:
 
-```python {2-5,7-10,12-14}
+```python {2-5,7-9,11-13}
 class CustomStreetProvider(LocationProvider):
     id = "city_streets"
     code_revision = "1"
@@ -70,9 +70,8 @@ class CustomStreetProvider(LocationProvider):
     schema = STREET_SCHEMA
 
     def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
-        with self.operation("resolve"):
-            rows = self.load_base_streets()
-            return rows.loc[rows["location_id"].isin(ids)].copy()
+        rows = self.load_base_streets()
+        return rows.loc[rows["location_id"].isin(ids)].copy()
 
     def existing_ids(self, ids: list[str]) -> set[str]:
         rows = self.load_base_streets()
@@ -105,7 +104,7 @@ plugin = PluginDefinition(resources={"city_streets": CustomStreetProvider})
 
 A provider-only plugin can omit `metrics` and `location_operations`. Across all enabled plugins, each public `provider` ID must resolve to one registered provider class.
 
-For custom configuration, declare both `LocationProvider[CustomConfig]` (for static typing of `self.config`) and `config_model = CustomConfig` (for runtime validation). Create clients in `setup()`, declare required secrets in `secret_names`, wrap reads in `with self.operation("resolve"):`, and release clients in `close()`.
+For custom configuration, declare both `LocationProvider[CustomConfig]` (for static typing of `self.config`) and `config_model = CustomConfig` (for runtime validation). Create clients in `setup()`, declare required secrets in `secret_names`, and release clients in `close()`.
 
 Declare shared [resource dependencies](../resources/#compose-resources) as annotated class attributes such as `database: Annotated[PostgresIO, Resource("city_db")]`. Within a session, Lyra initializes dependencies first, shares one instance per resource registration across providers and metrics, and closes providers before closing their dependencies. Don’t close injected dependencies inside your provider’s `close()` method.
 
@@ -274,17 +273,16 @@ STREET_SCHEMA = pa.DataFrameSchema(
 )
 ```
 
-Implement `Blocks` and `Streets` wrapping `resolve_records()` inside `self.operation("resolve")`:
+Implement `Blocks` and `Streets` using `resolve_records()` to fetch their respective records.
 
-```python title="location_example.py" {2-4,12-14}
+```python title="location_example.py" {2-4,11-13}
 class Blocks(LocationProvider):
     id = "city_blocks"
     code_revision = "1"
     schema = BLOCK_SCHEMA
 
     def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
-        with self.operation("resolve"):
-            return resolve_records("block", ids)
+        return resolve_records("block", ids)
 
 
 class Streets(LocationProvider):
@@ -293,8 +291,7 @@ class Streets(LocationProvider):
     schema = STREET_SCHEMA
 
     def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
-        with self.operation("resolve"):
-            return resolve_records("street", ids)
+        return resolve_records("street", ids)
 ```
 
 Define the shared output schema for both metrics:

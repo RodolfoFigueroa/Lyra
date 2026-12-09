@@ -41,16 +41,19 @@ Install the repository’s Python environment with uv and start a local API, wor
 
 <Steps>
 
-1. From the repository root, install dependencies with uv:
+1. From the repository root, install dependencies with uv and install DuckDB’s `spatial` extension once:
 
    ```sh
    uv sync
+   uv run python -c "import duckdb; duckdb.sql('INSTALL spatial')"
    ```
 
 2. Confirm `valkey-server` is on your `PATH` on Linux, macOS, or Windows Subsystem for Linux (WSL), then launch the city plugin’s development session:
 
    ```sh
-   uv run lyra-plugin dev --project examples/city-plugin
+   uv run lyra-plugin dev \
+     --project examples/city-plugin \
+     --resources examples/city-plugin/resources.toml
    ```
 
 3. Press Ctrl-C once to let the worker finish its active job, or twice to interrupt it. Rerun the command to load edits to Lyra or the plugin.
@@ -82,7 +85,8 @@ For documentation edits, run `npm ci --prefix docs` and `npm run ci --prefix doc
 Write behavioral tests that protect supported contracts and run offline without contacting external services:
 
 - **Behavioral coverage**: assert returned values, supported interfaces, validation, mutation isolation, cache hits avoiding handlers, and resource lifecycles rather than incidental algorithms or helper counts; use internal assertions only for explicit correctness, resource, or performance requirements
-- **Service isolation**: replace every database, Redis/Valkey, HTTP, cloud API, localhost, or Unix-socket boundary with mocks, dummies, or in-process fakes; keep the test-suite service-access guard enabled (it allows in-process transports, temporary files, and asyncio internal socket pairs)
+- **Service isolation**: keep the service-access guard enabled. Use mocks or in-process fakes for databases, HTTP services, cloud APIs, and Redis or Valkey.
+- **Local GeoParquet tests**: use embedded DuckDB with local files and a preinstalled `spatial` extension. Keep network sockets blocked.
 - **Documentation tests**: check structure, layout, rendering, links, schemas, and executable examples instead of pinning prose or wording with substring assertions or snapshots
 
 ## Follow change discipline

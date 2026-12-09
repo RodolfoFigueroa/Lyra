@@ -23,7 +23,6 @@ from lyra.sdk import (
     location_operation,
     metric,
 )
-from test_support.location_schema import column
 from tests.provider_schema_helpers import declaration, frame
 from tests.sqlite_helpers import database
 
@@ -34,11 +33,24 @@ pytestmark = pytest.mark.usefixtures("database")
 def output_schema() -> pa.DataFrameSchema:
     return pa.DataFrameSchema(
         {
-            "location_id": column("string"),
-            "row_key": column("string"),
-            "count": column("Int64", nullable=True),
-            "flag": column("boolean", nullable=True),
-            "geometry": column(Geometry(crs=4326)),
+            "location_id": pa.Column(
+                "string", description="Column", metadata={"unit": None}
+            ),
+            "row_key": pa.Column(
+                "string", description="Column", metadata={"unit": None}
+            ),
+            "count": pa.Column(
+                "Int64", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "flag": pa.Column(
+                "boolean", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "geometry": pa.Column(
+                Geometry(crs=4326),
+                checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+                description="Column",
+                metadata={"unit": None},
+            ),
         },
         strict=True,
         unique=["location_id", "row_key"],

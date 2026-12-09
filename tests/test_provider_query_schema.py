@@ -6,6 +6,7 @@ import ibis
 import ibis.expr.datatypes as dt
 import ibis.expr.operations as ops
 import pandas as pd
+import pandera.pandas as pandera
 import pyarrow as pa
 import pytest
 from ibis.backends.postgres import Backend
@@ -22,7 +23,6 @@ from lyra.sdk.managed_provider import ManagedLocationProvider
 from lyra.sdk.plugin import PluginDefinition, metric
 from lyra.sdk.provider_schema import ProviderSchema
 from lyra.sdk.query_schema import compile_query_schema
-from test_support.location_schema import column
 from test_support.table_fixtures import value_schema
 from tests.provider_helpers import FakeProvider
 from tests.provider_schema_helpers import declaration
@@ -40,12 +40,27 @@ def test_declared_types_and_crs(string_type: str | type[str]) -> None:
     schema = declaration()
     schema.columns.update(
         {
-            "label": column(string_type, nullable=True),
-            "height": column("Float64", nullable=True),
-            "active": column("boolean", nullable=True),
-            "integer": column("int64"),
-            "number": column("float64"),
-            "flag": column("bool"),
+            "label": pandera.Column(
+                string_type,
+                nullable=True,
+                description="Column",
+                metadata={"unit": None},
+            ),
+            "height": pandera.Column(
+                "Float64", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "active": pandera.Column(
+                "boolean", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "integer": pandera.Column(
+                "int64", description="Column", metadata={"unit": None}
+            ),
+            "number": pandera.Column(
+                "float64", description="Column", metadata={"unit": None}
+            ),
+            "flag": pandera.Column(
+                "bool", description="Column", metadata={"unit": None}
+            ),
         }
     )
     query = compile_query_schema(ProviderSchema(schema).schema)

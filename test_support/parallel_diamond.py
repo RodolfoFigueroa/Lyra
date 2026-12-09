@@ -10,7 +10,6 @@ import shapely
 
 from lyra.runtime.local import LocalRunner
 from lyra.sdk import Dependency, PluginDefinition, metric
-from test_support.location_schema import column
 
 GRID_SIDE = 128
 QUAD_SEGS = 16
@@ -19,8 +18,17 @@ QUAD_SEGS = 16
 def runner(path: Path, max_parallel_metrics: int) -> LocalRunner:
     indices = np.arange(GRID_SIDE**2)
     grid = pd.DataFrame({"x": indices % GRID_SIDE, "y": indices // GRID_SIDE})
-    coords = pa.DataFrameSchema({"x": column(int), "y": column(int)}, strict=True)
-    area = pa.DataFrameSchema({"area": column(float)}, strict=True)
+    coords = pa.DataFrameSchema(
+        {
+            "x": pa.Column(int, description="Column", metadata={"unit": None}),
+            "y": pa.Column(int, description="Column", metadata={"unit": None}),
+        },
+        strict=True,
+    )
+    area = pa.DataFrameSchema(
+        {"area": pa.Column(float, description="Column", metadata={"unit": None})},
+        strict=True,
+    )
 
     @metric(name="sites", description="Planar point grid", outputs={"coords": coords})
     def sites() -> pd.DataFrame:

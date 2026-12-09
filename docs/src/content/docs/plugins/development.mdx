@@ -15,11 +15,11 @@ Install [uv and the Lyra SDK](../../start/installation/) on Linux, macOS, or Win
 
 <Steps>
 
-1. From the Lyra repository root, start the city plugin’s local API and worker:
+1. From the Lyra repository root, start the city plugin’s local API and worker with its bundled resource configuration:
 
    ```sh
    cd examples/city-plugin
-   uv run lyra-plugin dev
+   uv run lyra-plugin dev --resources resources.toml
    ```
 
    By default, `lyra-plugin dev` launches a private `valkey-server` bound to an ephemeral Unix socket in `/tmp/lyra-*/sock` (`--port 0`, `--save ""`, `--appendonly no`). This avoids TCP port conflicts and discards live queue state when the session exits, while stopping the broker cleanly after the worker exits.

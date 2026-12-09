@@ -1,4 +1,3 @@
-import logging
 from pathlib import Path
 from typing import Annotated, ClassVar
 from unittest.mock import Mock
@@ -11,11 +10,10 @@ from lyra.contracts.errors import ResourceConfigurationError
 from lyra.contracts.resources import IOConfig, ResourceConfig, SecretReference
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.planning.catalog import compile_live_catalog
-from lyra.runtime.resources import ResourceScope, resolve_secret, resource_invocation
+from lyra.runtime.resources import ResourceScope, require_resource_scope, resolve_secret
 from lyra.sdk.dependencies import Dependency
 from lyra.sdk.plugin import PluginDefinition, PluginDefinitionError, metric
 from lyra.sdk.resources import BaseIO, Resource
-from tests.job_id_helpers import TEST_JOB_ID
 
 
 class FileSettings(IOConfig):
@@ -33,8 +31,7 @@ class FileIO(BaseIO[FileSettings]):
         self.events.append("close")
 
     def read(self) -> pd.DataFrame:
-        with self.operation("read"):
-            return pd.DataFrame({"value": [self.config.path.read_text()]})
+        return pd.DataFrame({"value": [self.config.path.read_text()]})
 
 
 TABLE = pa.DataFrameSchema(
@@ -67,9 +64,7 @@ def root(
     return table
 
 
-def test_shared_cross_plugin_resource_and_fresh_runs(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_shared_cross_plugin_resource_and_fresh_runs(tmp_path: Path) -> None:
     path = tmp_path / "input.txt"
     path.write_text("hello")
     FileIO.events.clear()
@@ -80,27 +75,14 @@ def test_shared_cross_plugin_resource_and_fresh_runs(
         },
         resource_config={"files": ResourceConfig(config={"path": path})},
     )
-    with caplog.at_level(logging.INFO):
-        for count in range(2):
-            runner.catalog.graph.nodes["resource_source"].node.code_revision = str(
-                count
-            )
-            assert runner.run("resource_root", inputs={}).tables[
-                "answer"
-            ].value.tolist() == ["hello"]
+    job_ids = set()
+    for count in range(2):
+        runner.catalog.graph.nodes["resource_source"].node.code_revision = str(count)
+        result = runner.run("resource_root", inputs={})
+        assert result.tables["answer"].value.tolist() == ["hello"]
+        job_ids.add(result.report.job_id)
     assert FileIO.events == ["setup", "close", "setup", "close"]
-    events = [
-        record.structured_fields
-        for record in caplog.records
-        if hasattr(record, "structured_fields")
-        and isinstance(record.structured_fields, dict)
-    ]
-    assert [event["node"] for event in events] == [
-        "resource_source",
-        "resource_root",
-    ] * 2
-    assert events[0]["job_id"] != events[2]["job_id"]
-    assert all(event["duration_seconds"] >= 0 for event in events)
+    assert len(job_ids) == 2
 
 
 def test_secret_resolution_and_sanitized_failure(
@@ -146,61 +128,21 @@ def test_cleanup_partial_initialization_and_original_failure() -> None:
     assert not scope.instances
 
 
-def test_operation_preserves_results_exceptions_and_ignores_logging_failure() -> None:
-    io = BaseIO(IOConfig(), {})
-    context = Mock(job_id=TEST_JOB_ID, node="node")
-    context.logger.info.side_effect = RuntimeError("logging failed")
-    value = pd.DataFrame({"x": [1]})
-    error = ValueError("operation failed")
-    with ResourceScope({}).activate(), resource_invocation(context):
-        with io.operation("read"):
-            result = value
-        assert result is value
-        with (
-            pytest.raises(ValueError, match="operation failed") as caught,
-            io.operation("read"),
-        ):
-            raise error
-    assert caught.value is error
-    assert context.logger.info.call_count == 2
-
-
-def test_nested_invocation_restores_scope_and_reporting_context(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    io = BaseIO(IOConfig(), {})
+def test_nested_execution_failure_restores_scope() -> None:
     outer = ResourceScope({})
     inner = ResourceScope({})
-    logger = logging.getLogger("test.resources")
-    parent = Mock(job_id="parent-job", node="parent", logger=logger)
-    child = Mock(job_id="child-job", node="child", logger=logger)
     failure = ValueError("nested failure")
-    with caplog.at_level(logging.INFO):
-        with outer.activate(), resource_invocation(parent) as scope:
-            assert scope is outer
-            with (
-                pytest.raises(ValueError, match="nested failure"),
-                inner.activate(),
-                resource_invocation(child) as nested,
-                io.operation("nested"),
-            ):
-                raise failure
-            assert nested is inner
-            with io.operation("resumed"):
-                pass
-            with resource_invocation(parent) as restored:
-                assert restored is outer
-        with io.operation("standalone"):
-            pass
-    assert [
-        (record.name, fields["operation"], fields["job_id"], fields["node"])
-        for record in caplog.records
-        if isinstance(fields := getattr(record, "structured_fields", None), dict)
-    ] == [
-        (logger.name, "nested", "child-job", "child"),
-        (logger.name, "resumed", "parent-job", "parent"),
-        ("lyra.io", "standalone", None, None),
-    ]
+
+    def fail_in_inner_scope() -> None:
+        with inner.activate():
+            assert require_resource_scope() is inner
+            raise failure
+
+    with outer.activate():
+        assert require_resource_scope() is outer
+        with pytest.raises(ValueError, match="nested failure"):
+            fail_in_inner_scope()
+        assert require_resource_scope() is outer
 
 
 def test_unused_resources_and_distinct_bindings(tmp_path: Path) -> None:
@@ -250,14 +192,14 @@ def test_remote_client_fake_and_credentials_are_initialized_once(
         secret_names = ("token",)
 
         def setup(self) -> None:
-            client.authenticate(self.secrets["token"])
+            self.client = client
+            self.client.authenticate(self.secrets["token"])
 
         def download(self) -> bytes:
-            with self.operation("download"):
-                return client.download()
+            return self.client.download()
 
         def close(self) -> None:
-            client.close(self.resource_name)
+            self.client.close(self.resource_name)
 
     scope = ResourceScope(
         {"remote": RemoteIO},

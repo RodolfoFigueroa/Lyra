@@ -47,7 +47,7 @@ def published_python_files(relative: str) -> dict[str, str]:
 
 @contextmanager
 def city_tutorial_project(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chapter: int = 7
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chapter: int = 8
 ) -> Generator[tuple[dict[str, str], pytest.MonkeyPatch], None, None]:
     """Expose the reader's source package without installing a distribution.
 
@@ -61,6 +61,7 @@ def city_tutorial_project(
         "dependencies.mdx",
         "canonical.mdx",
         "blocks.mdx",
+        "caching.mdx",
         "test-and-package.mdx",
     )
     shutil.copytree(

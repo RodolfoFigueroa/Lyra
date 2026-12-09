@@ -22,7 +22,7 @@ from lyra.sdk import (
     metric,
 )
 from lyra.sdk.locations import LocationProvider
-from test_support.location_schema import column, contract, declaration
+from test_support.location_schema import contract, declaration
 from test_support.native_providers import native_schema
 
 
@@ -50,9 +50,16 @@ class PlantingTrace:
 def runner(path: Path, trace: PlantingTrace | None = None) -> LocalRunner:
     crowns = pa.DataFrameSchema(
         {
-            "location_id": column(str),
-            "row_key": column(str),
-            "geometry": column(Geometry(crs=3857)),
+            "location_id": pa.Column(
+                str, description="Column", metadata={"unit": None}
+            ),
+            "row_key": pa.Column(str, description="Column", metadata={"unit": None}),
+            "geometry": pa.Column(
+                Geometry(crs=3857),
+                checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+                description="Column",
+                metadata={"unit": None},
+            ),
         },
         strict=True,
         unique=["location_id", "row_key"],
@@ -83,7 +90,14 @@ def runner(path: Path, trace: PlantingTrace | None = None) -> LocalRunner:
             ),
         },
         outputs={
-            "area": pa.DataFrameSchema({"square_metres": column(float)}, strict=True)
+            "area": pa.DataFrameSchema(
+                {
+                    "square_metres": pa.Column(
+                        float, description="Column", metadata={"unit": None}
+                    )
+                },
+                strict=True,
+            )
         },
     )
     def shade(sites: gpd.GeoDataFrame, crowns: gpd.GeoDataFrame) -> pd.DataFrame:

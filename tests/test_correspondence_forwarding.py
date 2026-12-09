@@ -34,7 +34,6 @@ from lyra.sdk import (
     metric,
 )
 from test_support.location_operations import Places
-from test_support.location_schema import column
 from tests.provider_execution_helpers import RECORDS, RESULT
 
 
@@ -170,9 +169,18 @@ def chain_runner(
         outputs={
             "data": pa.DataFrameSchema(
                 {
-                    "location_id": column(str),
-                    "row_key": column(str),
-                    "value": column("Int64", nullable=True),
+                    "location_id": pa.Column(
+                        str, description="Column", metadata={"unit": None}
+                    ),
+                    "row_key": pa.Column(
+                        str, description="Column", metadata={"unit": None}
+                    ),
+                    "value": pa.Column(
+                        "Int64",
+                        nullable=True,
+                        description="Column",
+                        metadata={"unit": None},
+                    ),
                 },
                 strict=True,
                 unique=["location_id", "row_key"],

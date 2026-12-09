@@ -18,7 +18,6 @@ from lyra.sdk.parameters import MetricParameters
 from lyra.sdk.plugin import PluginDefinition, metric
 from lyra.sdk.plugin import metric as native_metric
 from test_support.location_operations import Places
-from test_support.location_schema import column
 from test_support.plugin_graph import node
 
 
@@ -60,7 +59,16 @@ def test_nested_bindings_roundtrip_and_public_boundary() -> None:
         code_revision="1",
         name="owner",
         description="Owner",
-        outputs={"records": pa.DataFrameSchema({"value": column(int)}, strict=True)},
+        outputs={
+            "records": pa.DataFrameSchema(
+                {
+                    "value": pa.Column(
+                        int, description="Column", metadata={"unit": None}
+                    )
+                },
+                strict=True,
+            )
+        },
         inputs={"lots": LocationDependency(provider=Places.id), **inputs},
     )(handler)
     plugin = PluginDefinition(metrics=[decorated], resources={"places": Places})
@@ -92,7 +100,14 @@ def test_nested_references_belong_to_owner() -> None:
             name="owner",
             description="Owner",
             outputs={
-                "records": pa.DataFrameSchema({"value": column(int)}, strict=True)
+                "records": pa.DataFrameSchema(
+                    {
+                        "value": pa.Column(
+                            int, description="Column", metadata={"unit": None}
+                        )
+                    },
+                    strict=True,
+                )
             },
             inputs={
                 "lots": LocationDependency(provider="lots"),
@@ -119,7 +134,14 @@ def test_nested_parameter_reference_identifies_receiver() -> None:
             name="owner",
             description="Owner",
             outputs={
-                "records": pa.DataFrameSchema({"value": column(int)}, strict=True)
+                "records": pa.DataFrameSchema(
+                    {
+                        "value": pa.Column(
+                            int, description="Column", metadata={"unit": None}
+                        )
+                    },
+                    strict=True,
+                )
             },
             inputs={
                 "lots": LocationDependency(provider="lots"),

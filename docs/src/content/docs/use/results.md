@@ -193,10 +193,17 @@ Keep `result.metadata.store_path` and `result.metadata.job_id` from a [local run
 
 Install `lyra[runtime]` and the [city plugin](../local-execution/#load-an-installed-plugin), then save these two blocks as `reopen_result.py`. Every run receives a fresh `job_id`, even on a cache hit:
 
-```python title="reopen_result.py" {7-9}
+```python title="reopen_result.py" {10-14}
+from city_example.data import streets_path
 from lyra.runtime.local import LocalRunner
+from lyra.sdk import ResourceConfig
 
-runner = LocalRunner(plugins=["lyra-city-example"])
+runner = LocalRunner(
+    plugins=["lyra-city-example"],
+    resource_config={
+        "city_streets": ResourceConfig(config={"path": streets_path()}),
+    },
+)
 inputs = {"streets": {"provider": "city_streets", "ids": ["street-1"]}}
 first = runner.run("city_street_maintenance", inputs=inputs)
 second = runner.run("city_street_maintenance", inputs=inputs)

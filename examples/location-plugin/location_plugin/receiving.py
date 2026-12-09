@@ -10,22 +10,36 @@ from lyra.runtime.local import LocalRunner
 from lyra.sdk import Dependency, Input, LocationDependency, PluginDefinition, metric
 
 from .capabilities import SELECT_STREETS
-from .graph import BLOCKS, STREETS, BlockProvider, StreetProvider, column
+from .graph import BLOCKS, STREETS, BlockProvider, StreetProvider
 from .hybrid import AreaParameters, large_blocks
 
 LENGTHS = pa.DataFrameSchema(
     {
-        "location_id": column("str", "Owning street", None),
-        "row_key": column("str", "Stable measurement key", None),
-        "length_m": column("float64", "Projected street length", "m"),
+        "location_id": pa.Column(
+            "str", description="Owning street", metadata={"unit": None}
+        ),
+        "row_key": pa.Column(
+            "str", description="Stable measurement key", metadata={"unit": None}
+        ),
+        "length_m": pa.Column(
+            "float64", description="Projected street length", metadata={"unit": "m"}
+        ),
     },
     strict=True,
     unique=["location_id", "row_key"],
 )
 SUMMARY = pa.DataFrameSchema(
     {
-        "all_length_m": column("float64", "Length from all selected blocks", "m"),
-        "large_length_m": column("float64", "Length from qualifying blocks", "m"),
+        "all_length_m": pa.Column(
+            "float64",
+            description="Length from all selected blocks",
+            metadata={"unit": "m"},
+        ),
+        "large_length_m": pa.Column(
+            "float64",
+            description="Length from qualifying blocks",
+            metadata={"unit": "m"},
+        ),
     },
     strict=True,
 )

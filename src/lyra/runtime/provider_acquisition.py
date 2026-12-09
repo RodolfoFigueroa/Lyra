@@ -84,9 +84,8 @@ def acquire_provider_membership(
         return set()
     try:
         provider = cast("LocationProvider", resources.get(registered.resource))
-        with provider.operation("existing_ids"):
-            output = provider.existing_ids(list(requested))
-            return _validate_membership(output, requested)
+        output = provider.existing_ids(list(requested))
+        return _validate_membership(output, requested)
     except (ResourceConfigurationError, LocationProviderContractError):
         raise
     except Exception as exc:
@@ -131,15 +130,12 @@ def acquire_provider_candidates(
     """
     try:
         provider = cast("ManagedLocationProvider", resources.get(registered.resource))
-        with provider.operation("select"):
-            output = (
-                provider.select_effective(
-                    expression, registered.schema, changes.accepted
-                )
-                if changes is not None
-                else provider.select(expression, registered.schema)
-            )
-            frame = _validate_candidates(registered, output)
+        output = (
+            provider.select_effective(expression, registered.schema, changes.accepted)
+            if changes is not None
+            else provider.select(expression, registered.schema)
+        )
+        frame = _validate_candidates(registered, output)
     except (ResourceConfigurationError, LocationProviderContractError):
         raise
     except Exception as exc:

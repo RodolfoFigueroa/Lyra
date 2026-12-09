@@ -2,28 +2,51 @@
 
 import geopandas as gpd
 import pandas as pd
+import pandera.pandas as pa
 from pandera.engines.geopandas_engine import Geometry
 from shapely.geometry import Point
 
-from test_support.location_schema import column, contract, declaration
+from test_support.location_schema import contract, declaration
 
 
 def convert(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     if "active" in frame:
         properties = {
-            "count": column("Int64", nullable=True),
-            "active": column("boolean", nullable=True),
-            "ratio": column("Float64", nullable=True),
-            "label": column("string", nullable=True),
+            "count": pa.Column(
+                "Int64", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "active": pa.Column(
+                "boolean", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "ratio": pa.Column(
+                "Float64", nullable=True, description="Column", metadata={"unit": None}
+            ),
+            "label": pa.Column(
+                "string", nullable=True, description="Column", metadata={"unit": None}
+            ),
         }
         crs = 27700
     else:
         properties = (
-            {"mixed": column("Int64", nullable=True)} if "mixed" in frame else {}
+            {
+                "mixed": pa.Column(
+                    "Int64",
+                    nullable=True,
+                    description="Column",
+                    metadata={"unit": None},
+                )
+            }
+            if "mixed" in frame
+            else {}
         )
         crs = 4326
     schema = declaration(**properties)
-    schema.columns["geometry"] = column(Geometry(crs=crs))
+    schema.columns["geometry"] = pa.Column(
+        Geometry(crs=crs),
+        checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+        description="Column",
+        metadata={"unit": None},
+    )
     return contract(schema).prepare_frame(frame)
 
 

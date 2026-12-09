@@ -8,6 +8,7 @@ import ibis.expr.datatypes as dt
 import ibis.expr.operations as ops
 import ibis.expr.types as ir
 import pandas as pd
+import pandera.pandas as pandera
 import pyarrow as pa
 import pytest
 import shapely
@@ -36,7 +37,6 @@ from lyra.sdk import (
 from lyra.sdk.interventions import accept_interventions
 from lyra.sdk.provider_schema import ProviderSchema
 from test_support.location_operations import Places as Sources
-from test_support.location_schema import column
 from tests.cache_helpers import SCHEMA
 from tests.postgis_provider_helpers import (
     Places,
@@ -56,8 +56,12 @@ class Trees(Places):
     schema = declaration()
     schema.columns.update(
         {
-            "height": column("float64"),
-            "active": column("boolean", nullable=True),
+            "height": pandera.Column(
+                "float64", description="Column", metadata={"unit": None}
+            ),
+            "active": pandera.Column(
+                "boolean", nullable=True, description="Column", metadata={"unit": None}
+            ),
         }
     )
 

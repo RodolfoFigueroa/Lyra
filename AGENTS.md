@@ -55,9 +55,16 @@ sockets. Use mocks, dummies, or in-process fakes for all service clients,
 connections, engines, and acquisition operations. Do not use live credentials,
 start service processes or containers, or rely on an available development service.
 Replace live-service tests with isolated equivalents that preserve their assertions.
-Keep the test-suite service-access guard enabled; mock the relevant boundary
-instead of bypassing it. In-process ASGI transports, temporary test files, and
-asyncio's internal socket pairs are permitted; they do not contact services.
+Keep the test-suite service-access guard enabled. Mock the relevant service boundary.
+
+Tests may use these local resources:
+
+- In-process Asynchronous Server Gateway Interface (ASGI) transports
+- Temporary files
+- Embedded DuckDB over local Parquet files with a preinstalled `spatial` extension
+- Asyncio’s internal socket pairs
+
+Keep network sockets blocked for embedded DuckDB tests.
 
 ## Test-suite sandbox escalation
 

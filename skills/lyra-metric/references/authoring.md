@@ -28,7 +28,7 @@ Decorate each synchronous metric function with `lyra.sdk.metric`. The runtime ca
 - Supported scalars include strings, booleans, integers, finite floats, null, and homogeneous scalar `Literal` enums. Lists, string-keyed dictionaries, unions, and nested models must contain supported values.
 - Use Pydantic `JsonValue` for recursive JSON values containing nested lists and objects.
 - Use `Field(default_factory=...)` for containers and nested models. Lyra serializes all effective parameter fields, including defaults and nulls.
-- Factories and validators must return the same values for the same inputs. They must not perform external input/output (I/O), such as accessing files or services.
+- Factories and validators must return the same values for the same inputs. They must not perform external I/O, such as accessing files or services.
 - Validators must preserve normalized values when run again, including after JSON serialization and parsing.
 - Do not use aliases, `Any`, sets, tuples, datetimes, recursive models, field exclusions, custom serializers or encoders, computed fields, or custom schema overrides. Consult version-matched documentation for other types.
 - Named `gpd.GeoDataFrame` arguments receive native records from inputs declared with `LocationDependency(provider="provider_id")`. Each frame includes `location_id`, active `geometry`, the provider CRS, and every declared attribute. Metrics may declare zero or more provider inputs.
@@ -529,7 +529,7 @@ Lyra closes each resource before its dependencies, including after partial setup
 
 Each cleanup failure adds a note to an existing setup or evaluation error. With no earlier error, session close raises the cleanup exception or an `ExceptionGroup` for multiple failures. Resources coordinate concurrent operations on the backends they own.
 
-Create clients in `setup()` and release them in `close()`. Cleanup must also release clients created before a setup failure. Wrap each complete synchronous read or download in `with self.operation("read"):`; methods may return Python objects, including DataFrames.
+Create clients in `setup()` and release them in `close()`. Cleanup must also release clients created before a setup failure. Synchronous read or download methods may return Python objects, including DataFrames.
 
 Declare required `secret_names` and read resolved values from `self.secrets`. Deployment configuration supplies environment-variable or file references. Imports, registration, and project inspection must not resolve credentials or contact services.
 
@@ -615,7 +615,7 @@ Lyra validates returned frames automatically against the registered provider sch
 
 Return only the rows that exist in your dataset when requested IDs are unknown; Lyra checks exact membership and raises `LocationProviderContractError` (from `lyra.contracts.errors`) with the exact missing IDs. For backend or service failures, let the error propagate or raise `LocationAcquisitionError` (from `lyra.contracts.errors`) without exposing credentials; Lyra wraps non-configuration exceptions raised inside `resolve()` in `LocationAcquisitionError` with all requested IDs and the node input name.
 
-Create clients in `setup()`, release them in `close()`, and wrap acquisition in `self.operation("resolve")`. Dependencies initialize first and remain usable during cleanup; borrowers do not close them. Preparation and inspection read declarations without acquiring resources. Prepared scopes must still match before acquisition; declarations do not archive historical data.
+Create clients in `setup()` and release them in `close()`. Dependencies initialize first and remain usable during cleanup; borrowers do not close them. Preparation and inspection read declarations without acquiring resources. Prepared scopes must still match before acquisition; declarations do not archive historical data.
 
 ### Support intervention sets
 

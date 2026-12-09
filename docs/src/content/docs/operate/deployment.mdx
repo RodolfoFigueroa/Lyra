@@ -38,7 +38,7 @@ Prepare the data source for each [location provider](../../plugins/location-prov
    cp .env.example .env
    ```
 
-   Inspect `examples/lyra-deployment/lyra.toml` before editing it. The file declares `schema_version = 8`, sets `result_store_path = "/lyra_data/results.sqlite3"`, points `[valkey]` at `redis://valkey:6379/0` (the Compose Valkey service), configures `[logging]`, `[jobs]`, and `[mcp]`, enables `lyra-city-example` under `[plugins]`, and starts six RQ worker processes under `[worker]`.
+   Open `lyra.toml` and find the resource entries for `city_streets` and `city_blocks`. The example image includes `streets.parquet` and `blocks.parquet` under `/app/data/` and installs DuckDB’s `spatial` extension. The two `[resources.*.config]` entries in the file point the providers to those paths.
 
    Set `api.public_base_url` in `lyra.toml` to the URL your clients reach. Keep `http://localhost:5219` for local evaluation, or set your public HTTPS URL when running behind a [reverse proxy](../configuration/#configure-a-reverse-proxy).
 

@@ -1,42 +1,60 @@
 ---
-title: Accept block selections
-description: Let callers select blocks and receive maintenance results for their streets.
+title: Select streets spatially with Ibis
+description: Use block IDs to find intersecting streets and run street maintenance.
 contentType: Tutorial
-sidebar: { label: "5. Accept block selections" }
+sidebar: { label: "5. Select streets spatially with Ibis" }
 ---
 
 import { Steps } from '@astrojs/starlight/components';
 import CodeExample from '../../../../components/CodeExample.astro';
 
-Let callers request `city_street_maintenance` using block IDs instead of looking up every individual street ID first. You’ll inspect `CityBlockProvider`’s schema, register a canonical `@location_operation` that maps each block to its member street IDs, and verify both multi-block deduplication and typed empty results.
+Request street maintenance using block IDs. You’ll query DuckDB for candidate streets, then keep only streets with a positive overlap in each block.
 
 <Steps>
 
-1. ## Inspect the block provider schema
+1. ## Inspect the block provider
 
-   The bundled `CityBlockProvider` exposes rectangular block geometries under provider ID `"city_blocks"` (`BLOCKS`). Alongside `location_id` and `geometry`, its `BLOCK_SCHEMA` supplies two JSON-encoded string columns:
+   The bundled `CityBlockProvider` subclasses `ParquetLocationProvider` for `city_example/data/blocks.parquet` under provider ID `"city_blocks"` (`BLOCKS`):
 
-   <CodeExample path="examples/city-plugin/city_example/schemas.py" region="block_schema" lang="python" meta="{3-4}" />
+   <CodeExample path="examples/city-plugin/city_example/provider.py" region="block_provider" lang="python" meta="{1,4-7}" />
 
-   Each block’s `street_records` column lists its member streets (including each street’s `"id"`), while `allocations` stores the block-level weights you’ll use in Chapter 6. `block-empty` carries empty JSON arrays in both columns.
+   Its `BLOCK_SCHEMA` declares only `location_id` and `geometry` in `EPSG:32614`:
 
-1. ## Map each block to its street IDs
+   <CodeExample path="examples/city-plugin/city_example/schemas.py" region="block_schema" lang="python" />
 
-   Add the JSON, operation, and block-provider imports to `city_example/tutorial.py`:
+   Lyra uses the block geometry to query for candidate streets. The mapping function then checks how much of each street lies inside each block.
+
+1. ## Filter candidate streets with an Ibis target selector
+
+   Add the Ibis, operation, and block-provider imports to `city_example/tutorial.py`:
 
    ```python title="city_example/tutorial.py"
-   import json
+   import ibis
+   import ibis.expr.datatypes as dt
+   import ibis.expr.types as ir
    from lyra.sdk import location_operation
 
    from city_example.provider import CityBlockProvider
    from city_example.schemas import BLOCKS
    ```
 
-   Append `streets_for_blocks` below those imports. Setting `canonical=True` registers this location operation as an automatic route from `BLOCKS` (`"city_blocks"`) to `STREETS` (`"city_streets"`):
+   Append `intersecting_streets` below the imports. The selector returns an Ibis filter for streets that intersect any selected block. DuckDB runs the filter and returns the matching rows:
 
-   <CodeExample path="examples/city-plugin/city_example/plugin.py" region="selector" lang="python" title="city_example/tutorial.py" meta="{4,6-7,11-16}" />
+   <CodeExample path="examples/city-plugin/city_example/plugin.py" region="target_selector" lang="python" title="city_example/tutorial.py" meta="{10-14}" />
 
-   The callback returns `dict[str, tuple[str, ...]]`, mapping each block’s `location_id` to the street IDs inside that block. Lyra then resolves those street IDs through `CityStreetProvider`, deduplicating shared streets so Lyra measures each street once.
+   Because both collections use `EPSG:32614`, `ibis.literal(union, type=dt.GeoSpatial(srid=32614))` matches the street geometry’s SRID without reprojection. Handling `blocks.empty` with `streets.filter([False])` keeps empty selections valid in SQL.
+
+1. ## Map each block to its intersecting streets
+
+   Append `streets_for_blocks` below `intersecting_streets`. Setting `canonical=True` registers this operation as an automatic route from `BLOCKS` (`"city_blocks"`) to `STREETS` (`"city_streets"`), while `granularity="per_location"` caches each block’s mapping independently:
+
+   <CodeExample path="examples/city-plugin/city_example/plugin.py" region="register_selector" lang="python" title="city_example/tutorial.py" meta="{4-8}" />
+
+   Add the mapping function directly below the decorator. Keep a street only when the length inside the block exceeds zero:
+
+   <CodeExample path="examples/city-plugin/city_example/plugin.py" region="selector" lang="python" title="city_example/tutorial.py" meta="{10-19}" />
+
+   The mapping callback receives the source `blocks` and DuckDB’s materialized `candidates`, returning `dict[str, tuple[str, ...]]`. Filtering by `intersection(geom).length > 0` matches streets with positive overlap inside each block and excludes streets that touch a block corner at one point. Sorting IDs keeps each block’s tuple deterministic.
 
 1. ## Register the operation and run with block IDs
 
@@ -54,15 +72,27 @@ Let callers request `city_street_maintenance` using block IDs instead of looking
        )
    ```
 
-   Update `run_tutorial.py` to request `city_street_maintenance` using `city_blocks` IDs instead of street IDs:
+   Update `run_tutorial.py` to configure both GeoParquet providers and request `city_street_maintenance` with `city_blocks` IDs:
 
-   ```python title="run_tutorial.py" {9-14}
+   ```python title="run_tutorial.py"
+   from city_example.data import blocks_path, streets_path
    from city_example.tutorial import create_plugin
    from lyra.runtime.local import LocalRunner
+   from lyra.sdk import ResourceConfig
+   ```
 
+   Add `main()` below the imports to run the request and inspect the result:
 
+   ```python title="run_tutorial.py" {10-19}
    def main():
-       runner = LocalRunner.from_definitions({"city": create_plugin()})
+       config = {
+           "city_streets": ResourceConfig(config={"path": streets_path()}),
+           "city_blocks": ResourceConfig(config={"path": blocks_path()}),
+       }
+       runner = LocalRunner.from_definitions(
+           {"city": create_plugin()},
+           resource_config=config,
+       )
        result = runner.run(
            "city_street_maintenance",
            inputs={
@@ -80,56 +110,8 @@ Let callers request `city_street_maintenance` using block IDs instead of looking
        main()
    ```
 
-   Run `uv run python run_tutorial.py` or `uv run python -m city_example 5`. The `maintenance` table returns `street-1` (100&nbsp;m), `street-2` (0&nbsp;m), and `street-3` (300&nbsp;m). Even though `street-2` belongs to both blocks, it appears once because canonical routing changes how Lyra locates streets without changing the street metric’s row granularity.
-
-1. ## Test block selections and empty results
-
-   Append a test to `tests/test_tutorial.py` confirming that selecting two blocks returns their combined unique streets:
-
-   ```python title="tests/test_tutorial.py" {15-16}
-   def test_block_selection_returns_street_rows(tmp_path):
-       runner = LocalRunner.from_definitions(
-           {"city": create_plugin()},
-           result_store_path=tmp_path / "results.sqlite3",
-       )
-       table = runner.run(
-           "city_street_maintenance",
-           inputs={
-               "streets": {
-                   "provider": "city_blocks",
-                   "ids": ["block-1", "block-2"],
-               }
-           },
-       ).tables["maintenance"]
-       assert table.street_id.tolist() == ["street-1", "street-2", "street-3"]
-       assert table.maintenance_length_m.tolist() == [100.0, 0.0, 300.0]
-   ```
-
-   Append a second test for `block-empty`. Selecting a block with no streets resolves zero street records and returns an empty `maintenance` DataFrame with the exact declared columns and dtypes:
-
-   ```python title="tests/test_tutorial.py" {16-18}
-   def test_empty_block_returns_typed_empty_streets(tmp_path):
-       runner = LocalRunner.from_definitions(
-           {"city": create_plugin()},
-           result_store_path=tmp_path / "results.sqlite3",
-       )
-       nonempty = runner.run(
-           "city_street_maintenance",
-           inputs={"streets": {"provider": "city_blocks", "ids": ["block-1"]}},
-       ).tables["maintenance"]
-       empty = runner.run(
-           "city_street_maintenance",
-           inputs={
-               "streets": {"provider": "city_blocks", "ids": ["block-empty"]}
-           },
-       ).tables["maintenance"]
-       assert empty.empty
-       assert empty.columns.tolist() == nonempty.columns.tolist()
-       assert empty.dtypes.equals(nonempty.dtypes)
-   ```
-
-   Run `uv run pytest tests/test_tutorial.py`. All six tests pass.
+   Run `uv run python run_tutorial.py` or `uv run python -m city_example 5`. The `maintenance` table returns `street-1` (100&nbsp;m), `street-2` (0&nbsp;m), and `street-3` (300&nbsp;m). Even though `street-2` crosses both blocks, it appears once because canonical routing changes how Lyra locates streets without changing the street metric’s row granularity. Selecting `block-empty` matches zero candidates and returns an empty `maintenance` DataFrame with the declared columns and dtypes.
 
 </Steps>
 
-Continue to [calculate workload by block](../blocks/) to aggregate street maintenance into weighted per-block totals, or read [offer canonical public selection](../../location-operations/#offer-canonical-public-selection) for eligibility and tie-breaking rules.
+Continue to [calculate workload by block](../blocks/) to allocate crossing streets geometrically across blocks, or read [Target selection rules](../../../reference/target-selection/) for supported Ibis filters and SRID rules.

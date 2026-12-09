@@ -9,7 +9,6 @@ from typing_extensions import override
 from lyra.contracts.resources import IOConfig
 from lyra.sdk.locations import LocationProvider
 from lyra.sdk.plugin import PluginDefinition
-from test_support.location_schema import column
 
 
 class ProviderSettings(IOConfig):
@@ -23,17 +22,23 @@ class FakeProvider(LocationProvider[ProviderSettings]):
     origins = ()
     schema = pa.DataFrameSchema(
         {
-            "location_id": column(
-                str, unique=True, checks=pa.Check.str_length(min_value=1)
+            "location_id": pa.Column(
+                str,
+                unique=True,
+                checks=pa.Check.str_length(min_value=1),
+                description="Column",
+                metadata={"unit": None},
             ),
-            "geometry": column(
+            "geometry": pa.Column(
                 Geometry(crs="EPSG:27700"),
                 checks=pa.Check(
                     lambda value: value.is_valid & ~value.is_empty,
                     name="valid_geometry",
                 ),
+                description="Column",
+                metadata={"unit": None},
             ),
-            "label": column(str),
+            "label": pa.Column(str, description="Column", metadata={"unit": None}),
         },
         strict=True,
     )
@@ -50,13 +55,12 @@ class FakeProvider(LocationProvider[ProviderSettings]):
 
     @override
     def resolve(self, ids: list[str]) -> gpd.GeoDataFrame:
-        with self.operation("resolve"):
-            found = [identifier for identifier in ids if identifier in {"001", "a/b"}]
-            return gpd.GeoDataFrame(
-                {"location_id": found, "label": [self.config.label] * len(found)},
-                geometry=[Point(1, 2)] * len(found),
-                crs="EPSG:27700",
-            )
+        found = [identifier for identifier in ids if identifier in {"001", "a/b"}]
+        return gpd.GeoDataFrame(
+            {"location_id": found, "label": [self.config.label] * len(found)},
+            geometry=[Point(1, 2)] * len(found),
+            crs="EPSG:27700",
+        )
 
 
 def create_provider() -> PluginDefinition:

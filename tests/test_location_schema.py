@@ -10,17 +10,19 @@ from pandera.engines.geopandas_engine import Geometry
 from lyra.contracts.errors import MetricResultError
 from lyra.sdk.location_schema import LocationOutputSchema
 from lyra.sdk.output_schema import OutputSchema
-from test_support.location_schema import (
-    Places,
-    column,
-    contract,
-    declaration,
-    locations,
-)
+from test_support.location_schema import Places, contract, declaration, locations
 
 
 @pytest.mark.parametrize(
-    "schema", [Places, declaration(count=column("Int64", nullable=True))]
+    "schema",
+    [
+        Places,
+        declaration(
+            count=pa.Column(
+                "Int64", nullable=True, description="Column", metadata={"unit": None}
+            )
+        ),
+    ],
 )
 def test_compiled_metadata_and_source_schema_are_independent(
     schema: OutputSchema,
@@ -50,7 +52,13 @@ def test_compiled_metadata_and_source_schema_are_independent(
     ],
 )
 def test_native_types_and_empty_frames(dtype: str, values: list) -> None:
-    compiled = contract(declaration(value=column(dtype, nullable=True)))
+    compiled = contract(
+        declaration(
+            value=pa.Column(
+                dtype, nullable=True, description="Column", metadata={"unit": None}
+            )
+        )
+    )
     source = locations({}, {})
     source["value"] = pd.Series(
         values, dtype=compiled.schema.columns["value"].dtype.type
@@ -79,22 +87,37 @@ def test_invalid_producer_frame(mutation: str) -> None:
     source = locations({"count": 1}, {"count": 2})
     alter_frame(source, mutation)
     with pytest.raises((ValueError, TypeError)):
-        contract(declaration(count=column(int))).prepare_frame(source)
+        contract(
+            declaration(
+                count=pa.Column(int, description="Column", metadata={"unit": None})
+            )
+        ).prepare_frame(source)
 
 
 def test_requires_declared_dtype_and_crs() -> None:
     with pytest.raises(MetricResultError):
-        contract(declaration(count=column(int))).prepare_frame(
-            locations({"count": "2"})
-        )
+        contract(
+            declaration(
+                count=pa.Column(int, description="Column", metadata={"unit": None})
+            )
+        ).prepare_frame(locations({"count": "2"}))
     schema = declaration()
-    schema.columns["geometry"] = column(Geometry(crs=27700))
+    schema.columns["geometry"] = pa.Column(
+        Geometry(crs=27700),
+        checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+        description="Column",
+        metadata={"unit": None},
+    )
     with pytest.raises(ValueError, match="CRS"):
         contract(schema).prepare_frame(locations({}))
 
 
 def test_checks_run_for_empty_inputs_and_despite_global_settings() -> None:
-    schema = declaration(count=column(int, checks=pa.Check.ge(0)))
+    schema = declaration(
+        count=pa.Column(
+            int, checks=pa.Check.ge(0), description="Column", metadata={"unit": None}
+        )
+    )
     schema.checks = [pa.Check(lambda frame: len(frame) > 0, name="nonempty")]
     with config_context(validation_enabled=False):
         for frame in [locations({"count": -1}), locations({"count": -1}).iloc[:0]]:

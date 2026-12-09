@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import geopandas as gpd
 import httpx
 import pandas as pd
+import pandera.pandas as pa
 import pytest
 from fastapi import FastAPI
 from pydantic import ValidationError
@@ -30,7 +31,6 @@ from lyra.runtime.planning.preparation import PreparationError, prepare_executio
 from lyra.sdk import LocationProvider, PluginDefinition, metric
 from lyra.server import worker
 from lyra.server.main import create_app
-from test_support.location_schema import column
 from tests.client_helpers import _job_response
 from tests.config_helpers import api_credentials
 from tests.provider_schema_helpers import declaration, frame
@@ -408,10 +408,27 @@ def intervention_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI
         schema = declaration()
         schema.columns.update(
             {
-                "height": column("Float64", nullable=True),
-                "label": column("string", nullable=True),
-                "enabled": column("boolean", nullable=True),
-                "surveyed": column("bool", nullable=True),
+                "height": pa.Column(
+                    "Float64",
+                    nullable=True,
+                    description="Column",
+                    metadata={"unit": None},
+                ),
+                "label": pa.Column(
+                    "string",
+                    nullable=True,
+                    description="Column",
+                    metadata={"unit": None},
+                ),
+                "enabled": pa.Column(
+                    "boolean",
+                    nullable=True,
+                    description="Column",
+                    metadata={"unit": None},
+                ),
+                "surveyed": pa.Column(
+                    "bool", nullable=True, description="Column", metadata={"unit": None}
+                ),
             }
         )
 

@@ -16,32 +16,18 @@ from test_support.location_helpers import (
 )
 
 
-def column(
-    dtype: object,
-    *,
-    checks: pa.Check | None = None,
-    nullable: bool = False,
-    unique: bool = False,
-    coerce: bool = False,
-) -> pa.Column:
-    if dtype is Geometry:
-        dtype = Geometry(crs=4326)
-    if isinstance(dtype, Geometry) and checks is None:
-        checks = pa.Check(lambda s: s.is_valid, name="valid_geometry")
-    return pa.Column(
-        dtype,
-        description="Column",
-        metadata={"unit": None},
-        checks=checks,
-        nullable=nullable,
-        unique=unique,
-        coerce=coerce,
-    )
-
-
 def declaration(**properties: pa.Column) -> pa.DataFrameSchema:
     return pa.DataFrameSchema(
-        {"key": column(str), "geometry": column(Geometry), **properties},
+        {
+            "key": pa.Column(str, description="Column", metadata={"unit": None}),
+            "geometry": pa.Column(
+                Geometry(crs=4326),
+                checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
+                description="Column",
+                metadata={"unit": None},
+            ),
+            **properties,
+        },
         strict=True,
         ordered=True,
     )
@@ -97,7 +83,16 @@ class Places(pa.DataFrameModel):
 
 
 def dataset(**changes: object) -> LocationContract:
-    structure = contract(declaration(count=column(int, checks=pa.Check.ge(0)))).metadata
+    structure = contract(
+        declaration(
+            count=pa.Column(
+                int,
+                checks=pa.Check.ge(0),
+                description="Column",
+                metadata={"unit": None},
+            )
+        )
+    ).metadata
     return LocationContract.model_validate(
         {
             "structure": structure,

@@ -59,6 +59,6 @@ Install production plugins in the shared Docker image used by the API and worker
 
 Enable every plugin that registers a location provider required by your metrics. Multiple plugins can register location providers in one deployment as long as each public provider ID is unique.
 
-Configure provider settings and secrets under `[resources.resource_name.config]` and `[resources.resource_name.secrets]` in [Configure plugin resources](../configuration/#configure-plugin-resources), matching the resource name declared by the plugin. The bundled `city_streets` and `city_blocks` providers in `lyra-city-example` require no resource configuration.
+Use the registered resource name when you [configure provider settings and secrets](../configuration/#configure-plugin-resources). For the bundled city plugin, check the [GeoParquet paths in the example configuration](../deployment/#prepare-the-example-configuration).
 
 Run `uv run lyra-plugin describe` in a plugin project to inspect its provider IDs and record schemas before deploying. Once deployed, list public metrics with `GET /metrics` and check accepted source providers with `GET /metrics/{name}` as shown in [Read the live contract](../../use/rest-api/#read-the-live-contract). Workers resolve caller ID selections inside each job’s resource scope and close providers when execution finishes; see [Define location providers](../../plugins/location-providers/).

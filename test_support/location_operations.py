@@ -1,6 +1,7 @@
 """Reusable pure location operation fixtures."""
 
 import geopandas as gpd
+import pandera.pandas as pa
 from pydantic import Field
 from shapely.geometry import Point
 from typing_extensions import override
@@ -10,7 +11,7 @@ from lyra.sdk.locations import LocationProvider
 from lyra.sdk.parameters import MetricParameters
 from lyra.sdk.plugin import PluginDefinition, location_operation
 from lyra.sdk.resources import BaseIO
-from test_support.location_schema import column, contract, declaration
+from test_support.location_schema import contract, declaration
 from test_support.native_providers import native_schema
 
 
@@ -26,7 +27,9 @@ class MemoryIO(BaseIO):
         pass
 
 
-OUTPUT = contract(declaration(count=column(int)))
+OUTPUT = contract(
+    declaration(count=pa.Column(int, description="Column", metadata={"unit": None}))
+)
 
 
 class Places(LocationProvider):

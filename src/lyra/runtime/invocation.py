@@ -18,7 +18,7 @@ from lyra.contracts.operations import OPERATION_MAPPING_ADAPTER
 from lyra.contracts.types import validate_json_object
 from lyra.runtime.arguments import PreparedResolvedInvocation
 from lyra.runtime.native_inputs import NativeLocationInput, copy_frame
-from lyra.runtime.resources import resource_invocation
+from lyra.runtime.resources import require_resource_scope
 from lyra.runtime.selector_validation import validate_selector_expression
 from lyra.sdk.results import validate_registered_result
 from lyra.sdk.storage_schema import StorageDescription, empty_frame
@@ -288,19 +288,16 @@ class BoundPlugin:
             else deepcopy(value)
             for name, value in dependencies.items()
         }
-        if definition.accepts_context or definition.manifest.resources:
-            context = context_factory(invocation.node)
-            if definition.accepts_context:
-                arguments["context"] = context
-            if definition.manifest.resources:
-                with resource_invocation(context) as scope:
-                    arguments.update(
-                        {
-                            key: scope.get(name)
-                            for key, name in definition.manifest.resources.items()
-                        }
-                    )
-                    return definition.function(**arguments)
+        if definition.accepts_context:
+            arguments["context"] = context_factory(invocation.node)
+        if definition.manifest.resources:
+            scope = require_resource_scope()
+            arguments.update(
+                {
+                    key: scope.get(name)
+                    for key, name in definition.manifest.resources.items()
+                }
+            )
         return definition.function(**arguments)
 
     def _validate_location_contract(

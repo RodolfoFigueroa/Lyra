@@ -1,6 +1,6 @@
 ---
 title: Calculate workload by block
-description: Find streets for selected blocks and divide their maintenance workload using membership shares.
+description: Compute geometric street overlap shares per block and aggregate street maintenance into weighted per-block summaries.
 contentType: Tutorial
 sidebar: { label: "6. Calculate workload by block" }
 ---
@@ -8,67 +8,95 @@ sidebar: { label: "6. Calculate workload by block" }
 import { Steps } from '@astrojs/starlight/components';
 import CodeExample from '../../../../components/CodeExample.astro';
 
-Aggregate street maintenance into one weighted summary row per requested block. You’ll add a private `city_street_membership` metric for block-allocation weights, bind `city_streets_for_blocks` explicitly into `city_street_maintenance`, and build `city_block_maintenance` in `city_example/tutorial.py`.
+Calculate how much street maintenance falls inside each block. You’ll measure each street’s share, then use those shares to total the workload.
 
-When a caller selects blocks for `city_block_maintenance`, the selected block records fan out directly along three paths:
+When a caller selects blocks for `city_block_maintenance`, Lyra runs `city_streets_for_blocks` once and shares the derived streets across two metric branches:
 
 ```mermaid
 flowchart LR
   B["Selected blocks (city_blocks)"] --> OP["city_streets_for_blocks"]
   OP --> P["CityStreetProvider (city_streets)"]
   P --> SM["city_street_maintenance"]
-  B --> MEM["city_street_membership"]
+  P --> MEM["city_street_membership"]
+  B --> MEM
   B --> BM["city_block_maintenance"]
   SM -- "maintenance table" --> BM
   MEM -- "membership table" --> BM
   BM --> OUT["summary table (one row per block)"]
 ```
 
-The three branches serve distinct roles:
+Each branch has a distinct role:
 
-- **`city_streets_for_blocks` → `CityStreetProvider` → `city_street_maintenance`**: resolves unique member streets and computes each street’s workload once
-- **`city_street_membership`**: extracts explicit `(block_id, street_id, weight)` rows from each block’s `allocations` column
+- **`city_streets_for_blocks` → `city_street_maintenance`**: resolves unique intersecting streets and calculates each street’s maintenance workload once
+- **`city_street_membership`**: intersects each derived street with its owning block geometry to compute `(location_id, row_key, weight)` overlap shares
 - **Direct `blocks` input on `city_block_maintenance`**: preserves every requested block in the output order, including `block-empty` with zero workload
+
+Keeping geometric overlap inside `city_street_membership` separates spatial intersection from `condition_threshold`, so changing the threshold reuses cached overlap shares without recomputing geometry.
 
 <Steps>
 
-1. ## Import the binding helper and block schemas
+1. ## Review the geometric overlap calculation
 
-   Add `Input`, `MEMBERSHIP`, and `SUMMARY` to `city_example/tutorial.py`:
+   Lyra adds `source_location_id` to identify the originating block for each street match. The supplied `calculate_membership()` helper divides the length inside that block by the full street length. For a block with no matches, the helper returns a typed empty table:
+
+   <CodeExample path="examples/city-plugin/city_example/calculations.py" region="empty_membership" lang="python" />
+
+   For blocks with matches, the helper looks up each block geometry and computes the share:
+
+   <CodeExample path="examples/city-plugin/city_example/calculations.py" region="membership" lang="python" meta="{15-17}" />
+
+   The bundled streets produce these weights:
+
+   | Street | Block | Weight |
+   | --- | --- | --- |
+   | `street-1` | `block-1` | 1.0 |
+   | `street-2` | `block-1` | 0.5 |
+   | `street-2` | `block-2` | 0.5 |
+   | `street-3` | `block-2` | 1.0 |
+
+   Requesting either block alone gives the same share of `street-2`. The `MEMBERSHIP` schema uses `location_id` for the block and `row_key` for the street:
+
+   <CodeExample path="examples/city-plugin/city_example/schemas.py" region="membership" lang="python" meta="{3-16}" />
+
+1. ## Bind derived streets and add the membership metric
+
+   Add the binding, calculation, and schema imports to `city_example/tutorial.py`:
 
    ```python title="city_example/tutorial.py"
    from lyra.sdk import Input
 
+   from city_example.calculations import (
+       calculate_block_totals,
+       calculate_membership,
+   )
    from city_example.schemas import MEMBERSHIP, SUMMARY
    ```
 
-   The bundled allocations assign `street-1` completely to `block-1`, split `street-2` evenly between `block-1` and `block-2`, and assign `street-3` completely to `block-2`.
+   Append `selected_streets` and `block_inputs` below those imports to connect the caller’s `"blocks"` selection to both upstream metrics:
 
-1. ## Read membership weights for selected blocks
+   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="bindings" lang="python" title="city_example/tutorial.py" meta="{1-3,6-10}" />
 
-   Append `street_membership` to `city_example/tutorial.py`. Marking it `private=True` keeps this intermediate allocation table internal to the graph:
+   `Input("blocks")` references the caller’s `"blocks"` selection. Passing `selected_streets` into `.bind(streets=selected_streets)` runs `city_streets_for_blocks` and forwards the derived streets into `city_street_maintenance`.
 
-   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="membership" lang="python" title="city_example/tutorial.py" meta="{4,6-7,15-18}" />
+   Append `street_membership` below `block_inputs`. Because `"streets"` binds the same `selected_streets` operation invocation, Lyra executes `city_streets_for_blocks` once and shares its result across both metrics:
 
-   Each row pairs a `block_id`, a `street_id`, and a `weight`. When selected blocks have no member streets, `frame.astype(dtypes)` preserves all three column types on the empty DataFrame.
-
-1. ## Bind derived streets to the maintenance metric
-
-   Append `selected_streets` and `block_inputs` to `city_example/tutorial.py` to connect the caller’s `"blocks"` input to both upstream metrics:
-
-   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="bindings" lang="python" title="city_example/tutorial.py" meta="{1-3,7-10}" />
-
-   `Input("blocks")` references the caller’s `"blocks"` selection on `city_block_maintenance`. Passing `selected_streets` into `.bind(streets=selected_streets)` runs `city_streets_for_blocks`, resolves the resulting street IDs through `CityStreetProvider`, and feeds them into `city_street_maintenance`.
+   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="membership" lang="python" title="city_example/tutorial.py" meta="{4,6-11,21}" />
 
 1. ## Calculate the weighted block summary
 
-   Append `block_maintenance` to `city_example/tutorial.py`. `SUMMARY` declares `block_id`, `allocated_length_m`, and `maintenance_length_m` with one row per requested block:
+   Review how `calculate_block_totals()` joins each street’s workload to its block share. It multiplies the lengths by the share and sums them by block:
 
-   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="block_maintenance" lang="python" title="city_example/tutorial.py" meta="{10,25-28,31-35}" />
+   <CodeExample path="examples/city-plugin/city_example/calculations.py" region="block_totals" lang="python" meta="{10-20}" />
 
-   `block_maintenance` declares `parameters: MaintenanceParameters` even though it deletes `parameters` in its body. That parameter annotation exposes `condition_threshold` on `city_block_maintenance`’s public request schema so callers can pass a threshold and Lyra forwards it by matching name to `city_street_maintenance`.
+   Register `block_maintenance` in `city_example/tutorial.py`. Its schema identifies each row by block ID and the `"summary"` row key:
 
-   Merging on `street_id` attaches each street’s workload to its block shares, multiplying by `weight` allocates shared streets once across blocks, and `totals.reindex(list(blocks.location_id), fill_value=0.0)` keeps `block-empty` in the requested order with zero workload.
+   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="register_block_maintenance" lang="python" title="city_example/tutorial.py" meta="{4-8}" />
+
+   Add the function directly below the decorator. It keeps the requested block order and fills missing totals with zero:
+
+   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="block_maintenance" lang="python" title="city_example/tutorial.py" meta="{13-19}" />
+
+   The `MaintenanceParameters` annotation exposes `condition_threshold` in the block request. Lyra forwards the threshold to `city_street_maintenance` by name.
 
 1. ## Register and run the block summary
 
@@ -94,13 +122,25 @@ The three branches serve distinct roles:
 
    Update `run_tutorial.py` to request `city_block_maintenance` for all three blocks:
 
-   ```python title="run_tutorial.py" {7-15}
+   ```python title="run_tutorial.py"
+   from city_example.data import blocks_path, streets_path
    from city_example.tutorial import create_plugin
    from lyra.runtime.local import LocalRunner
+   from lyra.sdk import ResourceConfig
+   ```
 
+   Add `main()` below the imports to run the request and inspect the result:
 
+   ```python title="run_tutorial.py" {10-19}
    def main():
-       runner = LocalRunner.from_definitions({"city": create_plugin()})
+       config = {
+           "city_streets": ResourceConfig(config={"path": streets_path()}),
+           "city_blocks": ResourceConfig(config={"path": blocks_path()}),
+       }
+       runner = LocalRunner.from_definitions(
+           {"city": create_plugin()},
+           resource_config=config,
+       )
        result = runner.run(
            "city_block_maintenance",
            inputs={
@@ -120,67 +160,14 @@ The three branches serve distinct roles:
 
    Run `uv run python run_tutorial.py` or `uv run python -m city_example 6`. Both print:
 
-   | block_id | allocated_length_m | maintenance_length_m |
-   | --- | --- | --- |
-   | block-1 | 200.0 | 100.0 |
-   | block-2 | 400.0 | 300.0 |
-   | block-empty | 0.0 | 0.0 |
+   | location_id | row_key | allocated_length_m | maintenance_length_m |
+   | --- | --- | --- | --- |
+   | block-1 | summary | 200.0 | 100.0 |
+   | block-2 | summary | 400.0 | 300.0 |
+   | block-empty | summary | 0.0 | 0.0 |
 
-   `block-1` receives all 100&nbsp;m of `street-1` plus half of the 200&nbsp;m `street-2` (200&nbsp;m total), with 100&nbsp;m needing maintenance at threshold 50. `block-2` receives the other 100&nbsp;m share of `street-2` plus 300&nbsp;m from `street-3` (400&nbsp;m total), with 300&nbsp;m needing maintenance.
-
-1. ## Test shared-street allocation and empty blocks
-
-   Append a test to `tests/test_tutorial.py` with `condition_threshold=90` so all three streets need work, confirming the shared street splits evenly across both blocks:
-
-   ```python title="tests/test_tutorial.py" {14,16-18}
-   def test_shared_street_allocation(tmp_path):
-       runner = LocalRunner.from_definitions(
-           {"city": create_plugin()},
-           result_store_path=tmp_path / "results.sqlite3",
-       )
-       table = runner.run(
-           "city_block_maintenance",
-           inputs={
-               "blocks": {
-                   "provider": "city_blocks",
-                   "ids": ["block-2", "block-1"],
-               }
-           },
-           parameters={"condition_threshold": 90},
-       ).tables["summary"]
-       assert table.block_id.tolist() == ["block-2", "block-1"]
-       assert table.allocated_length_m.tolist() == [400.0, 200.0]
-       assert table.maintenance_length_m.tolist() == [400.0, 200.0]
-   ```
-
-   Append a second test confirming `block-empty` returns a zero-filled summary row:
-
-   ```python title="tests/test_tutorial.py" {15-21}
-   def test_empty_block_summary(tmp_path):
-       runner = LocalRunner.from_definitions(
-           {"city": create_plugin()},
-           result_store_path=tmp_path / "results.sqlite3",
-       )
-       table = runner.run(
-           "city_block_maintenance",
-           inputs={
-               "blocks": {
-                   "provider": "city_blocks",
-                   "ids": ["block-empty"],
-               }
-           },
-       ).tables["summary"]
-       assert table.to_dict("records") == [
-           {
-               "block_id": "block-empty",
-               "allocated_length_m": 0.0,
-               "maintenance_length_m": 0.0,
-           }
-       ]
-   ```
-
-   Run `uv run pytest tests/test_tutorial.py`. All eight tests pass.
+   `block-1` receives all 100&nbsp;m of `street-1` plus the 100&nbsp;m half of `street-2` (200&nbsp;m total), with 100&nbsp;m needing maintenance at threshold 50. `block-2` receives the other 100&nbsp;m of `street-2` plus 300&nbsp;m from `street-3` (400&nbsp;m total), with 300&nbsp;m needing maintenance.
 
 </Steps>
 
-Continue to [test and package the plugin](../test-and-package/).
+Continue to [cache results per location](../caching/) to inspect per-location cache reuse and test a spatial street intervention.

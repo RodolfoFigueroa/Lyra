@@ -52,7 +52,9 @@ def test_documented_graphs(example: ModuleType, *, empty: bool) -> None:
     database.query_geodataframe.return_value = records.to_crs(4326)
     plain = pd.DataFrame(records.drop(columns="geometry"))
     database.query_dataframe.return_value = plain
-    factory = Mock(return_value=create_autospec(RunContext, instance=True))
+    factory = Mock(
+        side_effect=AssertionError("These metrics do not request a RunContext")
+    )
     runner = GraphExecutor(
         LocalRunner.from_definitions({"example": plugin}).catalog,
         factory,
@@ -89,7 +91,6 @@ def test_documented_graphs(example: ModuleType, *, empty: bool) -> None:
     assert kwargs["params"]["year"] == 2024
     assert kwargs["params"]["source_crs"] == "EPSG:4326"
     assert kwargs["crs"] == "EPSG:4326"
-    assert factory.call_args_list[-1].args == ("example_selected_source",)
     encoded = serialize_outputs("example_population_baseline", outputs)
     assert encoded["example_population_total"] == [{"population": 0 if empty else 10}]
     assert_spatial_output(encoded["example_population_areas"], empty=empty)

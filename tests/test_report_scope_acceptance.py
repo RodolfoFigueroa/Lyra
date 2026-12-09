@@ -18,7 +18,6 @@ from lyra.runtime.results import ResultStore, RunResult
 from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk import LocationDependency, PluginDefinition, metric
 from test_support.location_operations import Places
-from test_support.location_schema import column
 from tests.cache_helpers import SCHEMA
 from tests.geoparquet_integration_helpers import assert_both_clients, assert_exports
 from tests.metric_execution_helpers import schema
@@ -216,7 +215,19 @@ def shared_origin_summary(origin: Origin) -> Callable:
         },
         outputs={
             "total": SCHEMA,
-            "map": pandera.DataFrameSchema({"geometry": column(Geometry)}, strict=True),
+            "map": pandera.DataFrameSchema(
+                {
+                    "geometry": pandera.Column(
+                        Geometry(crs=4326),
+                        checks=pandera.Check(
+                            lambda s: s.is_valid, name="valid_geometry"
+                        ),
+                        description="Column",
+                        metadata={"unit": None},
+                    )
+                },
+                strict=True,
+            ),
         },
     )
     def summary(

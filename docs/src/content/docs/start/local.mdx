@@ -18,19 +18,27 @@ Run a street-maintenance metric that reports how many meters of road need repair
    ```sh
    cd examples/city-plugin
    uv sync
+   uv run python -c "import duckdb; duckdb.sql('INSTALL spatial')"
    ```
 
-   This command installs the plugin and its locked dependencies. The bundled dataset includes three streets with known lengths and synthetic condition scores.
+   These commands install the plugin, its locked dependencies, and DuckDB’s `spatial` extension (cached locally after the first install). The bundled GeoParquet files include three streets with known lengths and synthetic condition scores.
 
 1. ## Select and run a calculation
 
    Create `try_local.py` inside `examples/city-plugin/`. Calling `create_plugin()` loads the city plugin’s definitions, and `LocalRunner` executes them in your Python process. This script selects `street-1` and flags streets whose condition score falls below 50:
 
-   ```python title="try_local.py" {5-14}
+   ```python title="try_local.py" {7-20}
    from city_example import create_plugin
+   from city_example.data import streets_path
    from lyra.runtime.local import LocalRunner
+   from lyra.sdk import ResourceConfig
 
-   runner = LocalRunner.from_definitions({"city": create_plugin()})
+   runner = LocalRunner.from_definitions(
+       {"city": create_plugin()},
+       resource_config={
+           "city_streets": ResourceConfig(config={"path": streets_path()}),
+       },
+   )
    result = runner.run(
        "city_street_maintenance",
        inputs={
@@ -42,7 +50,7 @@ Run a street-maintenance metric that reports how many meters of road need repair
        parameters={"condition_threshold": 50},
    )
    tables = result.tables
-   print(tables["maintenance"][["street_id", "maintenance_length_m"]])
+   print(tables["maintenance"][["location_id", "maintenance_length_m"]])
    ```
 
    Run `uv run python try_local.py`. The printed DataFrame identifies `street-1` and reports 100&nbsp;m of maintenance workload because its synthetic condition score is 20, below the threshold of 50. Reading `result.tables["maintenance"]` retrieves the metric’s named `maintenance` DataFrame.

@@ -15,22 +15,42 @@ from lyra.sdk import (
     metric,
 )
 
-from .graph import BLOCKS, BlockProvider, StreetProvider, column, select_streets
+from .graph import BLOCKS, BlockProvider, StreetProvider, select_streets
 
 AREA = pa.DataFrameSchema(
     {
-        "location_id": column("str", "Owning block", None),
-        "row_key": column("str", "Stable measurement key within the owner", None),
-        "area_m2": column("float64", "Projected area in square metres", "m**2"),
+        "location_id": pa.Column(
+            "str", description="Owning block", metadata={"unit": None}
+        ),
+        "row_key": pa.Column(
+            "str",
+            description="Stable measurement key within the owner",
+            metadata={"unit": None},
+        ),
+        "area_m2": pa.Column(
+            "float64",
+            description="Projected area in square metres",
+            metadata={"unit": "m**2"},
+        ),
     },
     strict=True,
     unique=["location_id", "row_key"],
 )
 TOTAL = pa.DataFrameSchema(
-    {"value": column("float64", "Total projected area", "m**2")}, strict=True
+    {
+        "value": pa.Column(
+            "float64", description="Total projected area", metadata={"unit": "m**2"}
+        )
+    },
+    strict=True,
 )
 COUNT = pa.DataFrameSchema(
-    {"value": column("float64", "Qualifying block count", "count")}, strict=True
+    {
+        "value": pa.Column(
+            "float64", description="Qualifying block count", metadata={"unit": "count"}
+        )
+    },
+    strict=True,
 )
 
 
@@ -149,11 +169,19 @@ def area_summary(
     outputs={
         "relationships": pa.DataFrameSchema(
             {
-                "location_id": column("str", "Owning street", None),
-                "row_key": column(
-                    "str", "Source block identifying the relationship", None
+                "location_id": pa.Column(
+                    "str", description="Owning street", metadata={"unit": None}
                 ),
-                "length_m": column("float64", "Projected street length in metres", "m"),
+                "row_key": pa.Column(
+                    "str",
+                    description="Source block identifying the relationship",
+                    metadata={"unit": None},
+                ),
+                "length_m": pa.Column(
+                    "float64",
+                    description="Projected street length in metres",
+                    metadata={"unit": "m"},
+                ),
             },
             strict=True,
             unique=["location_id", "row_key"],

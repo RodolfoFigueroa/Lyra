@@ -25,7 +25,6 @@ from lyra.sdk import (
 )
 from lyra.sdk.resources import IOConfig
 from test_support.location_operations import Places
-from test_support.location_schema import column
 from tests.metric_execution_helpers import schema
 from tests.sqlite_helpers import database
 
@@ -241,7 +240,11 @@ def test_related_operation_groups(
 def test_hybrid_summary_retains_complete_context(ids: tuple[str, ...]) -> None:
     seen = []
     summary_schema = pa.DataFrameSchema(
-        {"label": column(str), "count": column(int)}, strict=True
+        {
+            "label": pa.Column(str, description="Column", metadata={"unit": None}),
+            "count": pa.Column(int, description="Column", metadata={"unit": None}),
+        },
+        strict=True,
     )
 
     @metric(

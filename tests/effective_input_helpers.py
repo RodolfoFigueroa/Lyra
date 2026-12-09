@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import geopandas as gpd
 import pandas as pd
+import pandera.pandas as pa
 from typing_extensions import override
 
 from lyra.sdk import (
@@ -14,7 +15,6 @@ from lyra.sdk import (
     location_operation,
     metric,
 )
-from test_support.location_schema import column
 from tests.cache_helpers import SCHEMA
 from tests.provider_schema_helpers import declaration, frame
 
@@ -26,7 +26,9 @@ def records() -> gpd.GeoDataFrame:
 def workload(trace: Mock) -> dict[str, PluginDefinition]:
     class Source(LocationProvider):
         id = "sources"
-        schema = declaration().add_columns({"target_id": column(str)})
+        schema = declaration().add_columns(
+            {"target_id": pa.Column(str, description="Column", metadata={"unit": None})}
+        )
 
         @override
         def existing_ids(self, ids: list[str]) -> set[str]:

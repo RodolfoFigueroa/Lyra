@@ -1,0 +1,5 @@
+[resources.city_streets.config]
+path = "city_example/data/streets.parquet"
+
+[resources.city_blocks.config]
+path = "city_example/data/blocks.parquet"

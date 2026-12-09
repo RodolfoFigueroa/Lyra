@@ -1,0 +1,155 @@
+---
+title: Cache results per location
+description: Verify per-location cache reuse across overlapping block requests and test a spatial street intervention.
+contentType: Tutorial
+sidebar: { label: "7. Cache results per location" }
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import CodeExample from '../../../../components/CodeExample.astro';
+
+Run your block metric three times and use its [execution report](../../../concepts/provenance/) to see which work Lyra reuses. Then propose a street and check how it changes the block’s workload.
+
+<Steps>
+
+1. ## Inspect per-location reuse across overlapping runs
+
+   Start a fresh `run_tutorial.py` with these imports:
+
+   ```python title="run_tutorial.py"
+   import sys
+   from pathlib import Path
+   from tempfile import TemporaryDirectory
+   from typing import TextIO
+
+   import geopandas as gpd
+   from shapely.geometry import LineString
+
+   from city_example.data import blocks_path, streets_path
+   from city_example.tutorial import create_plugin
+   from lyra.contracts.reports import ExecutionReport
+   from lyra.data.interventions import Intervention
+   from lyra.runtime.local import LocalRunner
+   from lyra.runtime.results import RunResult
+   from lyra.sdk import ResourceConfig
+   ```
+
+   Add a function that prints each graph node’s outcome. For the spatial operation, it also shows whether Lyra ran the selector, DuckDB query, and mapping callback:
+
+   <CodeExample path="examples/city-plugin/city_example/__main__.py" region="cache_report" lang="python" title="run_tutorial.py" meta="{4-7}" />
+
+   Define a proposal for a 50&nbsp;m street with a condition score of 10. The `Intervention` adds the street to this run while leaving the GeoParquet file intact:
+
+   <CodeExample path="examples/city-plugin/city_example/__main__.py" region="cache_proposal" lang="python" title="run_tutorial.py" meta="{7-14}" />
+
+   Run the original block pair, add `block-empty`, then repeat that larger selection. After comparing the reports, run the proposal against `block-1`:
+
+   <CodeExample path="examples/city-plugin/city_example/__main__.py" region="cache_runs" lang="python" title="run_tutorial.py" meta="{15-20}" />
+
+   Bind both providers in one runner so all four requests can share a SQLite store:
+
+   ```python title="run_tutorial.py" {8-9}
+   def run_with_store(store_path):
+       config = {
+           "city_streets": ResourceConfig(config={"path": streets_path()}),
+           "city_blocks": ResourceConfig(config={"path": blocks_path()}),
+       }
+       runner = LocalRunner.from_definitions(
+           {"city": create_plugin()},
+           resource_config=config,
+           result_store_path=store_path,
+       )
+       return run_caching_demo(runner, stream=sys.stdout)
+   ```
+
+   Start each demonstration with an empty temporary store:
+
+   ```python title="run_tutorial.py" {2-3}
+   def main():
+       with TemporaryDirectory() as scratch:
+           return run_with_store(Path(scratch) / "results.sqlite3")
+
+
+   if __name__ == "__main__":
+       main()
+   ```
+
+   Run `uv run python run_tutorial.py`. To run the same demonstration using the reference checkpoint, use `uv run python -m city_example 7`. The checkpoint prints the outcomes and proposal summary to standard error and writes the overlapping run’s tables as JSON to standard output.
+
+1. ## Read the node outcomes
+
+   Start with the cold run. Lyra computes and saves results for both blocks and their streets.
+
+   ```text
+   === Run 1 (cold) ===
+   city_blocks executed
+   city_streets executed
+   city_streets_for_blocks executed
+     selector: executed query: executed mapping: executed
+   city_street_lengths executed
+   city_street_conditions executed
+   city_street_maintenance executed
+   city_street_membership executed
+   city_block_maintenance executed
+   ```
+
+   The second run adds `block-empty`. Lyra reuses the first two blocks and skips all three street metrics.
+
+   ```text
+   === Run 2 (overlapping) ===
+   city_blocks executed
+   city_streets executed
+   city_streets_for_blocks mixed
+     selector: executed query: executed mapping: executed
+   city_street_lengths skipped
+   city_street_conditions skipped
+   city_street_maintenance skipped
+   city_street_membership executed
+   city_block_maintenance mixed
+   ```
+
+   Repeat the larger selection. Lyra reuses the summary and skips the selector, candidate query, and mapping callback.
+
+   ```text
+   === Run 3 (cached) ===
+   city_blocks skipped
+   city_streets skipped
+   city_streets_for_blocks reused
+     selector: skipped query: skipped mapping: skipped
+   city_street_lengths skipped
+   city_street_conditions skipped
+   city_street_maintenance skipped
+   city_street_membership skipped
+   city_block_maintenance reused
+   ```
+
+1. ## Verify that the selector finds the new street
+
+   Lyra adds `street-new` to DuckDB’s street view before it runs `intersecting_streets`. The spatial filter finds the street in `block-1`. The membership metric gives it a weight of 1.0, so all 50&nbsp;m count toward that block.
+
+   Compare the two measurements for `block-1`:
+
+   | Scenario | Allocated length | Maintenance workload |
+   | --- | --- | --- |
+   | Baseline | 200&nbsp;m | 100&nbsp;m |
+   | With proposal | 250&nbsp;m | 150&nbsp;m |
+
+1. ## Keep a result for later
+
+   The temporary store disappears when the script exits. To keep the results, run the same demo with a new SQLite path. Start with an unused filename if you want to see the cold run again.
+
+   From the directory containing `run_tutorial.py`, start Python with `uv run python`. Call the runner helper and print the overlapping run’s job ID:
+
+   ```python {4-5}
+   from pathlib import Path
+   from run_tutorial import run_with_store
+
+   result = run_with_store(Path("city-cache-demo.sqlite3"))
+   print(result.metadata.job_id)
+   ```
+
+   Use the SQLite path and printed job ID to [reopen the result](../../../use/results/#reopen-a-local-result).
+
+</Steps>
+
+Continue to [test and package the plugin](../test-and-package/).

@@ -8,7 +8,7 @@ sidebar: { label: "4. Reuse metric outputs" }
 import { Steps } from '@astrojs/starlight/components';
 import CodeExample from '../../../../components/CodeExample.astro';
 
-Refactor `city_street_maintenance` so it consumes validated tables from `city_street_lengths` and a private `city_street_conditions` metric instead of recomputing them inline. Splitting shared intermediate tables into upstream metrics lets multiple reports reuse the same calculations and cached results while keeping maintenance outputs identical.
+Refactor `city_street_maintenance` so it consumes validated tables from `city_street_lengths` and a private `city_street_conditions` metric instead of recomputing them inline. Splitting shared intermediate tables into upstream metrics lets multiple reports reuse the same calculations and per-location cache partitions when thresholds change.
 
 A dependency declares that one metric needs an output table from another. The upstream metric supplying the table is the producer, and the downstream metric receiving it is the consumer:
 
@@ -23,7 +23,7 @@ flowchart LR
   SM --> OUT["maintenance table"]
 ```
 
-Both producers read the selected streets, and Lyra supplies their validated DataFrames to `street_maintenance` as `lengths` and `conditions`. The condition threshold flows only to `street_maintenance`, where the maintenance rule applies.
+Both producers read the selected streets, and Lyra passes their validated DataFrames to `street_maintenance` as `lengths` and `conditions`. Because `condition_threshold` applies only to `street_maintenance`, sweeping thresholds reuses the cached `lengths` and `conditions` tables without recomputing geometry.
 
 The arrows show required data flow. By default (`max_parallel_metrics=1`), Lyra runs dependencies sequentially in dependency order; setting `max_parallel_metrics > 1` lets independent branches such as `city_street_lengths` and `city_street_conditions` run concurrently once `city_streets` resolves. When several metrics request the same producer with matching inputs in one run, Lyra computes it once and shares detached copies of its output.
 
@@ -41,7 +41,7 @@ The arrows show required data flow. By default (`max_parallel_metrics=1`), Lyra 
 
    Append `street_conditions` to extract condition scores from the resolved street `GeoDataFrame`:
 
-   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="conditions" lang="python" title="city_example/tutorial.py" meta="{4,15-17}" />
+   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="conditions" lang="python" title="city_example/tutorial.py" meta="{4,6-8,18-23}" />
 
    Setting `private=True` allows other metrics in your catalog to depend on `city_street_conditions` while keeping it out of public requests.
 
@@ -49,9 +49,13 @@ The arrows show required data flow. By default (`max_parallel_metrics=1`), Lyra 
 
    Append `street_maintenance` to `city_example/tutorial.py`. Each `Dependency(output_name, producer=...)` entry requests one named table from an upstream metric and passes it into the matching function argument:
 
-   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="maintenance" lang="python" title="city_example/tutorial.py" meta="{5-12,27-28}" />
+   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="register_maintenance" lang="python" title="city_example/tutorial.py" meta="{4-8}" />
 
-   Because all three metrics declare a `"streets"` input backed by `STREETS`, Lyra automatically forwards the caller’s street selection to both upstream producers. `street_maintenance` deletes its unused `streets` argument and calls the same `calculate_maintenance()` helper from Chapter 3.
+   Add the function directly below the decorator. Lyra passes each producer’s table to the matching argument:
+
+   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="maintenance" lang="python" title="city_example/tutorial.py" meta="{1-6,13-14}" />
+
+   Because all three metrics declare a `"streets"` input backed by `STREETS`, Lyra forwards the caller’s street selection to both upstream producers automatically. `street_maintenance` deletes its unused `streets` argument and calls the same `calculate_maintenance()` helper from Chapter 3.
 
 1. ## Update the plugin factory and run the graph
 
@@ -69,13 +73,22 @@ The arrows show required data flow. By default (`max_parallel_metrics=1`), Lyra 
 
    Update `run_tutorial.py` to run `city_street_maintenance` with the default threshold of 50:
 
-   ```python title="run_tutorial.py" {7-15}
+   ```python title="run_tutorial.py"
+   from city_example.data import streets_path
    from city_example.tutorial import create_plugin
    from lyra.runtime.local import LocalRunner
+   from lyra.sdk import ResourceConfig
+   ```
 
+   Add `main()` below the imports to run the request and inspect the result:
 
+   ```python title="run_tutorial.py" {7-16}
    def main():
-       runner = LocalRunner.from_definitions({"city": create_plugin()})
+       config = {"city_streets": ResourceConfig(config={"path": streets_path()})}
+       runner = LocalRunner.from_definitions(
+           {"city": create_plugin()},
+           resource_config=config,
+       )
        result = runner.run(
            "city_street_maintenance",
            inputs={
@@ -93,40 +106,8 @@ The arrows show required data flow. By default (`max_parallel_metrics=1`), Lyra 
        main()
    ```
 
-   Run `uv run python run_tutorial.py` or `uv run python -m city_example 4`. At the default threshold of 50, `street-3` contributes 300&nbsp;m and `street-1` contributes 100&nbsp;m.
-
-1. ## Verify that refactoring preserves results
-
-   Append a comparison test to `tests/test_tutorial.py` that runs Chapter 3’s direct checkpoint (`parameters_plugin`) alongside your graph-based `create_plugin()` and confirms their tables match row for row:
-
-   ```python title="tests/test_tutorial.py" {13-23}
-   from city_example.checkpoints import parameters_plugin
-
-
-   def test_dependencies_preserve_the_direct_result(tmp_path):
-       direct = LocalRunner.from_definitions(
-           {"city": parameters_plugin()},
-           result_store_path=tmp_path / "direct.sqlite3",
-       )
-       graph = LocalRunner.from_definitions(
-           {"city": create_plugin()},
-           result_store_path=tmp_path / "graph.sqlite3",
-       )
-       expected = direct.run(
-           "city_street_maintenance",
-           inputs=STREET_REQUEST,
-           parameters={"condition_threshold": 40},
-       ).tables["maintenance"]
-       actual = graph.run(
-           "city_street_maintenance",
-           inputs=STREET_REQUEST,
-           parameters={"condition_threshold": 40},
-       ).tables["maintenance"]
-       assert actual.equals(expected)
-   ```
-
-   Run `uv run pytest tests/test_tutorial.py`. All four tests pass, and every metric function receives detached copies so editing one DataFrame never alters another consumer’s input.
+   Run `uv run python run_tutorial.py` or `uv run python -m city_example 4`. At the default threshold of 50, `street-3` contributes 300&nbsp;m and `street-1` contributes 100&nbsp;m, matching Chapter 3’s direct implementation.
 
 </Steps>
 
-Continue to [accept block selections](../canonical/) to let callers request street maintenance using block IDs, or read [Connect metrics and dependencies](../../dependencies/) for parameter renaming and explicit input bindings.
+Continue to [select streets spatially with Ibis](../canonical/) to let callers request street maintenance using block IDs, or read [Connect metrics and dependencies](../../dependencies/) for parameter renaming and explicit input bindings.

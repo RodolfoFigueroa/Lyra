@@ -20,23 +20,28 @@ from test_support.location_helpers import (
     output_schema,
     scoped_payload,
 )
-from test_support.location_schema import column
 
 
 def provider_schema(crs: str = "EPSG:4326") -> pa.DataFrameSchema:
     return pa.DataFrameSchema(
         {
-            "location_id": column(
-                str, unique=True, checks=pa.Check.str_length(min_value=1)
+            "location_id": pa.Column(
+                str,
+                unique=True,
+                checks=pa.Check.str_length(min_value=1),
+                description="Column",
+                metadata={"unit": None},
             ),
-            "geometry": column(
+            "geometry": pa.Column(
                 Geometry(crs=crs),
                 checks=pa.Check(
                     lambda values: values.is_valid & ~values.is_empty,
                     name="valid_geometry",
                 ),
+                description="Column",
+                metadata={"unit": None},
             ),
-            "original": column(str),
+            "original": pa.Column(str, description="Column", metadata={"unit": None}),
         },
         strict=True,
     )

@@ -4,22 +4,27 @@ import pandera.pandas as pa
 from pandera.engines.geopandas_engine import Geometry
 from shapely.geometry import Point
 
-from test_support.location_schema import column
-
 
 def declaration() -> pa.DataFrameSchema:
-    identifier = column(
-        str, checks=pa.Check(lambda s: s.str.len().gt(0), name="has_characters")
+    identifier = pa.Column(
+        str,
+        checks=pa.Check(lambda s: s.str.len().gt(0), name="has_characters"),
+        description="Column",
+        metadata={"unit": None},
     )
     identifier.unique = True
     return pa.DataFrameSchema(
         {
             "location_id": identifier,
-            "geometry": column(
+            "geometry": pa.Column(
                 Geometry(crs="EPSG:4326"),
                 checks=pa.Check(lambda s: s.is_valid & ~s.is_empty, name="usable"),
+                description="Column",
+                metadata={"unit": None},
             ),
-            "count": column("Int64", nullable=True),
+            "count": pa.Column(
+                "Int64", nullable=True, description="Column", metadata={"unit": None}
+            ),
         },
         strict=True,
     )

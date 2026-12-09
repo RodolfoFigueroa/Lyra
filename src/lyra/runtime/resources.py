@@ -17,15 +17,12 @@ from lyra.sdk.resource_lifecycle import EvaluationCleanup, EvaluationScoped
 from lyra.sdk.resources import (
     BaseIO,
     Resource,
-    bind_reporting_context,
     resource_dependencies,
     validate_resource_providers,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping
-
-    from lyra.sdk.context import RunContext
 
 _active_scope: ContextVar[ResourceScope | None] = ContextVar("io_scope", default=None)
 
@@ -234,22 +231,20 @@ class ResourceScope:
                 _active_scope.reset(token)
 
 
-@contextmanager
-def resource_invocation(context: RunContext) -> Generator[ResourceScope, None, None]:
-    """Bind node attribution within the active resource scope.
+def require_resource_scope() -> ResourceScope:
+    """Get the active resource scope for a handler.
 
-    Yields:
+    Returns:
         The active resource scope.
 
     Raises:
-        ResourceConfigurationError: If resource configuration is invalid.
+        ResourceConfigurationError: If no execution scope is active.
     """
     scope = _active_scope.get()
     if scope is None:
         message = "Resource invocation requires an execution scope"
         raise ResourceConfigurationError(message)
-    with bind_reporting_context(context):
-        yield scope
+    return scope
 
 
 def collect_resources(

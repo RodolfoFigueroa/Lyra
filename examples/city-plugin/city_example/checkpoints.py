@@ -4,7 +4,7 @@ import geopandas as gpd
 import pandas as pd
 
 from city_example.calculations import calculate_lengths, calculate_maintenance
-from city_example.data import load_city, street_frame
+from city_example.data import load_streets
 from city_example.metrics import (
     MaintenanceParameters,
     street_conditions,
@@ -17,7 +17,7 @@ from city_example.provider import (
     CityBlockProvider,
     CityStreetProvider,
 )
-from city_example.schemas import LENGTHS, MAINTENANCE, STREETS
+from city_example.schemas import FIXTURE_LENGTHS, MAINTENANCE, STREETS
 from lyra.sdk import LocationDependency, PluginDefinition, metric
 
 
@@ -27,7 +27,7 @@ from lyra.sdk import LocationDependency, PluginDefinition, metric
     name="city_street_lengths",
     description="Centerline lengths for all three streets in the bundled city.",
     origins=(CITY_ORIGIN,),
-    outputs={"lengths": LENGTHS},
+    outputs={"lengths": FIXTURE_LENGTHS},
 )
 def fixture_lengths() -> pd.DataFrame:
     """Expose the existing calculation over a fixed fixture.
@@ -35,7 +35,7 @@ def fixture_lengths() -> pd.DataFrame:
     Returns:
         Three identified lengths, measured in projected meters.
     """
-    return calculate_lengths(street_frame(load_city()))
+    return calculate_lengths(load_streets())
 
 
 # docs:end first
@@ -54,14 +54,17 @@ def selected_plugin() -> PluginDefinition:
     )
 
 
-# docs:start direct
+# docs:start register_direct
 @metric(
     code_revision="1",
     name="city_street_maintenance",
     description="Street maintenance workload at the chosen threshold.",
-    inputs={"streets": LocationDependency(provider=STREETS)},
+    inputs={"streets": LocationDependency(provider=STREETS, primary=True)},
     outputs={"maintenance": MAINTENANCE},
+    granularity="per_location",
 )
+# docs:end register_direct
+# docs:start direct
 def direct_maintenance(
     streets: gpd.GeoDataFrame, parameters: MaintenanceParameters
 ) -> pd.DataFrame:
@@ -70,11 +73,16 @@ def direct_maintenance(
     Returns:
         One maintenance decision per selected street.
     """
-    unique = streets.drop_duplicates("location_id")
-    rows = unique[["location_id", "condition_score"]]
-    conditions = pd.DataFrame(rows).rename(columns={"location_id": "street_id"})
+    unique = streets.drop_duplicates("location_id").reset_index(drop=True)
+    conditions = pd.DataFrame(
+        {
+            "location_id": unique["location_id"],
+            "row_key": pd.Series(["street"] * len(unique), dtype="str"),
+            "condition_score": unique["condition_score"],
+        }
+    )
     return calculate_maintenance(
-        calculate_lengths(streets),
+        street_lengths(streets),
         conditions,
         parameters.condition_threshold,
     )
@@ -100,7 +108,7 @@ def dependencies_plugin() -> PluginDefinition:
 
 
 def canonical_plugin() -> PluginDefinition:
-    """Return the street graph with canonical block-to-street routing."""
+    """Return the street graph with canonical spatial block-to-street routing."""
     return PluginDefinition(
         metrics=[street_lengths, street_conditions, street_maintenance],
         location_operations=[streets_for_blocks],
@@ -128,8 +136,9 @@ def checkpoint(chapter: int) -> PluginDefinition:
         5: canonical_plugin,
         6: create_plugin,
         7: create_plugin,
+        8: create_plugin,
     }
     if chapter in factories:
         return factories[chapter]()
-    message = "Runnable chapters are numbered 1 through 7."
+    message = "Runnable chapters are numbered 1 through 8."
     raise ValueError(message)

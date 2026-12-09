@@ -61,7 +61,12 @@ The API requires both keys with distinct values even when `mcp.enabled` is `fals
 
 ## Configure plugin resources
 
-Configure each plugin’s [I/O resources](../../plugins/resources/#define-an-io-resource) under `[resources.resource_name]` using the exact registration name declared by the plugin. Multiple plugins can register distinct location providers and resources in the same deployment; `lyra-city-example` reads bundled data and needs no resource entries.
+Use the plugin’s registration name when you configure an [I/O resource](../../plugins/resources/#define-an-io-resource). In the city deployment, set each `path` under the corresponding table in `lyra.toml`:
+
+| Resource table | File |
+| --- | --- |
+| `[resources.city_streets.config]` | `/app/data/streets.parquet` |
+| `[resources.city_blocks.config]` | `/app/data/blocks.parquet` |
 
 For a PostgreSQL with PostGIS resource named `city_db` backed by `PostgresIO`, set non-secret connection fields under `[resources.city_db.config]` and bind its `password` secret to a mounted UTF-8 file in `/lyra_data/secrets/`:
 

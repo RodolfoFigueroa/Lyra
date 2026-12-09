@@ -1,6 +1,6 @@
 ---
 title: Select streets by ID
-description: Let callers choose streets by ID and load the geometry and properties your calculation needs.
+description: Load streets through a managed GeoParquet provider, declare location ownership, and enable per-location caching.
 contentType: Tutorial
 sidebar: { label: "2. Select streets by ID" }
 ---
@@ -8,29 +8,33 @@ sidebar: { label: "2. Select streets by ID" }
 import { Steps } from '@astrojs/starlight/components';
 import CodeExample from '../../../../components/CodeExample.astro';
 
-Upgrade `city_street_lengths` so callers request specific streets by ID instead of always measuring the entire fixture. You’ll connect `CityStreetProvider` to your metric function, register it under `resources=` in `city_example/tutorial.py`, and confirm that Lyra preserves first-occurrence order while rejecting unknown IDs.
+Upgrade `city_street_lengths` so callers request specific streets by ID from a managed GeoParquet provider instead of measuring the entire fixture. You’ll connect `CityStreetProvider` to your metric function, declare location ownership and per-location caching, and pass explicit resource configuration to `LocalRunner`.
 
 <Steps>
 
-1. ## Separate selections from resolved locations
+1. ## Inspect the managed GeoParquet provider
 
-   Rather than sending street geometries in every request, callers pass a provider ID and a list of record IDs. A `LocationProvider` resolves those IDs, validates the schema and origin revision, and supplies a `GeoDataFrame` to your metric function.
+   Rather than sending street geometries in every request, callers pass a provider ID and a list of record IDs. Subclassing `ParquetLocationProvider` gives your plugin built-in exact-ID resolution, membership checks for interventions, and spatial query support through embedded DuckDB without writing a custom `resolve()` method:
 
-   Three names link requests to the bundled street dataset:
+   <CodeExample path="examples/city-plugin/city_example/provider.py" region="provider" lang="python" meta="{1,4-7}" />
+
+   Three names connect requests to `city_example/data/streets.parquet`:
 
    | Name | Role |
    | --- | --- |
-   | `"city_streets"` | Public provider ID supplied in requests |
+   | `"city_streets"` | Public provider ID supplied in requests and `resource_config` |
    | `STREETS` | Python constant in `city_example/schemas.py` holding `"city_streets"` |
-   | `CityStreetProvider` | Resource class that loads geometry and condition scores for requested IDs |
+   | `CityStreetProvider` | Managed GeoParquet provider class registered under `resources=` |
 
-   The supplied `CityStreetProvider` declares its provider ID, code revision, dataset origin, and schema, then loads the bundled streets lazily inside `setup()`:
+   Lyra compares returned IDs against requested IDs and raises a contract error for any unknown ID. For custom backends or PostGIS tables, see [Define location providers](../../location-providers/).
 
-   <CodeExample path="examples/city-plugin/city_example/provider.py" region="provider" lang="python" meta="{4-7,28-31}" />
+1. ## Declare location ownership and per-location caching
 
-   In `resolve()`, `with self.operation("resolve"):` wraps the lookup in a timed provider operation so Lyra records structured timing and error context. Returning only matching rows lets Lyra verify exact membership and report any unknown IDs automatically. Read [Define location providers](../../location-providers/) when building a provider for your own dataset.
+   To cache each street independently, mark the metric’s owning location input with `primary=True` and set `granularity="per_location"`. Location-owned output tables declare non-null string `location_id` and `row_key` columns with composite `unique=["location_id", "row_key"]`:
 
-1. ## Declare the location input
+   <CodeExample path="examples/city-plugin/city_example/schemas.py" region="lengths" lang="python" meta="{3-14,19}" />
+
+   `location_id` binds each row to its street in `city_streets`, while `row_key` distinguishes multiple rows belonging to the same owner (here each street produces one `"street"` row; Chapter 6 uses `row_key` for multiple intersecting streets per block).
 
    Add the GeoPandas, provider, and `LocationDependency` imports to `city_example/tutorial.py`:
 
@@ -39,16 +43,16 @@ Upgrade `city_street_lengths` so callers request specific streets by ID instead 
    from lyra.sdk import LocationDependency
 
    from city_example.provider import CityStreetProvider
-   from city_example.schemas import STREETS
+   from city_example.schemas import LENGTHS, STREETS
    ```
 
-   Append `street_lengths` below your imports. Passing `LocationDependency(provider=STREETS)` binds the `streets` argument to the `"city_streets"` provider ID string, which matches `CityStreetProvider.id`:
+   Append `street_lengths` below those imports. Because each street’s length depends only on its own geometry, `granularity="per_location"` lets Lyra reuse cached street lengths across overlapping selections:
 
-   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="lengths" lang="python" title="city_example/tutorial.py" meta="{5,8,14}" />
+   <CodeExample path="examples/city-plugin/city_example/metrics.py" region="lengths" lang="python" title="city_example/tutorial.py" meta="{5-7,14-18}" />
 
-   Lyra passes a validated `GeoDataFrame` containing `location_id`, `geometry`, and declared attributes in the provider’s CRS. You can also remove `fixture_lengths` once `street_lengths` replaces it.
+   You can remove `fixture_lengths` and the `FIXTURE_LENGTHS` import once `street_lengths` replaces them.
 
-1. ## Register the provider and run a selection
+1. ## Register the provider and configure its GeoParquet path
 
    Update `create_plugin()` in `city_example/tutorial.py` to register `street_lengths` and `CityStreetProvider`:
 
@@ -60,17 +64,26 @@ Upgrade `city_street_lengths` so callers request specific streets by ID instead 
        )
    ```
 
-   A `LocationProvider` registers under `resources=` rather than a separate parameter because it is a managed input/output (I/O) resource with session-scoped `setup()` and `close()` lifecycles. Mapping `"city_streets"` to `CityStreetProvider` lets tests override the provider and lets server deployments configure external databases or files.
+   A `LocationProvider` registers under `resources=` because it is a managed I/O resource with session-scoped `setup()` and `close()` lifecycles. `ParquetLocationProvider` requires an explicit file path in `ResourceConfig` so deployments and tests choose their own files without editing plugin code.
 
-   Update `run_tutorial.py` to request `street-3` followed by `street-1`:
+   Update `run_tutorial.py` to configure `"city_streets"` with `streets_path()` and request `street-3` followed by `street-1`:
 
-   ```python title="run_tutorial.py" {7-15}
+   ```python title="run_tutorial.py"
+   from city_example.data import streets_path
    from city_example.tutorial import create_plugin
    from lyra.runtime.local import LocalRunner
+   from lyra.sdk import ResourceConfig
+   ```
 
+   Add `main()` below the imports to run the request and inspect the result:
 
+   ```python title="run_tutorial.py" {7-16}
    def main():
-       runner = LocalRunner.from_definitions({"city": create_plugin()})
+       config = {"city_streets": ResourceConfig(config={"path": streets_path()})}
+       runner = LocalRunner.from_definitions(
+           {"city": create_plugin()},
+           resource_config=config,
+       )
        result = runner.run(
            "city_street_lengths",
            inputs={
@@ -88,32 +101,7 @@ Upgrade `city_street_lengths` so callers request specific streets by ID instead 
        main()
    ```
 
-   Run `uv run python run_tutorial.py` or `uv run python -m city_example 2`. The output lists `street-3` at 300&nbsp;m followed by `street-1` at 100&nbsp;m. Repeated IDs appear once at their first-occurrence position, and unknown IDs raise a contract error identifying the missing IDs.
-
-1. ## Test selection order and duplicate IDs
-
-   Because `city_street_lengths` now requires a `streets` input, update `test_lengths_match_the_fixture` in `tests/test_tutorial.py` to supply street IDs with a repeated entry:
-
-   ```python title="tests/test_tutorial.py" {11,15-16}
-   def test_lengths_match_the_fixture(tmp_path):
-       runner = LocalRunner.from_definitions(
-           {"city": create_plugin()},
-           result_store_path=tmp_path / "results.sqlite3",
-       )
-       table = runner.run(
-           "city_street_lengths",
-           inputs={
-               "streets": {
-                   "provider": "city_streets",
-                   "ids": ["street-3", "street-1", "street-3"],
-               }
-           },
-       ).tables["lengths"]
-       assert table.street_id.tolist() == ["street-3", "street-1"]
-       assert table.length_m.tolist() == [300.0, 100.0]
-   ```
-
-   Run `uv run pytest tests/test_tutorial.py` to confirm deduplication, ordering, and measured lengths.
+   Run `uv run python run_tutorial.py` or `uv run python -m city_example 2`. The output lists `street-3` at 300&nbsp;m followed by `street-1` at 100&nbsp;m, each with `row_key` set to `"street"`. Repeated IDs appear once at their first-occurrence position, and unknown IDs raise a contract error identifying the missing IDs.
 
 </Steps>
 

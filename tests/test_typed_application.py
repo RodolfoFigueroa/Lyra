@@ -25,29 +25,31 @@ from tests.graph_execution_helpers import Label
 from tests.queue_helpers import accepted_envelope, run_and_read
 from tests.worker_graph_integration_helpers import install_definitions, native_job
 
-
-def column(dtype: object, *, nullable: bool = False) -> pa.Column:
-    if dtype == "geometry":
-        return pa.Column(
+TABLE = pa.DataFrameSchema(
+    {
+        "id": pa.Column(str, description="Observation", metadata={"unit": None}),
+        "count": pa.Column(
+            "Int64", nullable=True, description="Observation", metadata={"unit": None}
+        ),
+        "observed": pa.Column(
+            pd.StringDtype(),
+            nullable=True,
+            description="Observation",
+            metadata={"unit": None},
+        ),
+    },
+    strict=True,
+)
+SPATIAL = TABLE.add_columns(
+    {
+        "geometry": pa.Column(
             Geometry(crs=4326),
             checks=pa.Check(lambda s: s.is_valid, name="valid_geometry"),
             description="Observation",
             metadata={"unit": None},
         )
-    return pa.Column(
-        dtype, nullable=nullable, description="Observation", metadata={"unit": None}
-    )
-
-
-TABLE = pa.DataFrameSchema(
-    {
-        "id": column(str),
-        "count": column("Int64", nullable=True),
-        "observed": column(pd.StringDtype(), nullable=True),
-    },
-    strict=True,
+    }
 )
-SPATIAL = TABLE.add_columns({"geometry": column("geometry")})
 
 
 def definitions_for_graph(

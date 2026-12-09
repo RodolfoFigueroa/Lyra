@@ -15,14 +15,14 @@ Create `test_plugin.py` and build an in-memory `GeoDataFrame` fixture validated 
 import pytest
 from city_example import create_plugin
 from city_example.checkpoints import direct_maintenance
-from city_example.data import load_city, street_frame
+from city_example.data import load_streets
 from city_example.schemas import STREET_SCHEMA
 from lyra.runtime.invocation import BoundPlugin
 
 
 @pytest.fixture
 def streets():
-    return STREET_SCHEMA.validate(street_frame(load_city()))
+    return STREET_SCHEMA.validate(load_streets())
 ```
 
 Wrap `create_plugin()` in `BoundPlugin` to prepare parameters and validate the returned table through the metric’s Pandera contract:
@@ -38,7 +38,7 @@ def test_table_metric(streets):
     frame.index = ["first", "second", "third"]
     outputs = binding.normalize_result("city_street_maintenance", frame)
     assert outputs["maintenance"].maintenance_length_m.tolist() == [100, 0, 300]
-    assert outputs["maintenance"].street_id.tolist() == [
+    assert outputs["maintenance"].location_id.tolist() == [
         "street-1",
         "street-2",
         "street-3",
@@ -53,17 +53,21 @@ The final two assertions verify that `normalize_result()` resets the output to a
 
 Create `test_graph.py` with a fake `LocationProvider` subclass that delegates `resolve()` to a mock and passes `result_store_path=tmp_path / "results.sqlite3"` to `LocalRunner.from_definitions()`:
 
-```python title="test_graph.py" {12-14,16-17,19-23}
+```python title="test_graph.py"
 from unittest.mock import Mock
 
 import pytest
 from city_example import create_plugin
-from city_example.data import load_city, street_frame
+from city_example.data import load_streets, streets_path
 from city_example.provider import CityStreetProvider
 from lyra.runtime.execution import GraphExecutionError
 from lyra.runtime.local import LocalRunner
+from lyra.sdk import ResourceConfig
+```
 
+Build a runner that swaps the bundled provider for a test double. Give each test its own SQLite store:
 
+```python title="test_graph.py" {2-7,14-15}
 def make_runner(source, tmp_path):
     class FakeCityProvider(CityStreetProvider):
         def setup(self):
@@ -74,6 +78,9 @@ def make_runner(source, tmp_path):
 
     return LocalRunner.from_definitions(
         {"city": create_plugin()},
+        resource_config={
+            "city_streets": ResourceConfig(config={"path": streets_path()}),
+        },
         result_store_path=tmp_path / "results.sqlite3",
         resource_overrides={"city_streets": FakeCityProvider},
     )
@@ -93,7 +100,7 @@ request = {
 
 
 def test_city_graph(tmp_path):
-    source = Mock(return_value=street_frame(load_city()).iloc[[0]])
+    source = Mock(return_value=load_streets().iloc[[0]])
     tables = (
         make_runner(source, tmp_path)
         .run("city_street_maintenance", inputs=request)
@@ -106,11 +113,14 @@ def test_city_graph(tmp_path):
 
 Append an acquisition-failure test to verify that `GraphExecutionError` reports the failing node and dependency path:
 
-```python title="test_graph.py" {3-8}
+```python title="test_graph.py" {3-7}
 def test_city_source_failure(tmp_path):
     source = Mock(side_effect=ValueError("Fixture source is unavailable"))
     with pytest.raises(GraphExecutionError) as error:
-        make_runner(source, tmp_path).run("city_street_maintenance", inputs=request)
+        make_runner(source, tmp_path).run(
+            "city_street_maintenance",
+            inputs=request,
+        )
     assert error.value.node == "city_street_maintenance"
     assert error.value.path == ("city_street_maintenance",)
 ```

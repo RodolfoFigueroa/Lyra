@@ -1,12 +1,11 @@
 from collections.abc import Mapping
 from typing import Annotated, ClassVar
-from unittest.mock import Mock
 
 import pytest
 
 from lyra.contracts.errors import ResourceConfigurationError
 from lyra.contracts.resources import IOConfig
-from lyra.runtime.resources import ResourceScope, resource_invocation
+from lyra.runtime.resources import ResourceScope, require_resource_scope
 from lyra.sdk.resources import BaseIO, Resource
 
 
@@ -179,39 +178,19 @@ def test_constructor_failure_does_not_own_an_instance(scope: ResourceScope) -> N
     ]
 
 
-def test_cleanup_failure_restores_scope_and_reporting(scope: ResourceScope) -> None:
-    parent = Mock(job_id="parent", node="parent")
-    child = Mock(job_id="child", node="child")
+def test_cleanup_failure_restores_scope(scope: ResourceScope) -> None:
     failure = CleanupError("cleanup failed")
     LifecycleIO.close_errors["dependant"] = failure
-    resource = BaseIO(IOConfig(), {})
     outer = ResourceScope({})
 
-    def execute() -> None:
-        with scope.activate(), resource_invocation(child):
+    with outer.activate():
+        with pytest.raises(CleanupError) as caught, scope.activate():
             scope.get("dependant")
-            with resource.operation("child"):
-                pass
-
-    with outer.activate(), resource_invocation(parent):
-        with pytest.raises(CleanupError) as caught:
-            execute()
         assert caught.value is failure
         assert failure.__notes__ == ["During cleanup of dependant"]
-        with resource_invocation(parent) as restored:
-            assert restored is outer
-        with resource.operation("parent"):
-            pass
-    assert (
-        parent.logger.info.call_args.kwargs["extra"]["structured_fields"]["job_id"]
-        == "parent"
-    )
-    assert (
-        child.logger.info.call_args.kwargs["extra"]["structured_fields"]["job_id"]
-        == "child"
-    )
-    with pytest.raises(ResourceConfigurationError), resource_invocation(parent):
-        pass
+        assert require_resource_scope() is outer
+    with pytest.raises(ResourceConfigurationError, match="requires an execution scope"):
+        require_resource_scope()
 
 
 def test_teardown_cannot_acquire_or_reactivate_resources() -> None:

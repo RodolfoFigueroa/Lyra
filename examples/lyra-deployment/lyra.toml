@@ -44,6 +44,12 @@ mount_path = "/mcp"
 [[plugins.installed]]
 distribution = "lyra-city-example"
 
+[resources.city_streets.config]
+path = "/app/data/streets.parquet"
+
+[resources.city_blocks.config]
+path = "/app/data/blocks.parquet"
+
 [worker]
 # max_parallel_metrics = 1
 # session_cache_bytes = 268435456

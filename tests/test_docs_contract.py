@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 import pytest
 from city_example import create_plugin
+from city_example.data import blocks_path, streets_path
 from jsonschema import validate
 from typing_extensions import override
 
@@ -613,6 +614,7 @@ def test_generated_field_tables_preserve_union_variants_and_constraints() -> Non
     assert "Variant: `Terminal`" in wrapped_rendered
 
 
+@pytest.mark.usefixtures("require_duckdb_spatial")
 def test_published_local_tutorial_runs_without_services(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -627,7 +629,7 @@ def test_published_local_tutorial_runs_without_services(
     spec.loader.exec_module(module)
 
     assert list(module.tables) == ["maintenance"]
-    assert module.tables["maintenance"].street_id.tolist() == ["street-1"]
+    assert module.tables["maintenance"].location_id.tolist() == ["street-1"]
     assert module.tables["maintenance"].maintenance_length_m.tolist() == [100.0]
     assert capsys.readouterr().out.strip()
 
@@ -667,6 +669,7 @@ def test_published_graph_examples_run_without_services(
     module.test_city_source_failure(tmp_path / "failure")
 
 
+@pytest.mark.usefixtures("require_duckdb_spatial")
 def test_published_dependency_example_runs_with_a_fake_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -680,7 +683,7 @@ def test_published_dependency_example_runs_with_a_fake_source(
     monkeypatch.setitem(sys.modules, "population_graph", module)
     spec.loader.exec_module(module)
 
-    assert module.tables["maintenance"].street_id.tolist() == ["street-1"]
+    assert module.tables["maintenance"].location_id.tolist() == ["street-1"]
     assert module.tables["maintenance"].maintenance_length_m.tolist() == [100.0]
 
 
@@ -711,7 +714,7 @@ def test_published_requests_validate_against_example_manifest() -> None:
     assert requests
 
 
-@pytest.mark.usefixtures("installed_city_plugin")
+@pytest.mark.usefixtures("installed_city_plugin", "require_duckdb_spatial")
 def test_server_quickstart_request_runs_with_deployment_plugins() -> None:
     manifest = create_plugin().manifest(
         plugin=PluginInfo(name="city", version="1"),
@@ -725,7 +728,13 @@ def test_server_quickstart_request_runs_with_deployment_plugins() -> None:
         tomllib.loads((ROOT / "examples/lyra-deployment/lyra.toml").read_text())
     )
     runner = LocalRunner(
-        plugins=[item.distribution for item in config.plugins.installed if item.enabled]
+        plugins=[
+            item.distribution for item in config.plugins.installed if item.enabled
+        ],
+        resource_config={
+            "city_streets": ResourceConfig(config={"path": streets_path()}),
+            "city_blocks": ResourceConfig(config={"path": blocks_path()}),
+        },
     )
     for body in bodies:
         request = json.loads(body)
@@ -745,14 +754,15 @@ def test_server_quickstart_request_runs_with_deployment_plugins() -> None:
             inputs=request["inputs"],
             parameters=request.get("parameters"),
         ).tables
-        assert tables["maintenance"].street_id.tolist() == ["street-1"]
+        assert tables["maintenance"].location_id.tolist() == ["street-1"]
         assert tables["maintenance"].maintenance_length_m.tolist() == [100.0]
 
 
-@pytest.mark.usefixtures("installed_city_plugin")
+@pytest.mark.usefixtures("installed_city_plugin", "require_duckdb_spatial")
 def test_installed_plugin_guide_runs_without_services(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.chdir(tmp_path)
     source = published_python("use/local-execution.md", "run_installed.py")
     path = tmp_path / "run_installed.py"
     path.write_text(source)
@@ -762,13 +772,19 @@ def test_installed_plugin_guide_runs_without_services(
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, "run_installed", module)
     spec.loader.exec_module(module)
-    assert module.tables["maintenance"].street_id.tolist() == ["street-1"]
+    assert module.tables["maintenance"].location_id.tolist() == ["street-1"]
     assert module.tables["maintenance"].maintenance_length_m.tolist() == [100.0]
     assert module.result.report.job_id == module.result.metadata.job_id
     assert module.result.report.request.parameters == {"condition_threshold": 50}
+    routed = module.runner.run(
+        "city_street_maintenance",
+        inputs={"streets": {"provider": "city_blocks", "ids": ["block-1", "block-2"]}},
+    ).tables["maintenance"]
+    assert routed.location_id.tolist() == ["street-1", "street-2", "street-3"]
+    assert routed.maintenance_length_m.tolist() == [100.0, 0.0, 300.0]
 
 
-@pytest.mark.usefixtures("installed_city_plugin", "database")
+@pytest.mark.usefixtures("installed_city_plugin", "database", "require_duckdb_spatial")
 def test_retained_result_example_reopens_detached_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -787,7 +803,7 @@ def test_retained_result_example_reopens_detached_values(
     assert module.report == module.first.report == module.restored.report
     assert module.report is not module.restored.report
     assert module.restored.metadata.job_id == module.job_id
-    assert module.maintenance.street_id.tolist() == ["street-1"]
+    assert module.maintenance.location_id.tolist() == ["street-1"]
     assert module.maintenance.maintenance_length_m.tolist() == [100.0]
     pd.testing.assert_frame_equal(
         module.maintenance, module.restored.tables["maintenance"]
@@ -806,6 +822,7 @@ def test_retained_result_example_reopens_detached_values(
     pd.testing.assert_frame_equal(module.maintenance, again.tables["maintenance"])
 
 
+@pytest.mark.usefixtures("require_duckdb_spatial")
 def test_plugin_packaging_python_excerpts_are_executable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -817,7 +834,13 @@ def test_plugin_packaging_python_excerpts_are_executable(
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, "inspect_plugin", module)
     spec.loader.exec_module(module)
-    runner = LocalRunner.from_definitions({"example": module.create_plugin()})
+    runner = LocalRunner.from_definitions(
+        {"example": module.create_plugin()},
+        resource_config={
+            "city_streets": ResourceConfig(config={"path": streets_path()}),
+            "city_blocks": ResourceConfig(config={"path": blocks_path()}),
+        },
+    )
     tables = runner.run(
         "city_street_maintenance",
         inputs={
@@ -828,11 +851,12 @@ def test_plugin_packaging_python_excerpts_are_executable(
         },
         parameters={"condition_threshold": 50},
     ).tables
-    assert tables["maintenance"].street_id.tolist() == ["street-1"]
+    assert tables["maintenance"].location_id.tolist() == ["street-1"]
     assert tables["maintenance"].maintenance_length_m.tolist() == [100.0]
 
 
-@pytest.mark.parametrize("chapter", range(1, 8))
+@pytest.mark.usefixtures("require_duckdb_spatial")
+@pytest.mark.parametrize("chapter", range(1, 9))
 def test_published_city_tutorial_builds_progressively(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -859,7 +883,8 @@ def verify_city_tutorial_workspace(
         ("maintenance", "maintenance_length_m", [300.0, 100.0]),
         ("maintenance", "maintenance_length_m", [100.0, 0.0, 300.0]),
         ("summary", "maintenance_length_m", [100.0, 300.0, 0.0]),
-        ("maintenance", "maintenance_length_m", [100.0, 0.0, 300.0]),
+        ("summary", "maintenance_length_m", [100.0, 300.0, 0.0]),
+        ("summary", "maintenance_length_m", [100.0, 300.0, 0.0]),
     )
     output, column, expected = expected_runs[chapter - 1]
     monkeypatch.chdir(project)
@@ -876,8 +901,13 @@ def verify_city_tutorial_workspace(
     frame = result.tables[output]
     assert frame[column].tolist() == expected
     assert frame.index.tolist() == list(range(len(expected)))
-    identity = "block_id" if output == "summary" else "street_id"
+    identity = "street_id" if chapter == 1 else "location_id"
     assert frame[identity].is_unique
+    if chapter == 7:
+        outcomes = {node.node_id: node.outcome for node in result.report.nodes}
+        assert outcomes["city_block_maintenance"] == "mixed"
+        assert outcomes["city_streets_for_blocks"] == "mixed"
+        assert outcomes["city_street_maintenance"] == "skipped"
 
     for filename in sources:
         if filename.startswith("tests/test_"):
@@ -893,7 +923,7 @@ def verify_city_tutorial_workspace(
                     else:
                         test()
 
-    if chapter == 7:
+    if chapter == 8:
         verify_city_tutorial_manifest(project, capsys)
 
 
@@ -913,6 +943,8 @@ def verify_city_tutorial_manifest(
         node for node in manifest["nodes"] if node["name"] == "city_streets_for_blocks"
     )
     assert selector["canonical"] is True
+    assert selector["has_target_selector"] is True
+    assert selector["granularity"] == "per_location"
     capsys.readouterr()
     assert (
         plugin_main(
