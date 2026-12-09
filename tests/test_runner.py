@@ -12,12 +12,12 @@ import pytest
 from tests.catalog_helpers import configure_catalog_plugins
 from tests.config_helpers import load_test_config
 from tests.contract_helpers import metric_manifest
+from tests.fixture_plugin_helpers import (
+    CONTRACT_PLUGIN_DIR,
+)
 from tests.job_id_helpers import TEST_JOB_ID
 from tests.plugin_helpers import MANIFEST_FILENAME, plugin_config
 from tests.queue_helpers import accepted_envelope, run_and_read
-from tests.smoke_plugin_helpers import (
-    SMOKE_PLUGIN_DIR,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -145,13 +145,8 @@ def _configure_runner_plugins(config: LyraConfig, path: Path) -> None:
     configure_catalog_plugins(config, [path])
 
 
-def _load_smoke_runner_registry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: ModuleType
-) -> WorkerRuntime:
-    config = load_test_config(tmp_path, plugins=[SMOKE_PLUGIN_DIR])
-    for name in ("smoke_plugin.metrics", "smoke_plugin.plugin", "smoke_plugin"):
-        sys.modules.pop(name, None)
-    monkeypatch.syspath_prepend(str(SMOKE_PLUGIN_DIR))
+def _load_fixture_runner_registry(tmp_path: Path, worker: ModuleType) -> WorkerRuntime:
+    config = load_test_config(tmp_path, plugins=[CONTRACT_PLUGIN_DIR])
     return worker.initialize_worker(config=config)
 
 
@@ -216,22 +211,20 @@ def test_runner_loads_editable_plugin_before_api_startup(
     assert not (tmp_path / "plugins").exists()
 
 
-def test_runner_loads_smoke_editable_fixture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker_module: ModuleType
+def test_runner_loads_editable_fixture(
+    tmp_path: Path, worker_module: ModuleType
 ) -> None:
-    entries = _load_smoke_runner_registry(tmp_path, monkeypatch, worker_module)
+    entries = _load_fixture_runner_registry(tmp_path, worker_module)
     assert entries.catalog.get_loaded_metric_names() == [
-        "example_city_population",
-        "example_city_source",
-        "example_population_baseline",
-        "example_selected_source",
-        "smoke_progress_metric",
-        "smoke_summary_metric",
-        "smoke_table_metric",
+        "bounded_features",
+        "capacity",
+        "interval_width",
+        "reused_capacity",
+        "selection_size",
     ]
-    plugin_file = sys.modules["smoke_plugin.plugin"].__file__
+    plugin_file = sys.modules["tests.fixtures.contract_plugin.plugin"].__file__
     assert plugin_file is not None
-    assert Path(plugin_file).resolve().is_relative_to(SMOKE_PLUGIN_DIR.resolve())
+    assert Path(plugin_file).resolve().is_relative_to(CONTRACT_PLUGIN_DIR.resolve())
 
 
 def test_runner_uses_configured_worker_temp_dir(
@@ -311,8 +304,8 @@ def test_worker_encodes_named_outputs_without_request_identity(
     monkeypatch: pytest.MonkeyPatch,
     worker_module: ModuleType,
 ) -> None:
-    entries = _load_smoke_runner_registry(tmp_path, monkeypatch, worker_module)
-    node = entries.catalog.compiled.graph.nodes["smoke_table_metric"].node
+    entries = _load_fixture_runner_registry(tmp_path, worker_module)
+    node = entries.catalog.compiled.graph.nodes["capacity"].node
     worker_module.set_runner_temp_base(tmp_path / "native-results")
     native = SimpleNamespace(
         id="a" * 32,
@@ -326,10 +319,10 @@ def test_worker_encodes_named_outputs_without_request_identity(
     monkeypatch.setattr(worker_module, "get_current_job", lambda: native)
     inputs = {
         "location": {
-            "provider": "smoke_areas",
+            "provider": "test_units",
             "ids": ["area-1"],
         },
-        "parameters": {"value": 7},
+        "parameters": {"units": 7},
     }
     envelope = accepted_envelope(
         job_id=native.id,
@@ -343,6 +336,6 @@ def test_worker_encodes_named_outputs_without_request_identity(
         "kind": "table",
         "job_id": native.id,
         "status": "succeeded",
-        "outputs": {"smoke_table_metric": [{"value": 7}]},
+        "outputs": {"capacity": [{"capacity": 7}]},
         "output_metadata": node.model_dump(mode="json")["outputs"],
     }

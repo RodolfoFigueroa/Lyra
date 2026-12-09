@@ -218,8 +218,14 @@ def test_release_please_only_manages_the_release_pr() -> None:
 def test_publisher_reuses_main_validation() -> None:
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
     publisher = (ROOT / ".github/workflows/publish-release.yml").read_text()
-    assert "needs: [detect-release, python, documentation]" in ci
-    assert "needs: [detect-release, documentation]" in ci
+    ci_jobs = safe_load(ci)["jobs"]
+    assert set(ci_jobs["publish-release"]["needs"]) == {
+        "detect-release",
+        "python",
+        "examples",
+        "documentation",
+    }
+    assert set(ci_jobs["publish-docs"]["needs"]) == {"detect-release", "documentation"}
     assert "uv build --out-dir" in ci
     assert "uv lock --check" in ci
     assert "workflow_call:" in publisher

@@ -32,6 +32,12 @@ jobs:
           cache: npm
           cache-dependency-path: docs/package-lock.json
 
+      - name: Install DuckDB spatial extension
+        run: uv run --frozen python -c "import duckdb; duckdb.sql('INSTALL spatial')"
+
+      - name: Test documentation examples and contracts
+        run: uv run --frozen python -m pytest -n auto --import-mode=importlib docs/tests
+
       - name: Validate documentation
         env:
           LYRA_DOCS_BASE: /Lyra/latest

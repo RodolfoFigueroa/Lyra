@@ -5,28 +5,29 @@ import importlib
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pandas as pd
 import pytest
 
+from lyra.contracts.config import LyraConfig
 from lyra.contracts.jobs import JobCreateRequest
+from lyra.contracts.references import new_job_id
 from lyra.contracts.resources import IOConfig
 from lyra.data.results import serialize_outputs
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.planning.catalog import compile_live_catalog
 from lyra.runtime.planning.preparation import PreparationError
+from lyra.runtime.results import ResultStore
+from lyra.runtime.sqlite_store import SQLiteStore
 from lyra.sdk import loading
 from lyra.sdk.plugin_cli import render_description, render_manifest
 from lyra.server import job_submission, worker
 from lyra.server.plugins import InstalledPlugin
-from tests.config_helpers import load_test_config
-from tests.queue_helpers import run_and_read, submitted_input
-from tests.runtime_helpers import make_runtime
-from tests.worker_graph_integration_helpers import native_job
+from lyra.server.registry import Catalog
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/location-plugin"
+EXAMPLE = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -36,7 +37,8 @@ def example(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 
 
 @pytest.fixture
-def worker_cleanup() -> Iterator[None]:
+def worker_cleanup(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(worker, "_WORKER_RUNTIME", None)
     yield
     worker.set_runner_temp_base(None)
 
@@ -203,39 +205,65 @@ def test_examples_through_submission_and_fake_worker(
         "lyra.server.plugins.discover_installed_plugins", lambda _: installed
     )
     monkeypatch.setattr(loading, "load_plugin_definition", lambda _: plugin)
-    config = load_test_config(tmp_path)
-    config.result_store_path = tmp_path / "cache"
-    runtime = make_runtime(config)
+    config = LyraConfig.model_validate(
+        {
+            "schema_version": 8,
+            "result_store_path": tmp_path / "cache" / "results.sqlite3",
+            "api": {"public_base_url": "http://127.0.0.1:5219"},
+            "valkey": {"url": "redis://valkey:6379/0"},
+            "logging": {},
+            "plugins": {"installed": []},
+        }
+    )
+    catalog = Catalog.load(config.plugins)
     worker.initialize_worker(config=config)
     worker.set_runner_temp_base(tmp_path / "scratch")
-    enqueue = Mock()
-    monkeypatch.setattr(runtime.jobs, "enqueue", enqueue)
+    jobs = Mock()
     local = LocalRunner.from_definitions(
         {"example": plugin}, result_store_path=(tmp_path / "local") / "results.sqlite3"
     )
     for sample in json.loads((EXAMPLE / "requests.json").read_text()):
-        native = native_job(monkeypatch)
+        native = SimpleNamespace(
+            id=new_job_id(),
+            origin=config.jobs.queue,
+            started_at=None,
+            ended_at=None,
+            worker_name="fake-worker",
+            meta={},
+            save_meta=Mock(),
+        )
+        monkeypatch.setattr(worker, "get_current_job", lambda native=native: native)
         asyncio.run(
             job_submission.submit_job(
                 JobCreateRequest.model_validate(sample),
-                catalog=runtime.catalog,
-                jobs=runtime.jobs,
+                catalog=catalog,
+                jobs=jobs,
                 job_id_factory=lambda native=native: native.id,
             )
         )
-        (envelope,) = enqueue.call_args.args
-        assert submitted_input(envelope) == {
-            **sample["inputs"],
-            **({"parameters": sample["parameters"]} if "parameters" in sample else {}),
-        }
-        native.args = (envelope.model_dump(mode="json"),)
-        result = run_and_read(worker.run_metric_task, envelope.model_dump(mode="json"))
+        (envelope,) = jobs.enqueue.call_args.args
+        submitted = envelope.accepted.plan.request
+        assert {
+            name: value.model_dump(mode="json")
+            for name, value in submitted.inputs.items()
+        } == sample["inputs"]
+        assert envelope.accepted.plan.has_parameters == ("parameters" in sample)
+        if "parameters" in sample:
+            assert submitted.parameters == sample["parameters"]
+        reference = worker.run_metric_task(envelope.model_dump(mode="json"))
+        assert reference == {"job_id": native.id}
+        with ResultStore(
+            SQLiteStore(config.result_store_path, read_only=True)
+        ) as store:
+            result = store.read_result(native.id)
         expected = local.run(
             sample["metric"],
             inputs=sample["inputs"],
             parameters=sample.get("parameters"),
         ).tables
-        assert result["outputs"] == serialize_outputs(sample["metric"], expected)
+        assert serialize_outputs(sample["metric"], result.tables) == serialize_outputs(
+            sample["metric"], expected
+        )
 
 
 @pytest.mark.parametrize("development", [False, True])

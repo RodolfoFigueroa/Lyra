@@ -3,6 +3,7 @@
 import importlib
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 from types import ModuleType
 from unittest.mock import Mock, create_autospec
 
@@ -19,8 +20,29 @@ from lyra.runtime.local import LocalRunner
 from lyra.runtime.planning.preparation import prepare_execution
 from lyra.sdk.context import RunContext
 from lyra.sdk.plugin_cli import render_manifest
-from tests.resource_helpers import census_override
-from tests.smoke_plugin_helpers import SMOKE_PLUGIN_DIR
+from lyra.sdk.resources import BaseIO
+
+SMOKE_PLUGIN_DIR = Path(__file__).resolve().parents[1]
+
+
+def census_override(provider: type[BaseIO], client: Mock) -> type[BaseIO]:
+    def setup(self: BaseIO) -> None:
+        self.__dict__["query_dataframe"] = client.query_dataframe
+        self.__dict__["query_geodataframe"] = client.query_geodataframe
+
+    def close() -> None:
+        return None
+
+    return type(
+        "FakeCensus",
+        (provider,),
+        {
+            "config_model": IOConfig,
+            "secret_names": (),
+            "setup": setup,
+            "close": staticmethod(close),
+        },
+    )
 
 
 @pytest.fixture
@@ -129,18 +151,17 @@ def assert_spatial_output(spatial: object, *, empty: bool) -> None:
 
 
 def test_smoke_provider_rejects_unknown_ids(example: ModuleType) -> None:
-    runner = LocalRunner.from_definitions({"example": example.create_plugin()})
+    catalog = LocalRunner.from_definitions({"example": example.create_plugin()}).catalog
+    executor = GraphExecutor(catalog, Mock())
+    request = {
+        "metric": "smoke_table_metric",
+        "inputs": {
+            "location": {"provider": "smoke_areas", "ids": ["area-1", "unknown"]}
+        },
+        "parameters": {"value": 7},
+    }
     with pytest.raises(GraphExecutionError) as caught:
-        runner.run(
-            "smoke_table_metric",
-            inputs={
-                "location": {
-                    "provider": "smoke_areas",
-                    "ids": ["area-1", "unknown"],
-                }
-            },
-            parameters={"value": 7},
-        )
+        executor.execute(prepare_execution(catalog, request))
     assert isinstance(caught.value.__cause__, LocationProviderContractError)
 
 

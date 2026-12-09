@@ -1,0 +1,6 @@
+[project]
+name = "loading-plugin"
+version = "1.0.0"
+
+[project.entry-points."lyra.plugins"]
+plugin = "loading_fixture:create_plugin"

@@ -3,17 +3,14 @@ import json
 import sys
 from pathlib import Path
 
-import geopandas as gpd
 import pytest
 from city_example import create_plugin
 from city_example.__main__ import main, resource_config, run_chapter, selection
 from city_example.checkpoints import checkpoint
 from city_example.data import CITY_REVISION, load_streets
 from city_example.provider import CityBlockProvider, CityStreetProvider
-from shapely.geometry import LineString
 
 from lyra.contracts.errors import LocationProviderContractError
-from lyra.data.interventions import Intervention
 from lyra.runtime.execution import GraphExecutionError
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.planning.preparation import PreparationError
@@ -26,13 +23,6 @@ def _runner(tmp_path: Path, chapter: int = 8) -> LocalRunner:
         resource_config=resource_config(chapter),
         result_store_path=tmp_path / "results.sqlite3",
     )
-
-
-@pytest.mark.usefixtures("require_duckdb_spatial")
-@pytest.mark.parametrize("chapter", range(1, 9))
-def test_city_checkpoints(chapter: int, tmp_path: Path) -> None:
-    tables = run_chapter(chapter, result_store_path=tmp_path / "results.sqlite3")
-    assert all(not frame.empty for frame in tables.values())
 
 
 @pytest.mark.usefixtures("require_duckdb_spatial")
@@ -169,55 +159,6 @@ def test_city_canonical_selection_is_union_without_aggregation(tmp_path: Path) -
     assert empty.dtypes.equals(table.dtypes)
 
 
-@pytest.mark.usefixtures("require_duckdb_spatial")
-def test_city_per_location_caching_and_spatial_intervention(tmp_path: Path) -> None:
-    runner = _runner(tmp_path)
-    first = runner.run(
-        "city_block_maintenance",
-        inputs={"blocks": selection("block", "block-1", "block-2")},
-    )
-    second = runner.run(
-        "city_block_maintenance",
-        inputs={"blocks": selection("block", "block-1", "block-2", "block-empty")},
-    )
-    third = runner.run(
-        "city_block_maintenance",
-        inputs={"blocks": selection("block", "block-1", "block-2", "block-empty")},
-    )
-    first_outcomes = {node.node_id: node.outcome for node in first.report.nodes}
-    second_outcomes = {node.node_id: node.outcome for node in second.report.nodes}
-    third_outcomes = {node.node_id: node.outcome for node in third.report.nodes}
-    assert first_outcomes["city_block_maintenance"] == "executed"
-    assert second_outcomes["city_block_maintenance"] == "mixed"
-    assert second_outcomes["city_streets_for_blocks"] == "mixed"
-    assert second_outcomes["city_street_maintenance"] == "skipped"
-    assert third_outcomes["city_block_maintenance"] == "reused"
-    assert third_outcomes["city_streets_for_blocks"] == "reused"
-
-    proposed = gpd.GeoDataFrame(
-        {"location_id": ["street-new"], "condition_score": [10.0]},
-        geometry=[LineString([(500025, 2100000), (500025, 2100050)])],
-        crs="EPSG:32614",
-    )
-    scenario = runner.run(
-        "city_block_maintenance",
-        inputs={"blocks": selection("block", "block-1")},
-        interventions=[
-            Intervention(
-                catalog="city_streets", id="new-lane", revision="1", add=proposed
-            )
-        ],
-    ).tables["summary"]
-    assert scenario.to_dict("records") == [
-        {
-            "location_id": "block-1",
-            "row_key": "summary",
-            "allocated_length_m": 250.0,
-            "maintenance_length_m": 150.0,
-        }
-    ]
-
-
 def test_city_rejects_invalid_threshold_before_acquisition(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -250,7 +191,7 @@ def test_city_manifest_does_not_acquire_data(monkeypatch: pytest.MonkeyPatch) ->
         pytest.fail("Manifest generation must not acquire resources")
 
     monkeypatch.setattr(CityStreetProvider, "setup", forbidden_setup)
-    project = Path(__file__).parents[1] / "examples/city-plugin"
+    project = Path(__file__).resolve().parents[1]
     assert render_manifest(project)
 
 

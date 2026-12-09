@@ -84,7 +84,6 @@ def test_checkout_import_boundaries() -> None:
         *Path("tests").rglob("*.py"),
         *SHARED.rglob("*.py"),
         *BENCHMARKS.rglob("*.py"),
-        *Path("examples").glob("*/tests/**/*.py"),
     ]
     collection = {
         path.stem

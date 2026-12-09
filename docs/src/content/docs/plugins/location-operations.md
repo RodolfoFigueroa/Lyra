@@ -228,4 +228,4 @@ uv run lyra-plugin describe --project examples/location-plugin --json
 uv run lyra-plugin diagram --project examples/location-plugin --detailed
 ```
 
-Use [isolated plugin tests](../testing/) to verify callbacks and local graphs. In this repository, `tests/test_location_examples.py` exercises `examples/location-plugin` through manifest inspection, local execution, fake-worker submission, empty selections, hybrid summaries, and canonical routing.
+Use [isolated plugin tests](../testing/) to verify callbacks and local graphs. In this repository, `examples/location-plugin/tests/test_location_examples.py` exercises `examples/location-plugin` through manifest inspection, local execution, fake-worker submission, empty selections, hybrid summaries, and canonical routing.

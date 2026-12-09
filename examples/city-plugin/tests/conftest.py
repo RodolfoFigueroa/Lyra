@@ -4,6 +4,10 @@ import socket
 
 import duckdb
 import pytest
+import sqlalchemy as sa
+from sqlalchemy import event
+
+from test_support.sqlite_engine import SQLiteEngines
 
 
 @pytest.fixture(scope="session")
@@ -38,3 +42,7 @@ def no_external_services(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(socket.socket, name, forbidden)
     for name in ("create_connection", "getaddrinfo"):
         monkeypatch.setattr(socket, name, forbidden)
+
+    monkeypatch.setattr(sa, "create_engine", SQLiteEngines())
+    monkeypatch.setattr(sa.MetaData, "create_all", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(event, "listen", lambda *_args, **_kwargs: None)

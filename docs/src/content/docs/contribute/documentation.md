@@ -12,6 +12,7 @@ Update the public documentation in `docs/` whenever you change behavior it descr
 Install the documentation site’s Node dependencies and run the complete validation pipeline from the repository root:
 
 ```sh
+uv run python -m pytest -n auto --import-mode=importlib docs/tests
 npm ci --prefix docs
 npm run ci --prefix docs
 ```
@@ -26,7 +27,7 @@ Maintain named examples and expected values in `examples/city-plugin/`, and keep
 
 - **Frontmatter**: declare `title`, `description`, `contentType`, and a sentence-case `sidebar.label` matching `title`
 - **Navigation parity**: register every authored `.md` or `.mdx` page in `docs/navigation.json`, which drives both the sidebar and the portable `llms.txt` and `llms-full.txt` exports
-- **Split Python examples**: when splitting a runnable Python example across multiple snippets, give every piece the same filename `title` and update `tests/test_docs_contract.py` to execute them in order; pass `title` to `<CodeExample>` for source-backed snippets
+- **Split Python examples**: when splitting a runnable Python example across multiple snippets, give every piece the same filename `title` and update `docs/tests/test_docs_contract.py` to execute them in order; pass `title` to `<CodeExample>` for source-backed snippets
 
 ## Update generated reference contracts
 

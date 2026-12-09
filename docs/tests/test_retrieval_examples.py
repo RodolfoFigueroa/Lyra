@@ -14,6 +14,7 @@ from geopandas.testing import assert_geodataframe_equal
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
+from docs.tests.tutorial_helpers import published_python
 from lyra.contracts.reports import ExecutionReport
 from lyra.runtime.location_inputs import InputBindings, LocationInputs
 from lyra.runtime.result_descriptions import ResultDescriptions
@@ -31,7 +32,6 @@ from tests.result_description_helpers import publish_values
 from tests.retained_table_helpers import retained_service
 from tests.retrieval_client_helpers import BASE, NativeAPI, native_api
 from tests.sqlite_helpers import database
-from tests.tutorial_helpers import published_python
 
 if TYPE_CHECKING:
     from pathlib import Path

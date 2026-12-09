@@ -17,10 +17,11 @@ if TYPE_CHECKING:
     import pytest
 
 
-ROOT = Path(__file__).parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 CITY_PLUGIN_DIR = ROOT / "examples/city-plugin"
+SMOKE_PLUGIN_DIR = ROOT / "examples/lyra-plugin"
 
 
 def published_python(relative: str, filename: str) -> str:

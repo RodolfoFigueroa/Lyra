@@ -31,10 +31,10 @@ from tests.contract_helpers import (
 from tests.contract_helpers import (
     metric_manifest as _metric,
 )
-from tests.plugin_helpers import MANIFEST_FILENAME, plugin_config
-from tests.smoke_plugin_helpers import (
-    SMOKE_PLUGIN_DIR,
+from tests.fixture_plugin_helpers import (
+    CONTRACT_PLUGIN_DIR,
 )
+from tests.plugin_helpers import MANIFEST_FILENAME, plugin_config
 
 
 def _manifest(
@@ -140,19 +140,17 @@ def test_catalog_refresh_reads_registered_definitions(
     assert entry.distribution == "fake-plugin"
 
 
-def test_catalog_refresh_loads_smoke_directory_fixture(tmp_path: Path) -> None:
-    config = load_test_config(tmp_path, plugins=[SMOKE_PLUGIN_DIR])
+def test_catalog_refresh_loads_directory_fixture(tmp_path: Path) -> None:
+    config = load_test_config(tmp_path, plugins=[CONTRACT_PLUGIN_DIR])
     catalog = registry.Catalog.load(config.plugins)
     assert catalog.get_loaded_metric_names() == [
-        "example_city_population",
-        "example_city_source",
-        "example_population_baseline",
-        "example_selected_source",
-        "smoke_progress_metric",
-        "smoke_summary_metric",
-        "smoke_table_metric",
+        "bounded_features",
+        "capacity",
+        "interval_width",
+        "reused_capacity",
+        "selection_size",
     ]
-    for name in ("smoke_table_metric", "smoke_summary_metric"):
+    for name in ("capacity", "reused_capacity"):
         info = catalog.discovery.inspect(name)
         assert set(info.location_inputs) == {"location"}
         assert info.outputs[name].kind == "table"

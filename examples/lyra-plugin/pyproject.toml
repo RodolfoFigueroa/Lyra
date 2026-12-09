@@ -28,3 +28,8 @@ packages = ["smoke_plugin"]
 
 [tool.hatch.build.targets.sdist]
 include = ["smoke_plugin", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+usefixtures = ["no_external_services"]

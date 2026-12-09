@@ -10,10 +10,10 @@ from redis.exceptions import RedisError
 from lyra.server.routes import admin, health
 from lyra.server.runtime import ApplicationRuntime
 from tests.config_helpers import load_test_config
-from tests.runtime_helpers import make_runtime
-from tests.smoke_plugin_helpers import (
-    SMOKE_PLUGIN_DIR,
+from tests.fixture_plugin_helpers import (
+    CONTRACT_PLUGIN_DIR,
 )
+from tests.runtime_helpers import make_runtime
 
 
 class FakeRedisAsync:
@@ -142,28 +142,26 @@ def test_catalog_metadata_reports_empty_catalog(tmp_path: Path) -> None:
     assert response.installed_plugins == []
 
 
-def test_catalog_metadata_reports_smoke_directory_plugin(tmp_path: Path) -> None:
+def test_catalog_metadata_reports_directory_plugin(tmp_path: Path) -> None:
     runtime = _configure_admin(
         tmp_path,
-        plugins=[SMOKE_PLUGIN_DIR],
+        plugins=[CONTRACT_PLUGIN_DIR],
     )
 
     response = admin.get_catalog(runtime)
 
-    assert response.metric_count == 7
+    assert response.metric_count == 5
     assert response.metric_names == [
-        "example_city_population",
-        "example_city_source",
-        "example_population_baseline",
-        "example_selected_source",
-        "smoke_progress_metric",
-        "smoke_summary_metric",
-        "smoke_table_metric",
+        "bounded_features",
+        "capacity",
+        "interval_width",
+        "reused_capacity",
+        "selection_size",
     ]
-    assert response.installed_plugins[0].distribution == "lyra-smoke-plugin"
-    assert response.installed_plugins[0].version == "0.1.0"
+    assert response.installed_plugins[0].distribution == "contract-plugin"
+    assert response.installed_plugins[0].version == "1.0.0"
     assert response.catalog_fingerprint
-    assert SMOKE_PLUGIN_DIR.exists()
+    assert CONTRACT_PLUGIN_DIR.exists()
 
 
 def test_readiness_requires_readable_history(

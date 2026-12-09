@@ -19,9 +19,7 @@ from lyra.runtime.planning.preparation import PreparationError
 
 @pytest.fixture
 def example(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    monkeypatch.syspath_prepend(
-        str(Path(__file__).resolve().parents[1] / "examples/location-plugin")
-    )
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     return importlib.import_module("location_plugin.capabilities")
 
 

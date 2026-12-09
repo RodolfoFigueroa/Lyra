@@ -24,6 +24,11 @@ from rq.job import JobStatus
 from typing_extensions import override
 
 from docs.scripts.generate_docs import CONTENT_DIR
+from docs.tests.tutorial_helpers import (
+    ROOT,
+    city_tutorial_project,
+    published_python,
+)
 from lyra.api import AsyncLyraClient, LyraClient
 from lyra.contracts.config import LyraConfig
 from lyra.contracts.inspection import TerminalResultOutput
@@ -48,11 +53,6 @@ from tests.mcp_helpers import (
 )
 from tests.plugin_helpers import plugin_config
 from tests.sqlite_helpers import database
-from tests.tutorial_helpers import (
-    ROOT,
-    city_tutorial_project,
-    published_python,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

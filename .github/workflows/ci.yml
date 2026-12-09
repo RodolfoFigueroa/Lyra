@@ -92,6 +92,35 @@ jobs:
           path: coverage.xml
           retention-days: 14
 
+  examples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [city-plugin, location-plugin, lyra-plugin, lyra-deployment]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - name: Install DuckDB spatial extension
+        if: matrix.project == 'city-plugin'
+        run: uv run --frozen python -c "import duckdb; duckdb.sql('INSTALL spatial')"
+
+      - name: Test example
+        env:
+          EXAMPLE_PROJECT: ${{ matrix.project }}
+        run: >-
+          uv run --frozen pytest -n auto --import-mode=importlib
+          -c "examples/${EXAMPLE_PROJECT}/pyproject.toml"
+          "examples/${EXAMPLE_PROJECT}/tests"
+
   documentation:
     uses: ./.github/workflows/docs-validate.yml
     with:
@@ -119,7 +148,7 @@ jobs:
           echo "pr=$candidates" >> "$GITHUB_OUTPUT"
 
   publish-release:
-    needs: [detect-release, python, documentation]
+    needs: [detect-release, python, examples, documentation]
     if: needs.detect-release.outputs.pr != ''
     uses: ./.github/workflows/publish-release.yml
     permissions:

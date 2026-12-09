@@ -9,8 +9,8 @@ from lyra.contracts.config import InstalledPluginConfig, normalize_distribution_
 from lyra.server import plugins, registry
 from lyra.server.routes import admin
 from tests.config_helpers import load_test_config
+from tests.fixture_plugin_helpers import CONTRACT_PLUGIN_DIR
 from tests.runtime_helpers import make_runtime
-from tests.smoke_plugin_helpers import SMOKE_PLUGIN_DIR
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def config(tmp_path: Path) -> LyraConfig:
-    return load_test_config(tmp_path, plugins=[SMOKE_PLUGIN_DIR])
+    return load_test_config(tmp_path, plugins=[CONTRACT_PLUGIN_DIR])
 
 
 @pytest.mark.parametrize(
@@ -47,7 +47,7 @@ def test_catalog_loads_without_installing(
 
     monkeypatch.setattr("subprocess.run", forbidden)
     catalog = registry.Catalog.load(config.plugins)
-    assert len(catalog.discovery.search()) == 7
+    assert len(catalog.discovery.search()) == 5
 
 
 def test_disabled_plugins_need_not_be_installed(config: LyraConfig) -> None:
@@ -55,7 +55,7 @@ def test_disabled_plugins_need_not_be_installed(config: LyraConfig) -> None:
         InstalledPluginConfig(distribution="missing-disabled", enabled=False)
     )
     catalog = plugins.load_installed_plugins(config.plugins)
-    assert list(catalog.manifests) == ["lyra-smoke-plugin"]
+    assert list(catalog.manifests) == ["contract-plugin"]
     assert admin.list_plugins(make_runtime(config)).plugins[-1].version is None
 
 

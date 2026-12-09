@@ -7,6 +7,7 @@ from lyra.runtime.planning.preparation import prepare_execution
 from lyra.sdk.plugin_cli import render_manifest
 from test_support.accepted_sources import routed_request
 from test_support.imports import assert_fresh_imports
+from tests.fixture_plugin_helpers import CONTRACT_PLUGIN_DIR
 
 CONTRACTS = Path("src/lyra/contracts")
 MODULES = sorted(
@@ -117,8 +118,8 @@ def test_contract_serialization_without_execution_dependencies() -> None:
 
 def test_fixture_manifests_and_discovery_without_execution_dependencies() -> None:
     payloads = [
-        render_manifest(path.parent)
-        for path in Path("examples").glob("*-plugin/pyproject.toml")
+        render_manifest(project)
+        for project in (CONTRACT_PLUGIN_DIR, Path("tests/fixtures/loading_plugin"))
     ]
     assert_fresh_imports(
         MODULES,

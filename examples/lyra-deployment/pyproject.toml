@@ -12,3 +12,8 @@ package = false
 [tool.uv.sources]
 lyra = { path = "../..", editable = true }
 lyra-city-example = { path = "../city-plugin" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+usefixtures = ["no_external_services"]

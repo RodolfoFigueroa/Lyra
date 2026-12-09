@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-SMOKE_PLUGIN_DIR = Path(__file__).parents[1] / "examples" / "lyra-plugin"
+CONTRACT_PLUGIN_DIR = Path(__file__).parent / "fixtures" / "contract_plugin"
 
 
 def feature_collection(feature_ids: tuple[str, ...] = ("area-1",)) -> dict[str, Any]:

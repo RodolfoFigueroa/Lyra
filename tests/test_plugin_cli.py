@@ -1,19 +1,13 @@
 from __future__ import annotations
 
 import json
-import shutil
 import sys
-import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
-from yaml import safe_load
-
-from lyra.contracts.config import LyraConfig
 from lyra.sdk import plugin_cli
 from lyra.sdk.dependencies import Dependency, LocationDependency
-from lyra.sdk.loading import load_installed_plugin_definition
 from lyra.sdk.plugin import PluginDefinition, metric
 from lyra.sdk.plugin_cli import (
     describe_plugin,
@@ -22,7 +16,6 @@ from lyra.sdk.plugin_cli import (
     render_manifest,
 )
 from test_support.location_operations import Places, select_places
-from tests.plugin_helpers import plugin_config
 from tests.plugin_project_helpers import write_project
 from tests.worker_graph_integration_helpers import TABLE
 
@@ -250,24 +243,6 @@ def test_inspection_preserves_provider_scopes_without_acquisition(
     setup.assert_not_called()
 
 
-def test_copied_starter_loads_through_installed_entry_point(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import_path = Path(__file__).parents[1] / "examples/lyra-plugin"
-    shutil.copytree(import_path, tmp_path, dirs_exist_ok=True)
-    metadata = tomllib.loads((tmp_path / "pyproject.toml").read_text())["project"]
-    entries = metadata["entry-points"]["lyra.plugins"]
-    assert set(entries) == {"plugin"}
-    monkeypatch.syspath_prepend(str(tmp_path))
-    plugin_config(tmp_path)
-    definition = load_installed_plugin_definition(metadata["name"])
-    assert definition.metric_names
-    assert {item.manifest.name for item in describe_plugin(tmp_path)} == set(
-        definition.node_names
-    )
-    assert main(["diagram", "--project", str(tmp_path)]) == 0
-
-
 def test_project_entry_point_is_required(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -276,19 +251,3 @@ def test_project_entry_point_is_required(
     )
     assert main(["describe", "--project", str(tmp_path)]) == 2
     assert 'project.entry-points."lyra.plugins"' in capsys.readouterr().err
-
-
-def test_deployment_uses_shared_image_configuration_and_dependencies() -> None:
-    root = Path(__file__).parents[1] / "examples/lyra-deployment"
-    compose = safe_load((root / "compose.yml").read_text())
-    services = [compose["services"][name] for name in ("api", "worker")]
-    assert len({service["image"] for service in services}) == 1
-    assert all(service["build"] == services[0]["build"] for service in services)
-    assert all(service["volumes"] == services[0]["volumes"] for service in services)
-    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
-    config = LyraConfig.model_validate(tomllib.loads((root / "lyra.toml").read_text()))
-    assert all(
-        plugin.distribution in project["dependencies"]
-        for plugin in config.plugins.installed
-        if plugin.enabled
-    )

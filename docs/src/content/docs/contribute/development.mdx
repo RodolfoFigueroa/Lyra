@@ -23,11 +23,11 @@ Use this map to locate the source modules, examples, tests, and documentation yo
 | `src/lyra/api/` | HTTP clients and the administrative CLI |
 | `src/lyra/utils/` | Optional geospatial, date, and Earth Engine helpers |
 | `examples/city-plugin/` | Standalone teaching plugin, bundled data, runnable checkpoints, and isolated tests |
-| `examples/lyra-plugin/` | Smoke and integration test fixture |
+| `examples/lyra-plugin/` | Starter plugin and its example tests |
 | `skills/lyra-metric/` | Portable agent instructions and bundled references for adapting workflows into metrics |
-| `tests/` | Unit, contract, route, client, worker, and documentation tests |
+| `tests/` | Core unit, contract, route, client, worker, and integration tests |
 | `benchmarks/` | Airspeed Velocity (ASV) performance suites and selector profiles |
-| `docs/` | Astro Starlight site and generated-reference tooling |
+| `docs/` | Astro Starlight site, generated-reference tooling, and documentation tests |
 
 Common starting points inside those directories:
 
@@ -78,7 +78,14 @@ uv run pytest -n auto \
 
 Run the affected test file first for faster feedback while iterating, then run the full suite before handoff. Keep all lint, type, and coverage rules intact rather than weakening checks to make a change pass.
 
-For documentation edits, run `npm ci --prefix docs` and `npm run ci --prefix docs`, following [Write and validate documentation](../documentation/). For execution-time, memory, and storage comparisons across commits, follow [Run and compare performance benchmarks](../benchmarks/).
+Each example project owns its tests. Run an example suite with the repository environment and the project's pytest configuration:
+
+```sh
+uv run pytest -n auto --import-mode=importlib \
+  -c examples/city-plugin/pyproject.toml examples/city-plugin/tests
+```
+
+Run the Python documentation tests with `uv run python -m pytest -n auto --import-mode=importlib docs/tests`. For documentation edits, also run `npm ci --prefix docs` and `npm run ci --prefix docs`, following [Write and validate documentation](../documentation/). For execution-time, memory, and storage comparisons across commits, follow [Run and compare performance benchmarks](../benchmarks/).
 
 ## Follow testing standards
 

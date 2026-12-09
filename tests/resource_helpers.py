@@ -49,23 +49,3 @@ def database_override(client: Mock) -> type[QueryIO]:
             )
 
     return FakeQueryIO
-
-
-def census_override(provider: type[BaseIO], client: Mock) -> type[BaseIO]:
-    def setup(self: BaseIO) -> None:
-        self.__dict__["query_dataframe"] = client.query_dataframe
-        self.__dict__["query_geodataframe"] = client.query_geodataframe
-
-    def close() -> None:
-        return None
-
-    return type(
-        "FakeCensus",
-        (provider,),
-        {
-            "config_model": IOConfig,
-            "secret_names": (),
-            "setup": setup,
-            "close": staticmethod(close),
-        },
-    )

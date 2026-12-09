@@ -7,19 +7,9 @@ from lyra.contracts.outputs import ColumnMetadata, OutputMetadata
 from lyra.contracts.plugins import PluginInspection
 from lyra.sdk.dependencies import Dependency, LocationDependency
 from lyra.sdk.diagrams import render_mermaid
-from lyra.sdk.plugin_cli import main, render_manifest
+from lyra.sdk.plugin_cli import main
 from test_support.plugin_graph import manifest, node, operation
 from tests.plugin_project_helpers import write_project
-
-
-def test_preview_fixture_matches_renderer() -> None:
-    root = Path(__file__).resolve().parents[1] / "examples" / "diagram-preview"
-    plugin = PluginInspection.model_validate_json(
-        render_manifest(root.parent / "city-plugin")
-    )
-    preview = (root / "preview.md").read_text(encoding="utf-8")
-    diagram = preview.split("```mermaid\n", 1)[1].split("```", 1)[0]
-    assert diagram == render_mermaid([plugin], detailed=True)
 
 
 def test_detailed_metric_inputs() -> None:
@@ -327,10 +317,28 @@ def test_mixed_diagram_preserves_nested_receiving_paths() -> None:
     complete = render_mermaid([plugin, producers], detailed=True)
     assert complete == render_mermaid([producers, plugin], detailed=True)
     assert "External" not in complete
+    lines = complete.splitlines()
+    labels = {
+        label.split("</b>", 1)[0]: prefix.strip()
+        for line in lines
+        for prefix, separator, label in (line.partition('["<b>'),)
+        if separator
+    }
+    consumer = labels["Metric: root"]
+    producer = labels["Metric: table"]
+    select = labels["Location operation: select"]
+    buffer = labels["Location operation: buffer"]
+    edges = [line.strip() for line in lines if " -->" in line or " -.->" in line]
+    assert f'{producer} -->|"table #8594; data"| {consumer}' in edges
+    target = "inputs#46;data#46;locations#46;target"
+    assert f'{select} -.->|"locations: select #8594; {target}"| {consumer}' in edges
+    receiving_area = f"{target}#46;locations#46;area"
+    assert (
+        f'{buffer} -.->|"locations: buffer #8594; {receiving_area}"| {consumer}'
+        in edges
+    )
     assert complete.count("-.->") == 2
     assert complete.count(" -->") == 2
-    assert "inputs#46;data#46;locations#46;target#46;locations#46;area" in complete
-    assert "Location operation: buffer" in complete
     assert "ID: id" in complete
     restored = PluginInspection.model_validate_json(plugin.model_dump_json())
     assert restored.nodes[0]["inputs"] == root.model_dump(mode="json")["inputs"]

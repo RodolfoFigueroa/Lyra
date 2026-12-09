@@ -31,6 +31,7 @@ from test_support.canonical_execution import canonical_workload
 from test_support.location_resolution import Provider, selection
 from test_support.table_fixtures import value_frame
 from tests.config_helpers import load_test_config
+from tests.fixture_plugin_helpers import feature_collection
 from tests.job_id_helpers import TEST_JOB_ID
 from tests.provider_execution_helpers import provider_execution_definitions
 from tests.queue_helpers import (
@@ -40,7 +41,6 @@ from tests.queue_helpers import (
     submitted_input,
 )
 from tests.resource_helpers import QueryIO, database_override
-from tests.smoke_plugin_helpers import feature_collection
 from tests.worker_graph_integration_helpers import TABLE, VALUES, install, native_job
 
 if TYPE_CHECKING:

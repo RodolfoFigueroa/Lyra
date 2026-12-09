@@ -18,8 +18,8 @@ Use the in-memory city fixtures to explore concrete metrics, location selection,
 ```sh
 PYTHONPATH=examples/location-plugin \
   uv run python -m location_plugin.capabilities
-uv run pytest -n auto \
-  tests/test_location_examples.py tests/test_capability_examples.py
+uv run pytest -n auto --import-mode=importlib \
+  -c examples/location-plugin/pyproject.toml examples/location-plugin/tests
 ```
 
 ## Compare concrete metrics

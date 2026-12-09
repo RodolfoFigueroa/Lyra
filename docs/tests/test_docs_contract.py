@@ -35,6 +35,13 @@ from docs.scripts.versioned_site import (
     inject_selector,
     parse_release,
 )
+from docs.tests.tutorial_helpers import (
+    CITY_PLUGIN_DIR,
+    ROOT,
+    SMOKE_PLUGIN_DIR,
+    city_tutorial_project,
+    published_python,
+)
 from lyra.contracts.config import LyraConfig, WorkerConfig
 from lyra.contracts.errors import LocationProviderContractError
 from lyra.contracts.inspection import TerminalResultOutput
@@ -55,14 +62,7 @@ from lyra.server.mcp.models import (
 )
 from tests.config_helpers import api_credentials, load_test_config
 from tests.plugin_helpers import plugin_config
-from tests.smoke_plugin_helpers import SMOKE_PLUGIN_DIR
 from tests.sqlite_helpers import database
-from tests.tutorial_helpers import (
-    CITY_PLUGIN_DIR,
-    ROOT,
-    city_tutorial_project,
-    published_python,
-)
 
 __all__ = ["database"]
 
@@ -375,18 +375,6 @@ def test_environment_example_covers_generated_environment_reference() -> None:
     example = (ROOT / ".env.example").read_text()
 
     assert all(variable in example for variable in ENV_FIELDS)
-
-
-def test_canonical_plugin_example_is_the_only_documented_example() -> None:
-    example = ROOT / "examples" / "lyra-plugin"
-
-    metadata = tomllib.loads((example / "pyproject.toml").read_text())
-    assert (
-        metadata["project"]["entry-points"]["lyra.plugins"]["plugin"]
-        == "smoke_plugin.plugin:create_plugin"
-    )
-    assert (example / "smoke_plugin" / "metrics.py").is_file()
-    assert (example / "smoke_plugin" / "plugin.py").is_file()
 
 
 def test_release_parser_accepts_only_product_tags() -> None:

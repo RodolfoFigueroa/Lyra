@@ -7,7 +7,6 @@ import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
-from unittest.mock import create_autospec
 
 import pandas as pd
 import pytest
@@ -17,7 +16,7 @@ from yaml import safe_load
 from lyra.contracts.errors import MetricInputError
 from lyra.runtime.invocation import BoundPlugin
 from lyra.runtime.local import LocalRunner
-from lyra.sdk.context import RunContext
+from lyra.sdk.loading import load_plugin_definition
 from lyra.sdk.plugin import PluginDefinition
 from lyra.sdk.plugin_cli import render_description, render_manifest
 from test_support.location_helpers import (
@@ -25,7 +24,7 @@ from test_support.location_helpers import (
     output_schema,
     scoped_payload,
 )
-from tests.smoke_plugin_helpers import feature_collection
+from tests.fixture_plugin_helpers import CONTRACT_PLUGIN_DIR, feature_collection
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -231,63 +230,34 @@ def test_reference_extends_copied_plugin_and_preserves_existing_behavior(
 ) -> None:
     module, project = adapted
     copied = project / "existing"
-    shutil.copytree(ROOT / "examples/lyra-plugin", copied)
+    shutil.copytree(CONTRACT_PLUGIN_DIR, copied / "existing_plugin")
     monkeypatch.syspath_prepend(str(copied))
-    for name in ("smoke_plugin", "smoke_plugin.metrics", "smoke_plugin.plugin"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
-    try:
-        existing_module = importlib.import_module("smoke_plugin.plugin")
-        metrics = importlib.import_module("smoke_plugin.metrics")
-        original = existing_module.create_plugin()
-        combined = PluginDefinition(
-            metrics=[
-                metrics.run_table,
-                metrics.run_summary,
-                metrics.run_progress,
-                existing_module.city_source,
-                existing_module.city_population,
-                existing_module.selected_source,
-                existing_module.population_baseline,
-                module.run,
-            ],
-            resources={**original.resources, "zones": module.ZoneProvider},
-        )
-        binding = BoundPlugin(combined)
-        assert set(combined.metric_names) == {*original.metric_names, "zone_score"}
-        for name in original.metric_names:
-            assert combined.describe(name) == original.describe(name)
-        context = create_autospec(RunContext, instance=True)
-        context.temp_dir = project / "artifacts"
-        context.temp_dir.mkdir()
-        for name, handler in (
-            ("smoke_table_metric", metrics.run_table),
-            ("smoke_progress_metric", metrics.run_progress),
-        ):
-            frame = handler(
-                location=location,
-                parameters=metrics.Parameters.model_validate(
-                    binding.prepare_parameters(name, {"value": 7}).model_dump()
-                ),
-                context=context,
-            )
-            result = binding.normalize_result(name, frame)
-            assert isinstance(result, dict)
-            result = next(iter(result.values()))
-            assert result.index.tolist() == [0, 1, 2]
-            assert result.to_numpy().tolist() == [[7], [7], [7]]
-        summary = metrics.run_summary(location=location)
-        result = binding.normalize_result("smoke_summary_metric", summary)
-        assert isinstance(result, dict)
-        result = next(iter(result.values()))
-        assert result.to_numpy().tolist() == [[1], [1], [1]]
-        frame = module.run(
-            location=location,
-            parameters=binding.prepare_parameters("zone_score", VALUES),
-        )
-        result = binding.normalize_result("zone_score", frame)
-        assert isinstance(result, dict)
-        result = next(iter(result.values()))
-        assert result.to_numpy().tolist() == [[6.5], [0.0], [21.5]]
-    finally:
-        for name in ("smoke_plugin", "smoke_plugin.metrics", "smoke_plugin.plugin"):
-            sys.modules.pop(name, None)
+    original = load_plugin_definition("existing_plugin.plugin:create_plugin")
+    combined = PluginDefinition(
+        metrics=[*(node.function for node in original.declarations), module.run],
+        resources={**original.resources, "zones": module.ZoneProvider},
+    )
+    binding = BoundPlugin(combined)
+    assert set(combined.metric_names) == {*original.metric_names, "zone_score"}
+    for name in original.metric_names:
+        assert combined.describe(name) == original.describe(name)
+
+    capacity = next(
+        node.function for node in original.declarations if node.name == "capacity"
+    )
+    frame = capacity(
+        location=location,
+        parameters=binding.prepare_parameters("capacity", {"units": 7}),
+    )
+    result = binding.normalize_result("capacity", frame)
+    assert isinstance(result, dict)
+    assert result["capacity"].index.tolist() == [0, 1, 2]
+    assert result["capacity"]["capacity"].tolist() == [7, 7, 7]
+
+    frame = module.run(
+        location=location,
+        parameters=binding.prepare_parameters("zone_score", VALUES),
+    )
+    result = binding.normalize_result("zone_score", frame)
+    assert isinstance(result, dict)
+    assert result["zone_score"].to_numpy().tolist() == [[6.5], [0.0], [21.5]]

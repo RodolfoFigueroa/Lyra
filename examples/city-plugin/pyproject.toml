@@ -35,9 +35,9 @@ packages = ["city_example"]
 # docs:end wheel
 
 [tool.hatch.build.targets.sdist]
-include = ["city_example", "tests", "pyproject.toml", "resources.toml", "README.md"]
+include = ["city_example", "tests", "pyproject.toml", "resources.toml", "README.md", "preview.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "../.."]
 usefixtures = ["no_external_services"]
