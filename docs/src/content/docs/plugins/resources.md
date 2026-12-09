@@ -173,9 +173,7 @@ class CityAccess(BaseIO):
     database: Annotated[PostgresIO, Resource("city_db")]
 
 
-plugin = PluginDefinition(
-    resources={"city_db": PostgresIO, "city_access": CityAccess}
-)
+plugin = PluginDefinition(resources={"city_db": PostgresIO, "city_access": CityAccess})
 ```
 
 Configure the database connection settings and password secret reference (the default PostgreSQL port is `5432`):

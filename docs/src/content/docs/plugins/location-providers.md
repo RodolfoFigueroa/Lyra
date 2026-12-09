@@ -343,9 +343,9 @@ Define `block_length_totals` consuming `street_lengths` with an explicit `.bind(
     inputs={
         "blocks": LocationDependency(provider=Blocks.id),
         "streets": LocationDependency(provider=Streets.id),
-        "records": Dependency(
-            "street_records", producer="street_lengths"
-        ).bind(location=Input("streets")),
+        "records": Dependency("street_records", producer="street_lengths").bind(
+            location=Input("streets")
+        ),
     },
     outputs={"block_totals": LENGTH_OUTPUT},
 )
@@ -372,9 +372,7 @@ request = {
     "blocks": {"provider": "city_blocks", "ids": ["block-1"]},
     "streets": {"provider": "city_streets", "ids": ["street-1", "street-2"]},
 }
-runner = LocalRunner.from_definitions(
-    {"metrics": plugin, "geography": provider}
-)
+runner = LocalRunner.from_definitions({"metrics": plugin, "geography": provider})
 tables = runner.run("block_length_totals", inputs=request).tables
 assert tables["block_totals"].to_dict("records") == [
     {"block_id": "block-1", "length_m": 300.0},

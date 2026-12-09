@@ -93,9 +93,7 @@ def select_nearby_trees(
     if sources.empty:
         return trees.filter([False])
     projected = sources.to_crs("EPSG:32614")
-    area = ibis.literal(
-        projected.geometry.union_all(), type=dt.GeoSpatial(srid=32614)
-    )
+    area = ibis.literal(projected.geometry.union_all(), type=dt.GeoSpatial(srid=32614))
     return trees.filter(
         trees.height > parameters.minimum_height,
         trees.geometry.d_within(area, distance=parameters.maximum_distance),
@@ -117,8 +115,10 @@ Return every candidate your mapping callback needs from `target_selector`, then 
     granularity="per_location",
 )
 def nearby_trees(
-    records: gpd.GeoDataFrame, pool: gpd.GeoDataFrame,
-    *, parameters: TreeParameters,
+    records: gpd.GeoDataFrame,
+    pool: gpd.GeoDataFrame,
+    *,
+    parameters: TreeParameters,
 ) -> dict[str, tuple[str, ...]]:
     distinct = records.drop_duplicates("location_id")
     if pool.empty:

@@ -68,9 +68,7 @@ from lyra.sdk import (
 
 ELEVATION = pa.DataFrameSchema(
     {
-        "region_id": pa.Column(
-            str, description="Region ID.", metadata={"unit": None}
-        ),
+        "region_id": pa.Column(str, description="Region ID.", metadata={"unit": None}),
         "mean_elevation_m": pa.Column(
             "Float64",
             nullable=True,

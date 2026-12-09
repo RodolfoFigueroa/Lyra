@@ -45,9 +45,7 @@ MAINTENANCE = pa.DataFrameSchema(
         "location_id": pa.Column(
             str, description="Street ID.", metadata={"unit": None}
         ),
-        "row_key": pa.Column(
-            str, description="Row key.", metadata={"unit": None}
-        ),
+        "row_key": pa.Column(str, description="Row key.", metadata={"unit": None}),
         "length_m": pa.Column(
             float, description="Length to maintain.", metadata={"unit": "m"}
         ),
@@ -126,9 +124,7 @@ from lyra.sdk import PluginDefinition, metric
 
 SCORE = pa.DataFrameSchema(
     {
-        "value": pa.Column(
-            float, description="Scaled score.", metadata={"unit": None}
-        ),
+        "value": pa.Column(float, description="Scaled score.", metadata={"unit": None}),
     },
     strict=True,
 )

@@ -95,12 +95,8 @@ class Filters(MetricParameters):
 class Parameters(MetricParameters):
     radius: float = Field(100.0, gt=0, description="Search radius.")
     label: str | None = Field(None, description="Optional label.")
-    filters: Filters = Field(
-        default_factory=Filters, description="Search filters."
-    )
-    options: dict[str, JsonValue] = Field(
-        default_factory=dict, description="Options."
-    )
+    filters: Filters = Field(default_factory=Filters, description="Search filters.")
+    options: dict[str, JsonValue] = Field(default_factory=dict, description="Options.")
 
     @field_validator("label")
     @classmethod
