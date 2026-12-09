@@ -238,14 +238,29 @@ async def test_invalid_submissions(
     named_server[1].assert_not_called()
 
 
+@pytest.mark.parametrize("removed", [False, True])
 async def test_failed_named_inspection(
-    client: httpx.AsyncClient, named_server: tuple
+    client: httpx.AsyncClient, named_server: tuple, *, removed: bool
 ) -> None:
     _, enqueue, native, _ = named_server
     ack = await success(
         client,
         "lyra_run_targets",
-        {"targets": dict.fromkeys(["bad", "alias"], target(-1, "a"))},
+        (
+            {
+                "targets": {"west": target(15, "a"), "east": target(30, "b")},
+                "interventions": [
+                    {
+                        "id": "close",
+                        "revision": "1",
+                        "catalog": "places",
+                        "remove": ["b"],
+                    }
+                ],
+            }
+            if removed
+            else {"targets": dict.fromkeys(["bad", "alias"], target(-1, "a"))}
+        ),
     )
     native.id = ack["job_id"]
     with pytest.raises(GraphExecutionError):
@@ -254,7 +269,9 @@ async def test_failed_named_inspection(
         "result"
     ]
     assert failed["status"] == "failed"
-    assert failed["error"]["target_paths"] == {"bad": ["walk"], "alias": ["walk"]}
+    assert failed["error"]["target_paths"] == (
+        {"east": ["walk"]} if removed else {"bad": ["walk"], "alias": ["walk"]}
+    )
 
 
 async def test_large_target_preserves_inspection_budget(

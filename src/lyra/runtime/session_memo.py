@@ -8,6 +8,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -35,6 +36,10 @@ def _size(value: object, seen: set[int]) -> int:
         return 0
     seen.add(id(value))
     size = getsizeof(value)
+    if isinstance(value, partial):
+        # The callable and catalog objects are shared. The bound argument tuple and
+        # per-entry descriptors belong to this admission.
+        size += _size(value.args, seen) + _size(value.keywords, seen)
     if isinstance(value, pd.DataFrame):
         # pandas.__sizeof__ includes deep column and index usage. Geometry
         # arrays count pointers, so also estimate their native coordinates.
@@ -134,6 +139,7 @@ class SessionMemo:
         value: object,
         *,
         durable: Callable[[SQLiteStore], bool] | None = None,
+        shared: tuple[object, ...] = (),
     ) -> None:
         """Admit a complete unit, securing live victims before releasing RAM."""
         entry = self._entries.get(key) or self._files.get(key)
@@ -143,7 +149,11 @@ class SessionMemo:
         owners: WeakSet[MemoOwner] = WeakSet()
         if self.owner is not None:
             owners.add(self.owner)
-        charge = _ENTRY_OVERHEAD + _size((0, key, value), set()) + getsizeof(owners)
+        charge = (
+            _ENTRY_OVERHEAD
+            + _size((0, key, value, durable), {id(item) for item in shared})
+            + getsizeof(owners)
+        )
         if charge > self.budget:
             self._spill(key, value, owners)
             return

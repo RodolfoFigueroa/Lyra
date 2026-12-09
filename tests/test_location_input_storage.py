@@ -257,6 +257,14 @@ def test_shared_groups_and_atomic_metric_bindings(
         layouts,
         location_inputs={header.value_key: bindings},
     )
+    changed = bindings.model_copy(update={"selections": {"shared": (subset,)}})
+    with pytest.raises(DamagedDataError, match="input bindings differ"):
+        MetricTables(store).publish(
+            ((header, ("template", "one", "two")),),
+            outputs,
+            layouts,
+            location_inputs={header.value_key: changed},
+        )
     description = description.model_copy(
         update={
             "input_computations": (

@@ -1,6 +1,7 @@
 """Operation relationships and shared summaries under reduced runtime demand."""
 
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import Mock
 
 import geopandas as gpd
@@ -13,6 +14,7 @@ from lyra.runtime.execution import GraphExecutor
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.native_inputs import NativeLocationInput
 from lyra.runtime.planning.preparation import prepare_execution
+from lyra.runtime.result_store import ResultStore
 from lyra.sdk import (
     Dependency,
     Input,
@@ -25,11 +27,16 @@ from lyra.sdk.resources import IOConfig
 from test_support.location_operations import Places
 from test_support.location_schema import column
 from tests.metric_execution_helpers import schema
+from tests.sqlite_helpers import database
+
+__all__ = ["database"]
 
 
+@pytest.mark.usefixtures("database")
 @pytest.mark.parametrize("policy", ["full", "per_location"])
 def test_derived_primary_selects_the_same_sources_for_native_and_planned_execution(
     policy: Granularity,
+    tmp_path: Path,
 ) -> None:
     @location_operation(
         name="owners",
@@ -76,7 +83,8 @@ def test_derived_primary_selects_the_same_sources_for_native_and_planned_executi
                 location_operations=[owners],
                 resources={"places": Places},
             )
-        }
+        },
+        result_store_path=tmp_path / "values",
     )
     ids = ["A", "B", "C"]
     names = ("source", "independent")
@@ -96,9 +104,19 @@ def test_derived_primary_selects_the_same_sources_for_native_and_planned_executi
     executor = GraphExecutor(catalog, Mock())
     expected = executor.execute(planned)
     actual = executor.execute(native)
-    assert expected.outputs["data"].value.tolist() == [2]
+    assert expected.outputs["data"].value.tolist() == [3 if policy == "full" else 2]
     pd.testing.assert_frame_equal(actual.outputs["data"], expected.outputs["data"])
     assert actual.completions == expected.completions
+    published = runner.run(
+        "count_sources",
+        inputs={name: {"provider": Places.id, "ids": ids} for name in names},
+    )
+    published.metadata.store_path.touch()
+    with ResultStore.open(published.metadata.store_path) as store:
+        retained = store.read_location_input(published.report.job_id, "source")
+        assert set(retained.location_id) == (
+            set(ids) if policy == "full" else {"A", "B"}
+        )
 
 
 @pytest.mark.parametrize("policy", ["full", "per_location"])

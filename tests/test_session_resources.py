@@ -1,6 +1,8 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from functools import partial
+from tempfile import TemporaryDirectory
+from threading import Event, current_thread
 from typing import Annotated
 from unittest.mock import Mock
 
@@ -234,3 +236,79 @@ def test_failed_setup_closes_session_and_preserves_attribution() -> None:
     with runner.session() as fresh:
         fresh.evaluate("read", reuse=False)
     assert closed == ["reader", "earlier"] * 2
+
+
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("named", [True, False])
+def test_cleanup_only_preserves_original_errors(count: int, *, named: bool) -> None:
+    errors = [OSError(str(i)) for i in range(count)]
+
+    class Broken(BaseIO, EvaluationScoped):
+        def bind_evaluation(self, cleanup: EvaluationCleanup) -> None:
+            for error in errors:
+                cleanup.callback(self.resource_name, Mock(side_effect=error))
+
+    @metric(name="read", description="Read", outputs={"data": value_schema()})
+    def read(resource: Annotated[Broken, Resource("broken")]) -> pd.DataFrame:
+        assert resource.resource_name == "broken"
+        return value_frame()
+
+    runner = LocalRunner.from_definitions(
+        {"p": PluginDefinition(metrics=[read], resources={"broken": Broken})}
+    )
+    with runner.session() as session:
+        run = (
+            partial(session.evaluate, targets={"target": {"metric": "read"}})
+            if named
+            else partial(session.evaluate, "read")
+        )
+        with pytest.raises((OSError, ExceptionGroup)) as caught:
+            run()
+    failures = (
+        caught.value.exceptions
+        if isinstance(caught.value, ExceptionGroup)
+        else (caught.value,)
+    )
+    assert failures == tuple(reversed(errors))
+    assert all(error.__notes__ == ["During cleanup of broken"] for error in errors)
+
+
+def test_spill_cleanup_preserves_primary_and_closes_resources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = Mock()
+    workers = []
+
+    class Reader(BaseIO):
+        @override
+        def close(self) -> None:
+            closed()
+
+    @metric(name="read", description="Read", outputs={"data": value_schema()})
+    def read(resource: Annotated[Reader, Resource("reader")]) -> pd.DataFrame:
+        workers.append(current_thread())
+        assert resource.resource_name == "reader"
+        return value_frame()
+
+    primary = ValueError("evaluation failed")
+    runner = LocalRunner.from_definitions(
+        {"p": PluginDefinition(metrics=[read], resources={"reader": Reader})},
+        session_cache_bytes=0,
+        max_parallel_metrics=2,
+    )
+    session = runner.session()
+    session.evaluate("read")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            TemporaryDirectory,
+            "cleanup",
+            Mock(side_effect=OSError("spill cleanup failed")),
+        )
+        with pytest.raises(ValueError, match="evaluation failed") as caught, session:
+            raise primary
+    assert caught.value is primary
+    closed.assert_called_once()
+    assert len(workers) == 1
+    assert not workers[0].is_alive()
+    assert any("spill cleanup failed" in note for note in primary.__notes__)
+    session.close()

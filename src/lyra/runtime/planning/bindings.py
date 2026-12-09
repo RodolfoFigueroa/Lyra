@@ -213,8 +213,8 @@ class BoundInvocation:
         primary = self.locations.get(self.primary_input or "")
         selected_primary = (
             primary.select(groups)
-            if primary is not None and groups is not None
-            else primary
+            if self.per_location and primary is not None and groups is not None
+            else None
         )
         inputs: dict = {}
         for name, value in self.locations.items():

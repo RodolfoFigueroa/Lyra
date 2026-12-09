@@ -78,11 +78,11 @@ def publish_inputs(
         selection = _publish_records(store, connection, catalog, captured, name)
         names.append(name)
 
-        related = (
+        if (
             primary is not None
-            and value.membership.related(primary.membership) is not None
-        )
-        if related and primary is not None and primary.ids:
+            and primary.ids
+            and _grouped_input(value, primary, captured.bound_use)
+        ):
             for group in dict.fromkeys(
                 group for _, partitions in computations for group in partitions
             ):
@@ -102,6 +102,23 @@ def publish_inputs(
         )
         for header, partitions in computations
     }
+
+
+def _grouped_input(
+    value: "NativeLocationInput",
+    primary: "NativeLocationInput",
+    bound: "BoundInvocation | None",
+) -> bool:
+    """Return whether owner groups preserve every row of this captured input."""
+    related = value.membership.related(primary.membership)
+    if related is None:
+        return False
+    if bound is not None and bound.per_location:
+        return True
+    complete_pairs = related.positions is None or len(related.positions) == len(
+        value.frame
+    )
+    return complete_pairs and set(related.acquired_ids) == set(value.ids)
 
 
 def _publish_records(

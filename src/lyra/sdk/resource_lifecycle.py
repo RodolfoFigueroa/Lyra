@@ -18,6 +18,12 @@ class EvaluationCleanup:
         """Record how to release an acquired object."""
         self._callbacks.append((name, release))
 
+    def transfer_to(self, owner: "EvaluationCleanup") -> None:
+        """Move pending releases into the enclosing lifetime in acquisition order."""
+        for name, release in self._callbacks:
+            owner.callback(name, release)
+        self._callbacks.clear()
+
     def __enter__(self) -> Self:
         """Return the registry for this lifetime."""
         return self

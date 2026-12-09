@@ -31,6 +31,7 @@ class GraphExecutionError(RuntimeError):
         self.node = node
         self.path = path
         self.failed_use: str | None = None
+        self.computations: frozenset[str] = frozenset()
         self.target_paths: dict[str, tuple[str, ...]] = {}
         self.receiving_input = receiving_input
         if isinstance(cause, ExecutionPersistenceError) and isinstance(
@@ -48,18 +49,16 @@ class GraphExecutionError(RuntimeError):
         return self._entries or (self,)
 
     @classmethod
+    def raise_failures(cls, failures: list[GraphExecutionError]) -> None:
+        """Propagate observed failures in deterministic order."""
+        if failures:
+            error = failures[0] if len(failures) == 1 else cls.concurrent(failures)
+            raise error
+
+    @classmethod
     def concurrent(cls, failures: list[GraphExecutionError]) -> GraphExecutionError:
         """Return the evaluation error with each invocation and its original cause."""
-        entries = tuple(
-            sorted(
-                failures,
-                key=lambda error: (
-                    tuple(error.target_paths.items()),
-                    error.path,
-                    str(error),
-                ),
-            )
-        )
+        entries = tuple(sorted(failures, key=cls._order))
         first = entries[0]
         combined = cls(
             first.node,
@@ -86,7 +85,15 @@ class GraphExecutionError(RuntimeError):
                 )
                 entry.args = (f"{entry}; targets: {paths}",)
         if self._entries:
+            self._entries = tuple(sorted(self._entries, key=self._order))
+            first = self._entries[0]
+            self.node, self.path = first.node, first.path
+            self.kind, self.receiving_input = first.kind, first.receiving_input
             self._summarize()
+
+    @staticmethod
+    def _order(entry: GraphExecutionError) -> tuple:
+        return tuple(entry.target_paths.items()), entry.path, str(entry)
 
     def _summarize(self) -> None:
         self.args = (

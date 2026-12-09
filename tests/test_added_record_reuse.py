@@ -1,5 +1,6 @@
 """Cross-scenario reuse at exact-record and catalog-selection boundaries."""
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, call
@@ -12,11 +13,14 @@ from shapely.geometry import Point
 from typing_extensions import override
 
 from lyra.contracts.interventions import AcceptedIntervention
+from lyra.contracts.provider_scope import EffectiveScope
 from lyra.data.intervention_records import accepted_additions
 from lyra.data.interventions import Intervention
+from lyra.runtime import local, locations
 from lyra.runtime.execution import GraphExecutionError
 from lyra.runtime.local import LocalRunner
 from lyra.runtime.results import ResultStore, RunResult
+from lyra.runtime.session_memo import SessionMemo
 from lyra.sdk import (
     Input,
     LocationDependency,
@@ -27,6 +31,7 @@ from lyra.sdk import (
 )
 from lyra.sdk.managed_provider import ManagedLocationProvider
 from lyra.sdk.provider_schema import ProviderSchema
+from lyra.sdk.resources import IOConfig
 from test_support.location_operations import Places
 from tests.cache_helpers import SCHEMA
 from tests.frame_assertions import assert_logical_equal
@@ -242,6 +247,112 @@ def test_catalog_selection_controls_score(
     if nearby:
         assert trace.score.call_args_list == [call((("block", "Oak"),))] * 2
     for plan, result in zip(plans(), results, strict=True):
-        assert_logical_equal(
-            result.tables["rows"], run(plan, reuse=False).tables["rows"]
+        renamed = replace(plan, id="new-label")
+        published = run(renamed, reuse=False)
+        assert_logical_equal(result.tables["rows"], published.tables["rows"])
+        published.metadata.store_path.touch()
+        with ResultStore.open(published.metadata.store_path) as reader:
+            for saved, label in ((published, renamed.id), (result, plan.id)):
+                scope = (
+                    reader.describe(saved.report.job_id)
+                    .location_inputs["schools"]
+                    .provider_scope
+                )
+                assert isinstance(scope, EffectiveScope)
+                assert scope.intervention.id == label
+
+
+def test_fresh_session_reads_published_addition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def measure(name: str) -> Callable:
+        @metric(
+            name=name,
+            description="Read school capacity",
+            inputs={"schools": LocationDependency(provider="schools")},
+            outputs={"rows": SCHEMA},
         )
+        def capacity(schools: gpd.GeoDataFrame) -> pd.DataFrame:
+            return pd.DataFrame({"value": [schools["count"].sum()]})
+
+        return capacity
+
+    runner = LocalRunner.from_definitions(
+        {
+            "p": PluginDefinition(
+                metrics=[measure("one"), measure("two")],
+                resources={"schools": school_provider(Mock())},
+            )
+        },
+        result_store_path=tmp_path / "results",
+    )
+    initial, expanded = plans()
+    inputs = {"schools": {"provider": "schools", "ids": ["Oak"]}}
+    runner.run("one", inputs=inputs, interventions=[initial])
+    decode = Mock(wraps=locations.decode_additions)
+    monkeypatch.setattr(locations, "decode_additions", decode)
+    with runner.session() as session:
+        result = session.evaluate("two", inputs=inputs, interventions=[expanded])
+        assert result.tables["rows"].value.tolist() == [20]
+        decode.assert_not_called()
+        session.evaluate("two", inputs=inputs, interventions=[expanded], reuse=False)
+        decode.assert_called_once()
+
+
+def test_added_record_lookup_metadata_scales_with_record_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @metric(
+        name="count",
+        description="Count schools",
+        inputs={"schools": LocationDependency(provider="schools")},
+        outputs={"rows": SCHEMA},
+    )
+    def count(schools: gpd.GeoDataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"value": [len(schools)]})
+
+    runner = LocalRunner.from_definitions(
+        {
+            "p": PluginDefinition(
+                metrics=[count], resources={"schools": school_provider(Mock())}
+            )
+        },
+        result_store_path=tmp_path / "results",
+    )
+    provider = runner.catalog.provider_registry["schools"]
+
+    def lookup_bytes(size: int) -> int:
+        ids = [f"school-{i:04}" for i in range(size)]
+        proposal = Intervention(
+            id="addition",
+            revision="1",
+            catalog="schools",
+            add=Places(IOConfig(), {}).resolve(ids),
+        )
+        memo = SessionMemo(2**25)
+        admission = Mock(wraps=memo.put)
+        with monkeypatch.context() as patch:
+            patch.setattr(local, "SessionMemo", Mock(return_value=memo))
+            patch.setattr(memo, "put", admission)
+            with runner.session() as session:
+                result = session.evaluate(
+                    "count",
+                    inputs={"schools": {"provider": "schools", "ids": ids}},
+                    interventions=[proposal],
+                )
+                assert result.tables["rows"].value.item() == size
+        # Measure the combined retrieval metadata, excluding the shared provider.
+        checks = [
+            entry.kwargs["durable"]
+            for entry in admission.call_args_list
+            if len(entry.args) > 1
+            and isinstance(entry.args[1], gpd.GeoDataFrame)
+            and entry.kwargs.get("durable")
+        ]
+        assert checks
+        footprint = SessionMemo(2**28)
+        footprint.put("lookups", checks, shared=(provider,))
+        return footprint.used
+
+    # A scenario-wide copy for each record would grow quadratically.
+    assert lookup_bytes(128) < 6 * lookup_bytes(32)

@@ -257,7 +257,8 @@ class PreparedResolvedInvocation:
                 primary = bound.primary_input
                 producer_primary = dependency.primary_input
                 related = (
-                    primary is not None
+                    bound.per_location
+                    and primary is not None
                     and producer_primary is not None
                     and bound.locations[primary]
                     is dependency.locations[producer_primary]
@@ -275,7 +276,9 @@ class PreparedResolvedInvocation:
                 resolved.locations[producer_primary].related_selection(
                     self.locations[primary]
                 )
-                if primary is not None and producer_primary is not None
+                if bound.per_location
+                and primary is not None
+                and producer_primary is not None
                 else None
             )
             inputs[name] = resolved.reference(

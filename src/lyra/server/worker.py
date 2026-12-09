@@ -37,6 +37,7 @@ from lyra.runtime.execution import (
     GraphExecutionError,
     GraphExecutor,
     PlanValidationError,
+    invocation_boundary,
 )
 from lyra.runtime.persistence import persistence_boundary
 from lyra.runtime.planning.computation import executable_contract
@@ -46,6 +47,7 @@ from lyra.runtime.publication import commit_evaluation, commit_named_evaluation
 from lyra.runtime.report_collection import ReportCollection
 from lyra.runtime.session_memo import MemoOwner, SessionMemo
 from lyra.runtime.sqlite_store import SQLiteStore
+from lyra.sdk.resource_lifecycle import EvaluationCleanup
 from lyra.server.registry import Catalog
 from lyra.server.terminal_jobs import job_outcome
 
@@ -465,9 +467,10 @@ def _execute_bound_job(
                         ),
                     )
             else:
-                outcome = executor.execute(
-                    plans, report=report, reuse=accepted.reuse, transient=True
-                )
+                with invocation_boundary(plans.node, (plans.node,)):
+                    outcome = executor.execute(
+                        plans, report=report, reuse=accepted.reuse, transient=True
+                    )
                 terminal = job_outcome(
                     native,
                     JobRunProvenance(
@@ -487,8 +490,10 @@ def _execute_bound_job(
 
         committed = False
         try:
-            with memo.evaluating(MemoOwner(), store):
+            with EvaluationCleanup() as cleanup, memo.evaluating(MemoOwner(), store):
+                cleanup.callback("session memo", memo.clear)
                 evaluate_and_publish()
+                committed = True
         except ExecutionPersistenceError as cause:
             node = (
                 "publication"
@@ -504,10 +509,8 @@ def _execute_bound_job(
                 )
             raise error from cause
         else:
-            committed = True
             return {"job_id": native.id}
         finally:
-            memo.clear()
             progress.flush_progress()
             _capture_observations(native, executor, committed=committed)
             try:

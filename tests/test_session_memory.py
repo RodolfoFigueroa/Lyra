@@ -348,3 +348,18 @@ def test_eviction_spills_only_missing_complete_units(
             [("c",)] if granularity == "per_location" else [("a", "b", "c")]
         )
         assert set(saved.tables["data"].location_id) == {"a", "b", "c"}
+
+
+def test_memo_budget_includes_durable_lookup_metadata() -> None:
+    # Both admissions hold the same value, but the second owns a large lookup key.
+    def lookup(key: str, store: SQLiteStore) -> bool:
+        return store.has_intervention_validation(key)
+
+    memo = SessionMemo(4096)
+    memo.put("first", value=True)
+    first_charge = memo.used
+    memo.put("second", value=True, durable=partial(lookup, "x" * 8192))
+    assert memo.get("second", bool) is True
+    assert memo.get("first", bool) is True
+    assert memo.used == first_charge
+    memo.clear()

@@ -248,6 +248,7 @@ class _MetricUnit:
         memo.put(
             key,
             self,
+            shared=(catalog,),
             durable=partial(_stored_metric, catalog, self.header, self.partitions)
             if key == self.header.value_key
             else None,
@@ -641,6 +642,7 @@ class GraphExecutor:
         )
         succeeded = False
         failure: GraphExecutionError | None = None
+        scope = None
         try:
             scope = self._preflight(root, completed)
             result, metadata = self._run_scoped(root, completed, scope)
@@ -648,6 +650,8 @@ class GraphExecutor:
                 self._retain_result(metadata, completed)
         except Exception as exc:
             _clear_exception_frames(exc)
+            if scope is not None and scope.cleanup_failed:
+                raise
             if isinstance(exc, GraphExecutionError):
                 failure = exc
                 raise
@@ -772,15 +776,17 @@ class GraphExecutor:
             scope, first.request.interventions, completed
         ) as resolver:
             completed.resolver = resolver
-            for plan in plans.values():
-                for input_name, selection in plan.request.inputs.items():
-                    resolver.check_removals(input_name, selection)
+            _check_target_removals(resolver, plans)
             targets: dict[str, Completion[CompletedTarget]] = {}
-            with completed.scheduler.evaluating(targets):
-                for name, bound in roots.items():
-                    targets[name] = completed.scheduler.start(
-                        self._run_bound_metric(bound, completed)
-                    )
+            try:
+                with completed.scheduler.evaluating(targets):
+                    for name, bound in roots.items():
+                        targets[name] = completed.scheduler.start(
+                            self._run_bound_metric(bound, completed)
+                        )
+            except GraphExecutionError as error:
+                _attribute_unscheduled(error, roots, targets, report, target_ids)
+                raise
             results = {name: result.result() for name, result in targets.items()}
         report.finalize()
         if self.memo is not None and self.memo.owner is not None:
@@ -1147,11 +1153,11 @@ class GraphExecutor:
                 locations=dict(bound.locations)
                 | {bound.primary_input: primary.select(groups)},
             )
-        bound = self._resolve_bound(bound, completed)
-        primary = bound.locations.get(bound.primary_input or "")
         with invocation_boundary(
             bound.node, (bound.node,), use_id=completed.report.use_id(bound)
         ):
+            bound = self._resolve_bound(bound, completed)
+            primary = bound.locations.get(bound.primary_input or "")
             demand = bound.demand(groups)
             pending = self._schedule_metric(demand, (bound.node,), completed)
             await pending
@@ -1204,7 +1210,9 @@ class GraphExecutor:
             ):
                 for previous in waiting:
                     await previous
-                return await self._bound_metric(demand, path, completed)
+                return await self._bound_metric(
+                    demand, path, completed, receiving_input
+                )
 
         result = completed.scheduler.start(evaluate(), demand.invocation.node, waiting)
         if not result.done():
@@ -1217,6 +1225,7 @@ class GraphExecutor:
         demand: BoundDemand,
         path: tuple[str, ...],
         completed: RunState,
+        receiving_input: str | None,
     ) -> NativeOutputs:
         """Schedule known metric partitions before materializing their inputs.
 
@@ -1228,6 +1237,7 @@ class GraphExecutor:
         Raises:
             TypeError: If the bound use is not a metric.
             ValueError: If membership is unknown.
+            GraphExecutionError: If computing a missing unit fails.
         """
         bound = demand.invocation
         key = demand.identity
@@ -1266,15 +1276,27 @@ class GraphExecutor:
                     NativeInputSummary(name, len(value.frame))
                     for name, value in invocation.locations.items()
                 )
-            fragments.append(
-                await self._compute_metric(
-                    invocation,
+            try:
+                with invocation_boundary(
+                    bound.node,
                     path,
-                    completed,
-                    self.context_factory,
-                    tuple(decision.missing.values()),
-                )
-            )
+                    use_id=completed.report.use_id(bound),
+                    receiving_input=receiving_input,
+                ):
+                    fragment = await self._compute_metric(
+                        invocation,
+                        path,
+                        completed,
+                        self.context_factory,
+                        tuple(decision.missing.values()),
+                    )
+            except GraphExecutionError as failure:
+                if failure.node == bound.node:
+                    failure.computations = frozenset(
+                        header.value_key for header, _ in decision.missing.values()
+                    )
+                raise
+            fragments.append(fragment)
         outputs = self._assemble_metric(bound.node, fragments)
         completed[key] = outputs
         for name in node.outputs:
@@ -1313,9 +1335,13 @@ class GraphExecutor:
         if completed.resolver is None:
             message = "Bound invocation scheduling requires a resolver"
             raise RuntimeError(message)
+        primary = (
+            bound.locations.get(bound.primary_input or "")
+            if bound.per_location
+            else None
+        )
         try:
-            primary = bound.locations.get(bound.primary_input or "")
-            if primary is not None and bound.per_location:
+            if primary is not None:
                 primary = primary.select(
                     frozenset(group for group in missing if group is not None)
                 )
@@ -1715,7 +1741,11 @@ class GraphExecutor:
                 msg = "Dependency scheduling requires a bound invocation"
                 raise RuntimeError(msg)
             dependency = bound.dependencies[name]
-            primary = bound.locations.get(bound.primary_input or "")
+            primary = (
+                bound.locations.get(bound.primary_input or "")
+                if bound.per_location
+                else None
+            )
             if primary is not None:
                 primary = primary.select(
                     frozenset(invocation.locations[bound.primary_input or ""].ids)
@@ -1739,6 +1769,74 @@ class GraphExecutor:
                 table = table.loc[table.location_id.isin(groups)]
             dependencies[name] = table
         return dependencies
+
+
+def _check_target_removals(
+    resolver: LocationResolver, plans: Mapping[str, PreparedExecution]
+) -> None:
+    """Validate explicit selections and attribute rejected IDs to their targets."""
+    failures = {}
+    for name, plan in sorted(plans.items()):
+        for input_name, selection in plan.request.inputs.items():
+            try:
+                resolver.check_removals(input_name, selection)
+            except LocationSelectionError as exc:
+                key = (plan.node, input_name, selection.provider, exc.ids)
+                if key not in failures:
+                    failure = GraphExecutionError(
+                        plan.node, (plan.node,), exc, receiving_input=input_name
+                    )
+                    failure.__cause__ = exc
+                    failures[key] = failure
+                failures[key].target_paths[name] = (plan.node,)
+    GraphExecutionError.raise_failures(list(failures.values()))
+
+
+def _attribute_unscheduled(
+    error: GraphExecutionError,
+    roots: Mapping[str, BoundInvocation],
+    started: Mapping[str, Completion[CompletedTarget]],
+    report: ReportCollection,
+    target_ids: dict[str, str],
+) -> None:
+    """Complete named failure attribution when a coordinator fails during dispatch."""
+    pending_roots = {name: target_ids[name] for name in roots.keys() - started.keys()}
+    for failure in error.entries:
+        if failure.failed_use is not None:
+            paths = report.target_paths(pending_roots, failure.failed_use)
+            failure.target_paths.update(paths)
+        if failure.computations:
+            for name in pending_roots:
+                route = _failed_demand_path(roots[name].demand(), failure)
+                if route is not None:
+                    failure.target_paths[name] = route
+        failure.target_paths = dict(sorted(failure.target_paths.items()))
+
+
+def _failed_demand_path(
+    demand: BoundDemand, failure: GraphExecutionError
+) -> tuple[str, ...] | None:
+    """Return a route to a known failed unit without resolving new memberships."""
+    bound = demand.invocation
+    if bound.node == failure.node:
+        keys = demand.computation_keys or {}
+        return (
+            (bound.node,) if failure.computations.intersection(keys.values()) else None
+        )
+    primary = (
+        bound.locations.get(bound.primary_input or "") if bound.per_location else None
+    )
+    if primary is not None:
+        if primary.ids == () or primary.ids is None:
+            return None
+        if demand.groups is not None:
+            primary = primary.select(demand.groups)
+    for child in bound.dependencies.values():
+        groups = _dependency_groups(child, primary)
+        suffix = _failed_demand_path(child.demand(groups), failure)
+        if suffix:
+            return (bound.node, *suffix)
+    return None
 
 
 def _dependency_groups(
@@ -1772,7 +1870,7 @@ def _capture_unit(
     group = partitions[0] if bound.per_location else None
     locations = inputs.locations
     primary_name = bound.primary_input or ""
-    primary = bound.locations.get(primary_name)
+    primary = bound.locations.get(primary_name) if bound.per_location else None
     if group is not None:
         selected = frozenset({group})
         owner = locations[primary_name].select_ids(selected)

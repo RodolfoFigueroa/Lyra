@@ -318,6 +318,31 @@ class LocationInputs:
             result[name] = selections[0].description.model_copy(deep=True)
         return result
 
+    def equivalent(
+        self, connection: sa.Connection, saved: InputBindings, candidate: InputBindings
+    ) -> bool:
+        """Return whether addressed selections match under typed scope equality."""
+        if (
+            saved.names != candidate.names
+            or saved.groups.keys() != candidate.groups.keys()
+        ):
+            return False
+
+        def matches(
+            left: dict[str, tuple[str, ...]], right: dict[str, tuple[str, ...]]
+        ) -> bool:
+            return left.keys() == right.keys() and all(
+                left[name] == right[name]
+                or self.borrow_selections(connection, left[name])
+                == self.borrow_selections(connection, right[name])
+                for name in left
+            )
+
+        return matches(saved.selections, candidate.selections) and all(
+            matches(saved.groups[group], candidate.groups[group])
+            for group in saved.groups
+        )
+
     def validate_bindings(
         self, connection: sa.Connection, bindings: tuple[InputBindings, ...]
     ) -> None:

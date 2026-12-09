@@ -13,14 +13,17 @@ from lyra.runtime.local import LocalRunner
 from lyra.sdk import (
     BaseIO,
     Dependency,
+    Input,
     LocationDependency,
     Origin,
     PluginDefinition,
     Resource,
+    location_operation,
     metric,
 )
 from lyra.sdk.resource_lifecycle import EvaluationCleanup, EvaluationScoped
 from lyra.server import worker
+from test_support.location_operations import Places
 from tests.cache_helpers import SCHEMA
 from tests.metric_execution_helpers import schema
 from tests.provider_execution_helpers import provider_execution_definitions
@@ -201,7 +204,11 @@ def test_retry_after_running_sibling_succeeds(
         assert calls == Counter(a=1 if hits else 2, b=2, c=1 if hits else 2, d=1)
 
 
-def test_failed_shared_partition_in_different_bindings() -> None:
+@pytest.mark.parametrize("limit", [1, 2])
+@pytest.mark.parametrize("order", [("AB", "BC"), ("BC", "AB")])
+def test_failed_shared_partition_in_different_bindings(
+    limit: int, order: tuple[str, str]
+) -> None:
     seen = []
 
     @metric(
@@ -212,6 +219,8 @@ def test_failed_shared_partition_in_different_bindings() -> None:
         outputs={"data": schema()},
     )
     def read(places: gpd.GeoDataFrame) -> pd.DataFrame:
+        if set(places.location_id) == {"D"}:
+            return pd.DataFrame({"location_id": ["D"], "row_key": "one", "value": 1})
         seen.append(sorted(places.location_id))
         msg = "Unavailable partition"
         raise ValueError(msg)
@@ -221,18 +230,18 @@ def test_failed_shared_partition_in_different_bindings() -> None:
             "providers": provider_execution_definitions([])["providers"],
             "metrics": PluginDefinition(metrics=[read]),
         },
-        max_parallel_metrics=2,
+        max_parallel_metrics=limit,
     )
     targets = {
         ids: {
             "metric": "read",
             "inputs": {"places": {"provider": "source", "ids": list(ids)}},
         }
-        for ids in ("AB", "BC")
+        for ids in (*order, "D")
     }
     with runner.session() as session, pytest.raises(GraphExecutionError) as caught:
         session.evaluate(targets=targets)
-    assert seen == [["A", "B"]]
+    assert seen == [sorted(order[0])]
     assert caught.value.target_paths == {"AB": ("read",), "BC": ("read",)}
 
 
@@ -262,3 +271,79 @@ def test_worker_reports_both_invalid_results(
     assert all(
         entry["type"] == "invalid_result" and entry["failures"] for entry in entries
     )
+
+
+@pytest.mark.parametrize("sibling_fails", [True, False])
+def test_concurrent_with_planning_failure(
+    tmp_path: Path, *, sibling_fails: bool
+) -> None:
+    release = Event()
+    calls = []
+
+    @metric(name="other", description="Other", outputs={"rows": SCHEMA})
+    def other() -> pd.DataFrame:
+        calls.append("other")
+        assert release.wait(5)
+        if sibling_fails:
+            msg = "other handler failed"
+            raise ValueError(msg)
+        return pd.DataFrame({"value": [2]})
+
+    @location_operation(
+        name="walk",
+        description="Walk",
+        inputs={"places": LocationDependency(provider=Places.id)},
+        target_provider=Places.id,
+    )
+    def walk(places: gpd.GeoDataFrame) -> dict:
+        assert not places.empty
+        release.set()
+        msg = "mapper failed"
+        raise ValueError(msg)
+
+    @metric(
+        name="score",
+        description="Score",
+        inputs={
+            "places": LocationDependency(provider=Places.id),
+            "items": LocationDependency(operation="walk").bind(places=Input("places")),
+        },
+        outputs={"rows": SCHEMA},
+    )
+    def score(places: gpd.GeoDataFrame, items: gpd.GeoDataFrame) -> pd.DataFrame:
+        assert items.empty
+        assert places.empty
+        return pd.DataFrame({"value": [1]})
+
+    runner = LocalRunner.from_definitions(
+        {
+            "p": PluginDefinition(
+                metrics=[score, other],
+                location_operations=[walk],
+                resources={"p": Places},
+            )
+        },
+        max_parallel_metrics=2,
+        result_store_path=tmp_path / "store",
+    )
+    with runner.session() as session:
+        with pytest.raises(GraphExecutionError) as caught:
+            session.evaluate(
+                targets={
+                    "first": {"metric": "other"},
+                    "second": {
+                        "metric": "score",
+                        "inputs": {"places": {"provider": Places.id, "ids": ["a"]}},
+                    },
+                }
+            )
+        if sibling_fails:
+            assert [
+                (entry.node, entry.target_paths) for entry in caught.value.entries
+            ] == [
+                ("other", {"first": ("other",)}),
+                ("walk", {"second": ("score", "walk")}),
+            ]
+        else:
+            session.evaluate("other")
+            assert calls == ["other"]

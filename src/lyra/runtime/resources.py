@@ -23,7 +23,7 @@ from lyra.sdk.resources import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping
+    from collections.abc import Callable, Generator, Mapping
 
     from lyra.sdk.context import RunContext
 
@@ -78,10 +78,20 @@ class SessionResources:
         finally:
             self.initializing.remove(name)
 
-    def close(self, primary: BaseException | None = None) -> None:
+    def close(
+        self,
+        primary: BaseException | None = None,
+        *,
+        clear_memo: Callable[[], None] | None = None,
+        evaluation: EvaluationCleanup | None = None,
+    ) -> None:
         """Release all acquired resources in reverse order."""
         try:
-            self.pool.close()
+            self.cleanup.callback("metric pool", self.pool.close)
+            if clear_memo is not None:
+                self.cleanup.callback("session memo", clear_memo)
+            if evaluation is not None:
+                evaluation.transfer_to(self.cleanup)
             self.cleanup.close(primary)
         finally:
             self.instances.clear()
@@ -123,6 +133,7 @@ class ResourceScope:
         self.pool = self._session.pool
         self._owns_session = session is None
         self.instances = self._session.instances
+        self.cleanup_failed = False
         self._evaluation_cleanup = EvaluationCleanup()
         self._ready: set[str] = set()
         self._active = False
@@ -205,8 +216,7 @@ class ResourceScope:
         token = _active_scope.set(self)
         primary = None
         try:
-            with self._evaluation_cleanup:
-                yield
+            yield
         except BaseException as exc:
             primary = exc
             raise
@@ -214,7 +224,12 @@ class ResourceScope:
             self._closed = True
             try:
                 if self._owns_session:
-                    self._session.close(primary)
+                    self._session.close(primary, evaluation=self._evaluation_cleanup)
+                else:
+                    self._evaluation_cleanup.close(primary)
+            except BaseException:
+                self.cleanup_failed = True
+                raise
             finally:
                 _active_scope.reset(token)
 

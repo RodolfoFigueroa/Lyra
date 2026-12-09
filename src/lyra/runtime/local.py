@@ -488,8 +488,7 @@ class EvaluationSession:
         with self._exclusive():
             self._closed = True
             self._outcomes.clear()
-            self._memo.clear()
-            self._resources.close(primary)
+            self._resources.close(primary, clear_memo=self._memo.clear)
 
     @contextmanager
     def _exclusive(self) -> Generator[None]:
@@ -579,8 +578,7 @@ class EvaluationSession:
                 if self._resources.failed_resource is not None:
                     self._closed = True
                     self._outcomes.clear()
-                    self._memo.clear()
-                    self._resources.close(primary)
+                    self._resources.close(primary, clear_memo=self._memo.clear)
 
     def _named(
         self,

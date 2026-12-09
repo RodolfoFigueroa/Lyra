@@ -155,10 +155,15 @@ class MetricScheduler:
         self, targets: Mapping[str, Completion[Any]] | None = None
     ) -> Generator[None]:
         """Plan the roots, finish their work, and drain workers before cleanup."""
-        self._targets = targets if self.pool.limit > 1 else None
+        self._targets = targets
         try:
-            yield
-            self._run()
+            failures = []
+            try:
+                yield
+            except GraphExecutionError as failure:
+                failures.append(failure)
+                self._stopped = True
+            self._run(failures)
         finally:
             if self._running:
                 wait(self._running)
@@ -170,8 +175,7 @@ class MetricScheduler:
             self._waiters.clear()
             self._running.clear()
 
-    def _run(self) -> None:
-        failures = []
+    def _run(self, failures: list[GraphExecutionError]) -> None:
         while self._running:
             finished, _ = wait(self._running, return_when=FIRST_COMPLETED)
             if any(worker.exception() is not None for worker in finished):
@@ -190,20 +194,22 @@ class MetricScheduler:
                 except GraphExecutionError as failure:
                     self._stopped = True
                     failures.append(failure)
-            while (
-                not self._stopped
-                and self._slots
-                and len(self._running) < self.pool.limit
-            ):
-                slot = self._slots.popleft()
-                slot.set_result(None)
-                self._resume(slot)
+            self._open_slots(failures)
         if self._targets:
             self._attribute_failures(failures, self._targets)
-        if len(failures) == 1:
-            raise failures[0]
-        if failures:
-            raise GraphExecutionError.concurrent(failures)
+        GraphExecutionError.raise_failures(failures)
+
+    def _open_slots(self, failures: list[GraphExecutionError]) -> None:
+        while (
+            not self._stopped and self._slots and len(self._running) < self.pool.limit
+        ):
+            slot = self._slots.popleft()
+            slot.set_result(None)
+            try:
+                self._resume(slot)
+            except GraphExecutionError as failure:
+                failures.append(failure)
+                self._stopped = True
 
     @staticmethod
     def _attribute_failures(

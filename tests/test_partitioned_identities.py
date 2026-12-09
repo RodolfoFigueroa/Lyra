@@ -652,8 +652,8 @@ def canonical_partition(bound: BoundInvocation, groups: frozenset[str] | None) -
     primary = bound.locations.get(bound.primary_input or "")
     selected = (
         primary.select(groups)
-        if primary is not None and groups is not None
-        else primary
+        if bound.per_location and primary is not None and groups is not None
+        else None
     )
     inputs: dict = {}
     for name, location in bound.locations.items():

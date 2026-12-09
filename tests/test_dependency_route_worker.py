@@ -143,8 +143,9 @@ def test_submission_carries_route_defaults_through_worker_preflight(
 
     monkeypatch.setattr(GraphExecutor, "execute", preflight)
     native_job(monkeypatch, job_id=envelope.job_id)
-    with pytest.raises(PreflightCompleteError):
+    with pytest.raises(GraphExecutionError) as caught:
         worker.run_metric_task(envelope.model_dump(mode="json"))
+    assert isinstance(caught.value.__cause__, PreflightCompleteError)
     assert len(seen) == 1
     route = seen[0].dependencies["left"].locations["places"].upstream
     assert route is not None

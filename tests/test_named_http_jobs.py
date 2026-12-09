@@ -15,6 +15,7 @@ from starlette.routing import Mount
 
 from lyra.api import AsyncLyraClient, LyraClient, MetricRunError
 from lyra.contracts.errors import ResultNotFoundError, TargetSelectionError
+from lyra.data.interventions import Intervention
 from lyra.runtime.execution import GraphExecutionError
 from lyra.server import worker
 from tests.named_job_helpers import anyio_backend, named_server, target
@@ -284,6 +285,23 @@ def test_python_named_jobs(
             read(bad.result())
         assert failure.value.error["target_paths"] == {"one": ["walk"], "two": ["walk"]}
 
+        removed = read(
+            client.jobs.submit(
+                targets=targets,
+                interventions=[
+                    Intervention(
+                        id="close", revision="1", catalog="places", remove=["b"]
+                    )
+                ],
+            )
+        )
+        native.id = removed.job_id
+        with pytest.raises(GraphExecutionError):
+            worker.run_metric_task(enqueue.call_args.args[0].model_dump(mode="json"))
+        with pytest.raises(MetricRunError) as failure:
+            read(removed.result())
+        assert failure.value.error["target_paths"] == {"walk_30": ["walk"]}
+
 
 def assert_client_tables(
     client: LyraClient | AsyncLyraClient,
@@ -323,3 +341,32 @@ def assert_client_tables(
         )
         read(client.results.export_geoparquet(job, "map", parquet, target=name))
         pd.testing.assert_frame_equal(gpd.read_parquet(parquet), tables["map"])
+
+
+async def test_removed_named_input(scenario: tuple) -> None:
+    client, enqueue, native, calls = scenario
+    async with client:
+        response = await client.post(
+            "/jobs",
+            json={
+                "targets": {"west": target(15, "a"), "east": target(30, "b")},
+                "interventions": [
+                    {
+                        "id": "close",
+                        "revision": "1",
+                        "catalog": "places",
+                        "remove": ["b"],
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 202
+        native.id = response.json()["job_id"]
+        with pytest.raises(GraphExecutionError):
+            worker.run_metric_task(enqueue.call_args.args[0].model_dump(mode="json"))
+        failed = (await client.get(f"/jobs/{native.id}/result")).json()["error"]
+        assert failed["target_paths"] == {"east": ["walk"]}
+        assert failed["path"] == "blocks"
+        assert failed["ids"] == ["b"]
+        assert (await client.get(f"/results/{native.id}")).status_code == 404
+        assert calls == []

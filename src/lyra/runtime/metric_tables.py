@@ -122,7 +122,9 @@ class MetricTables:
             )
             if bindings is None:
                 pending.append(publication)
-            elif bindings != publication.bindings:
+            elif bindings != publication.bindings and not LocationInputs(
+                self.store
+            ).equivalent(connection, bindings, publication.bindings):
                 msg = "Retained metric input bindings differ"
                 raise DamagedDataError(msg)
         return pending
