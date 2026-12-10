@@ -898,6 +898,96 @@
         "version": "1",
         "warmup_time": 0
     },
+    "parallel_diamond.DiamondSuite.peakmem_evaluate": {
+        "code": "class DiamondSuite:\n    def peakmem_evaluate(self, limit: int) -> None:\n        \"\"\"Measure whole-process peak RSS for the same evaluation.\"\"\"\n        self.time_evaluate(limit)\n\n    def setup(self, max_parallel_metrics: int) -> None:\n        \"\"\"Prepare the fixed inputs, session and private empty store.\"\"\"\n        self.directory = TemporaryDirectory(prefix=\"lyra-diamond-\")\n        self.session = runner(\n            Path(self.directory.name) / \"results.sqlite\", max_parallel_metrics\n        ).session()",
+        "name": "parallel_diamond.DiamondSuite.peakmem_evaluate",
+        "param_names": [
+            "max_parallel_metrics"
+        ],
+        "params": [
+            [
+                "1",
+                "2"
+            ]
+        ],
+        "type": "peakmemory",
+        "unit": "bytes",
+        "version": "1"
+    },
+    "parallel_diamond.DiamondSuite.time_evaluate": {
+        "code": "class DiamondSuite:\n    def time_evaluate(self, _limit: int) -> None:\n        \"\"\"Evaluate both branches and their join.\"\"\"\n        self.session.evaluate(\"rings\")\n\n    def setup(self, max_parallel_metrics: int) -> None:\n        \"\"\"Prepare the fixed inputs, session and private empty store.\"\"\"\n        self.directory = TemporaryDirectory(prefix=\"lyra-diamond-\")\n        self.session = runner(\n            Path(self.directory.name) / \"results.sqlite\", max_parallel_metrics\n        ).session()",
+        "min_run_count": 2,
+        "name": "parallel_diamond.DiamondSuite.time_evaluate",
+        "number": 1,
+        "param_names": [
+            "max_parallel_metrics"
+        ],
+        "params": [
+            [
+                "1",
+                "2"
+            ]
+        ],
+        "repeat": 1,
+        "rounds": 1,
+        "sample_time": 0.01,
+        "type": "time",
+        "unit": "seconds",
+        "version": "1",
+        "warmup_time": 0
+    },
+    "planting.PlantingSuite.peakmem_evaluate": {
+        "code": "class PlantingSuite:\n    def peakmem_evaluate(self, sites: int, case: str) -> None:\n        \"\"\"Include preparation and evaluation in whole-process peak RSS.\"\"\"\n        self.time_evaluate(sites, case)\n\n    def setup(self, sites: int, case: str) -> None:\n        \"\"\"Prepare both interventions and prime only the repeat and swap sessions.\"\"\"\n        original, swap = plans(sites)\n        self.directory = TemporaryDirectory(prefix=\"lyra-planting-\")\n        self.session = runner(Path(self.directory.name) / \"results.sqlite\").session()\n        if case != \"cold\":\n            original.evaluate(self.session)\n        self.plan = swap if case == \"swap\" else original",
+        "name": "planting.PlantingSuite.peakmem_evaluate",
+        "param_names": [
+            "sites",
+            "case"
+        ],
+        "params": [
+            [
+                "100",
+                "1000"
+            ],
+            [
+                "'cold'",
+                "'repeat'",
+                "'swap'"
+            ]
+        ],
+        "timeout": 600,
+        "type": "peakmemory",
+        "unit": "bytes",
+        "version": "2"
+    },
+    "planting.PlantingSuite.time_evaluate": {
+        "code": "class PlantingSuite:\n    def time_evaluate(self, _sites: int, _case: str) -> None:\n        \"\"\"Evaluate the selected plan with session reuse enabled.\"\"\"\n        self.plan.evaluate(self.session)\n\n    def setup(self, sites: int, case: str) -> None:\n        \"\"\"Prepare both interventions and prime only the repeat and swap sessions.\"\"\"\n        original, swap = plans(sites)\n        self.directory = TemporaryDirectory(prefix=\"lyra-planting-\")\n        self.session = runner(Path(self.directory.name) / \"results.sqlite\").session()\n        if case != \"cold\":\n            original.evaluate(self.session)\n        self.plan = swap if case == \"swap\" else original",
+        "min_run_count": 2,
+        "name": "planting.PlantingSuite.time_evaluate",
+        "number": 1,
+        "param_names": [
+            "sites",
+            "case"
+        ],
+        "params": [
+            [
+                "100",
+                "1000"
+            ],
+            [
+                "'cold'",
+                "'repeat'",
+                "'swap'"
+            ]
+        ],
+        "repeat": 1,
+        "rounds": 1,
+        "sample_time": 0.01,
+        "timeout": 600,
+        "type": "time",
+        "unit": "seconds",
+        "version": "2",
+        "warmup_time": 0
+    },
     "preparation.CatalogPreparationSuite.time_prepare": {
         "code": "class CatalogPreparationSuite:\n    def time_prepare(self, scenario: str) -> None:\n        \"\"\"Bind requests or reject them without resolving IDs.\n    \n        Raises:\n            PreparationError: If a valid workload is rejected.\n            RuntimeError: If the rejected scenario is accepted.\n        \"\"\"\n        try:\n            prepare_execution(self.catalog, self.request)\n        except PreparationError:\n            if scenario != \"rejected\":\n                raise\n        else:\n            if scenario == \"rejected\":\n                msg = \"Invalid benchmark input was accepted\"\n                raise RuntimeError(msg)\n\n    def setup(self, scenario: str) -> None:\n        \"\"\"Compile a two-input catalog before timing acceptance.\"\"\"\n        self.catalog, self.request = routed_request()\n        if scenario == \"native\":\n            self.request[\"inputs\"][\"places\"][\"provider\"] = \"native\"\n        if scenario == \"rejected\":\n            self.request[\"metric\"] = \"missing\"",
         "min_run_count": 2,
@@ -938,10 +1028,34 @@
         "repeat": 0,
         "rounds": 2,
         "sample_time": 0.01,
-        "setup_cache_key": "preparation:49",
+        "setup_cache_key": "preparation:86",
         "type": "time",
         "unit": "seconds",
         "version": "2",
+        "warmup_time": -1
+    },
+    "preparation.InterventionAcceptanceSuite.time_accept": {
+        "code": "class InterventionAcceptanceSuite:\n    def time_accept(self, _geometry: str) -> None:\n        \"\"\"Validate and capture the complete intervention.\"\"\"\n        accept_interventions(self.changes, self.schemas)\n\n    def setup(self, geometry: str) -> None:\n        \"\"\"Prepare the native records and executable provider schema.\"\"\"\n        source = storage_frame(geometry, rows=1000)\n        rows = gpd.GeoDataFrame(\n            {\"location_id\": source[\"id\"]}, geometry=source[\"geometry\"], crs=\"EPSG:4326\"\n        )\n        self.changes = [\n            Intervention(id=\"plan\", catalog=\"sites\", revision=\"1\", add=rows)\n        ]\n        self.schemas = {\n            \"sites\": ProviderSchema(native_schema(contract(declaration()), \"EPSG:4326\"))\n        }",
+        "min_run_count": 2,
+        "name": "preparation.InterventionAcceptanceSuite.time_accept",
+        "number": 0,
+        "param_names": [
+            "geometry"
+        ],
+        "params": [
+            [
+                "'varied-points'",
+                "'polygon-holes'",
+                "'multipolygons'",
+                "'complex-large'"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "type": "time",
+        "unit": "seconds",
+        "version": "7dc3a300d842aa5f070c2e1a81bc9b8675320d624a71441790e6c6969689219a",
         "warmup_time": -1
     },
     "preparation.PreparationSuite.time_prepare": {
@@ -1050,13 +1164,13 @@
         ],
         "type": "peakmemory",
         "unit": "bytes",
-        "version": "1"
+        "version": "2"
     },
     "remote.ReceivingWorkerSuite.time_execute": {
         "code": "class ReceivingWorkerSuite:\n    def time_execute(self, _rows: int) -> None:\n        \"\"\"Revalidate acceptance, execute routes, and write the current result.\"\"\"\n        self.worker.time_execute()\n\n    def setup(self, rows: int) -> None:\n        \"\"\"Reuse the isolated worker harness with a nested receiving workload.\"\"\"\n        self.worker = BoundWorkerSuite()\n        self.worker.work = receiving_workload(rows, nested=True)\n        self.worker.prepare_worker()",
         "min_run_count": 2,
         "name": "remote.ReceivingWorkerSuite.time_execute",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows"
         ],
@@ -1071,11 +1185,11 @@
         "sample_time": 0.01,
         "type": "time",
         "unit": "seconds",
-        "version": "1",
-        "warmup_time": -1
+        "version": "2",
+        "warmup_time": 0
     },
     "results.ResultSuite.peakmem_worker": {
-        "code": "class ResultSuite:\n    def peakmem_worker(self, rows: int) -> None:\n        \"\"\"Measure process memory including worker persistence and fixtures.\"\"\"\n        self.time_worker(rows)\n\n    def setup(self, rows: int) -> None:\n        \"\"\"Prepare the worker workload and isolate its registry and relational store.\"\"\"\n        self.temporary = TemporaryDirectory()\n        self.fixture = result_workload(\n            rows, Path(self.temporary.name) / \"results.sqlite3\"\n        )\n        config = Mock(\n            spec=LyraConfig,\n            jobs=Mock(),\n            result_store_path=Path(self.temporary.name) / \"results.sqlite3\",\n            resources={},\n        )\n        self.registry_patch = patch.object(\n            worker,\n            \"_WORKER_RUNTIME\",\n            worker.WorkerRuntime(self.fixture.catalog, config),\n        )\n        self.registry_patch.start()",
+        "code": "class ResultSuite:\n    def peakmem_worker(self, rows: int) -> None:\n        \"\"\"Measure process memory including worker persistence and fixtures.\"\"\"\n        self.time_worker(rows)\n\n    def setup(self, rows: int) -> None:\n        \"\"\"Prepare the worker workload and isolate its registry and relational store.\"\"\"\n        self.temporary = TemporaryDirectory()\n        self.fixture = result_workload(\n            rows, Path(self.temporary.name) / \"results.sqlite3\"\n        )\n        config = Mock(\n            spec=LyraConfig,\n            worker=WorkerConfig(),\n            jobs=Mock(),\n            result_store_path=Path(self.temporary.name) / \"results.sqlite3\",\n            resources={},\n        )\n        self.registry_patch = patch.object(\n            worker,\n            \"_WORKER_RUNTIME\",\n            worker.WorkerRuntime(self.fixture.catalog, config),\n        )\n        self.registry_patch.start()",
         "name": "results.ResultSuite.peakmem_worker",
         "param_names": [
             "param1"
@@ -1091,7 +1205,7 @@
         "version": "5"
     },
     "results.ResultSuite.time_preview": {
-        "code": "class ResultSuite:\n    def time_preview(self, _rows: int) -> None:\n        \"\"\"Build bounded MCP previews and output summaries.\"\"\"\n        project_observation(\n            self.fixture.observation.snapshot.job_id, self.fixture.observation\n        ).model_dump_json()\n\n    def setup(self, rows: int) -> None:\n        \"\"\"Prepare the worker workload and isolate its registry and relational store.\"\"\"\n        self.temporary = TemporaryDirectory()\n        self.fixture = result_workload(\n            rows, Path(self.temporary.name) / \"results.sqlite3\"\n        )\n        config = Mock(\n            spec=LyraConfig,\n            jobs=Mock(),\n            result_store_path=Path(self.temporary.name) / \"results.sqlite3\",\n            resources={},\n        )\n        self.registry_patch = patch.object(\n            worker,\n            \"_WORKER_RUNTIME\",\n            worker.WorkerRuntime(self.fixture.catalog, config),\n        )\n        self.registry_patch.start()",
+        "code": "class ResultSuite:\n    def time_preview(self, _rows: int) -> None:\n        \"\"\"Build bounded MCP previews and output summaries.\"\"\"\n        project_observation(\n            self.fixture.observation.snapshot.job_id, self.fixture.observation\n        ).model_dump_json()\n\n    def setup(self, rows: int) -> None:\n        \"\"\"Prepare the worker workload and isolate its registry and relational store.\"\"\"\n        self.temporary = TemporaryDirectory()\n        self.fixture = result_workload(\n            rows, Path(self.temporary.name) / \"results.sqlite3\"\n        )\n        config = Mock(\n            spec=LyraConfig,\n            worker=WorkerConfig(),\n            jobs=Mock(),\n            result_store_path=Path(self.temporary.name) / \"results.sqlite3\",\n            resources={},\n        )\n        self.registry_patch = patch.object(\n            worker,\n            \"_WORKER_RUNTIME\",\n            worker.WorkerRuntime(self.fixture.catalog, config),\n        )\n        self.registry_patch.start()",
         "min_run_count": 2,
         "name": "results.ResultSuite.time_preview",
         "number": 0,
@@ -1113,7 +1227,7 @@
         "warmup_time": -1
     },
     "results.ResultSuite.time_worker": {
-        "code": "class ResultSuite:\n    def time_worker(self, _rows: int) -> None:\n        \"\"\"Validate accepted job bindings, execute, and serialize native outputs.\"\"\"\n        job_id = new_job_id()\n        self.fixture.native.id = job_id\n        worker.execute_job(\n            self.fixture.envelope | {\"job_id\": job_id}, self.fixture.native\n        )\n\n    def setup(self, rows: int) -> None:\n        \"\"\"Prepare the worker workload and isolate its registry and relational store.\"\"\"\n        self.temporary = TemporaryDirectory()\n        self.fixture = result_workload(\n            rows, Path(self.temporary.name) / \"results.sqlite3\"\n        )\n        config = Mock(\n            spec=LyraConfig,\n            jobs=Mock(),\n            result_store_path=Path(self.temporary.name) / \"results.sqlite3\",\n            resources={},\n        )\n        self.registry_patch = patch.object(\n            worker,\n            \"_WORKER_RUNTIME\",\n            worker.WorkerRuntime(self.fixture.catalog, config),\n        )\n        self.registry_patch.start()",
+        "code": "class ResultSuite:\n    def time_worker(self, _rows: int) -> None:\n        \"\"\"Validate accepted job bindings, execute, and serialize native outputs.\"\"\"\n        job_id = new_job_id()\n        self.fixture.native.id = job_id\n        worker.execute_job(\n            self.fixture.envelope | {\"job_id\": job_id}, self.fixture.native\n        )\n\n    def setup(self, rows: int) -> None:\n        \"\"\"Prepare the worker workload and isolate its registry and relational store.\"\"\"\n        self.temporary = TemporaryDirectory()\n        self.fixture = result_workload(\n            rows, Path(self.temporary.name) / \"results.sqlite3\"\n        )\n        config = Mock(\n            spec=LyraConfig,\n            worker=WorkerConfig(),\n            jobs=Mock(),\n            result_store_path=Path(self.temporary.name) / \"results.sqlite3\",\n            resources={},\n        )\n        self.registry_patch = patch.object(\n            worker,\n            \"_WORKER_RUNTIME\",\n            worker.WorkerRuntime(self.fixture.catalog, config),\n        )\n        self.registry_patch.start()",
         "min_run_count": 2,
         "name": "results.ResultSuite.time_worker",
         "number": 0,
@@ -1135,7 +1249,7 @@
         "warmup_time": -1
     },
     "results.ResultSuite.track_preview_bytes": {
-        "code": "class ResultSuite:\n    def track_preview_bytes(self, _rows: int) -> int:\n        \"\"\"Return the size of the bounded public projection.\"\"\"\n        return len(\n            project_observation(\n                self.fixture.observation.snapshot.job_id, self.fixture.observation\n            )\n            .model_dump_json()\n            .encode()\n        )\n\n    def setup(self, rows: int) -> None:\n        \"\"\"Prepare the worker workload and isolate its registry and relational store.\"\"\"\n        self.temporary = TemporaryDirectory()\n        self.fixture = result_workload(\n            rows, Path(self.temporary.name) / \"results.sqlite3\"\n        )\n        config = Mock(\n            spec=LyraConfig,\n            jobs=Mock(),\n            result_store_path=Path(self.temporary.name) / \"results.sqlite3\",\n            resources={},\n        )\n        self.registry_patch = patch.object(\n            worker,\n            \"_WORKER_RUNTIME\",\n            worker.WorkerRuntime(self.fixture.catalog, config),\n        )\n        self.registry_patch.start()",
+        "code": "class ResultSuite:\n    def track_preview_bytes(self, _rows: int) -> int:\n        \"\"\"Return the size of the bounded public projection.\"\"\"\n        return len(\n            project_observation(\n                self.fixture.observation.snapshot.job_id, self.fixture.observation\n            )\n            .model_dump_json()\n            .encode()\n        )\n\n    def setup(self, rows: int) -> None:\n        \"\"\"Prepare the worker workload and isolate its registry and relational store.\"\"\"\n        self.temporary = TemporaryDirectory()\n        self.fixture = result_workload(\n            rows, Path(self.temporary.name) / \"results.sqlite3\"\n        )\n        config = Mock(\n            spec=LyraConfig,\n            worker=WorkerConfig(),\n            jobs=Mock(),\n            result_store_path=Path(self.temporary.name) / \"results.sqlite3\",\n            resources={},\n        )\n        self.registry_patch = patch.object(\n            worker,\n            \"_WORKER_RUNTIME\",\n            worker.WorkerRuntime(self.fixture.catalog, config),\n        )\n        self.registry_patch.start()",
         "name": "results.ResultSuite.track_preview_bytes",
         "param_names": [
             "param1"
@@ -1583,6 +1697,48 @@
         "unit": "seconds",
         "version": "2",
         "warmup_time": -1
+    },
+    "spill.PartitionSpillSuite.time_evaluate_reuse_publish": {
+        "code": "class PartitionSpillSuite:\n    def time_evaluate_reuse_publish(self) -> None:\n        \"\"\"Publish the first evaluation after reusing its work in a second.\"\"\"\n        first = self.session.evaluate(\"root\", inputs=self.inputs)\n        self.reused = self.session.evaluate(\"root\", inputs=self.inputs)\n        self.saved = self.session.publish(first)\n\n    def setup(self) -> None:\n        \"\"\"Start a fresh session that spills all retained entries.\"\"\"\n        self.directory = TemporaryDirectory(prefix=\"lyra-partition-spill-\")\n        self.path = Path(self.directory.name) / \"results.sqlite\"\n        self.work = retained_workload(derived=False)\n        self.inputs = retained_inputs(100, 1000)\n        self.session = LocalRunner.from_definitions(\n            {\"bench\": self.work.plugin},\n            result_store_path=self.path,\n            session_cache_bytes=0,\n        ).session()",
+        "min_run_count": 2,
+        "name": "spill.PartitionSpillSuite.time_evaluate_reuse_publish",
+        "number": 1,
+        "param_names": [],
+        "params": [],
+        "repeat": 1,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "type": "time",
+        "unit": "seconds",
+        "version": "1",
+        "warmup_time": 0
+    },
+    "spill.SpillSuite.time_evaluate": {
+        "code": "class SpillSuite:\n    def time_evaluate(self, _budget: str, target: str) -> None:\n        \"\"\"Evaluate and retain the selected result.\"\"\"\n        self.measured = self.session.evaluate(target)\n\n    def setup(self, budget: str, target: str) -> None:\n        \"\"\"Prime the shared table only when measuring the second target.\"\"\"\n        self.directory = TemporaryDirectory(prefix=\"lyra-transit-\")\n        self.path = Path(self.directory.name) / \"results.sqlite\"\n        self.trace = TravelTrace()\n        self.session = runner(self.path, BUDGETS[budget], self.trace).session()\n        if target == \"adjacent\":\n            self.first = self.session.evaluate(\"longest\")",
+        "min_run_count": 2,
+        "name": "spill.SpillSuite.time_evaluate",
+        "number": 1,
+        "param_names": [
+            "budget",
+            "target"
+        ],
+        "params": [
+            [
+                "'ram'",
+                "'spill'"
+            ],
+            [
+                "'longest'",
+                "'adjacent'"
+            ]
+        ],
+        "repeat": 1,
+        "rounds": 5,
+        "sample_time": 0.01,
+        "type": "time",
+        "unit": "seconds",
+        "version": "1",
+        "warmup_time": 0
     },
     "sqlite_foundation.SQLiteFoundationSuite.peakmem_publish": {
         "code": "class SQLiteFoundationSuite:\n    def peakmem_publish(self) -> None:\n        \"\"\"Measure process memory for the same transaction boundary.\"\"\"\n        self.time_publish()\n\n    def setup(self) -> None:\n        \"\"\"Prepare one validated Boolean table outside the measured publication.\"\"\"\n        self.directory = TemporaryDirectory()\n        self.path = Path(self.directory.name) / \"results.sqlite\"\n        self.store = SQLiteStore(self.path)\n        self.tables = MetricTables(self.store)\n        schema = pa.DataFrameSchema(\n            {\n                \"enabled\": pa.Column(\n                    \"boolean\", description=\"Enabled\", metadata={\"unit\": None}\n                )\n            },\n            strict=True,\n        )\n        self.frame, self.description = prepare_native(\n            pd.DataFrame({\"enabled\": pd.array([True] * 1000, dtype=\"boolean\")}), schema\n        )\n        self.store.initialize(\n            (\n                Registration.from_description(\n                    \"benchmark\", \"value\", self.description, output_scope=\"unpartitioned\"\n                ),\n            )\n        )\n        self.sequence = 0",
