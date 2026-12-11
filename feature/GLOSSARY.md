@@ -16,6 +16,10 @@ A selection of **provider records** by their own location IDs.
 **Correspondence**  
 A relationship from one source location to one target location selected by an operation. Multiple sources can select the same target.
 
+**Correspondence query**
+
+A selection of **correspondences** between the requested source locations and the target catalog visible to the request.
+
 **Source group**  
 The targets selected for one source location by one operation. A completed **source group** can contain zero targets.
 

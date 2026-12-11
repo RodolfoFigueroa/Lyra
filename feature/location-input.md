@@ -76,4 +76,4 @@ Two bindings can have identical target records and assign them to different sour
 
 ## Related documents
 
-[Glossary](GLOSSARY.md) · [Decision on records and correspondences](docs/adr/0001-separate-records-and-correspondences.md)
+[Glossary](GLOSSARY.md) · [Decision on records and correspondences](docs/adr/0001-separate-records-and-correspondences.md) · [Proposed Ibis correspondence queries](location-queries.md)
